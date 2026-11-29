@@ -476,27 +476,7 @@ fn with_docs(item: &Item, syntax: Syntax) -> Syntax {
     if docs.is_empty() {
         return syntax;
     }
-    let header_end = syntax
-        .tokens()
-        .iter()
-        .position(|token| {
-            matches!(
-                token.kind,
-                TokenKind::Pub
-                    | TokenKind::Type
-                    | TokenKind::Def
-                    | TokenKind::Trait
-                    | TokenKind::Impl
-                    | TokenKind::Extern
-                    | TokenKind::Let
-                    | TokenKind::LBrace
-            )
-        })
-        .unwrap_or(syntax.tokens().len());
-    if syntax.tokens()[..header_end]
-        .iter()
-        .any(|token| token.kind == TokenKind::LineComment && token.text.starts_with("///"))
-    {
+    if leading_docs_present(syntax.tokens()) {
         return syntax;
     }
     let mut tokens = staple_syntax::lex(&docs.iter().map(|doc| format!("///{doc}\n")).collect::<String>());
@@ -506,6 +486,64 @@ fn with_docs(item: &Item, syntax: Syntax) -> Syntax {
     joined.token_range = 0..tokens.len();
     joined.tokens = tokens.into();
     joined
+}
+
+/// Whether `tokens` already carry a `///` comment before the item they start,
+/// among the comments and modifiers that lead it.
+fn leading_docs_present(tokens: &[staple_syntax::SyntaxToken]) -> bool {
+    let is_doc = |token: &staple_syntax::SyntaxToken| {
+        token.kind == TokenKind::LineComment && token.text.starts_with("///")
+    };
+    // Skips trivia up to the next token, stopping at a doc comment.
+    let next_significant = |mut index: usize| {
+        while tokens
+            .get(index)
+            .is_some_and(|token| token.kind.is_trivia() && !is_doc(token))
+        {
+            index += 1;
+        }
+        index
+    };
+    let mut index = 0;
+    loop {
+        let Some(token) = tokens.get(index) else {
+            return false;
+        };
+        if is_doc(token) {
+            return true;
+        }
+        if token.kind.is_trivia() {
+            index += 1;
+            continue;
+        }
+        if token.kind != TokenKind::At {
+            return false;
+        }
+        // A modifier: its dotted name, then an optional parenthesized argument.
+        index = next_significant(index + 1);
+        while tokens.get(index).is_some_and(|token| token.kind == TokenKind::Identifier) {
+            index = next_significant(index + 1);
+            if tokens.get(index).is_some_and(|token| token.kind == TokenKind::Dot) {
+                index = next_significant(index + 1);
+            } else {
+                break;
+            }
+        }
+        if tokens.get(index).is_some_and(|token| token.kind == TokenKind::LParen) {
+            let mut depth = 0usize;
+            while let Some(token) = tokens.get(index) {
+                match token.kind {
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => depth -= 1,
+                    _ => {}
+                }
+                index += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 /// The fragment of the item a modifier is applied to. A modified item keeps

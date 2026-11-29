@@ -1222,6 +1222,65 @@ typegroup Switch { @b Enabled, Disabled }
 
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn items_rebuilt_with_clone_keep_their_docs_once_under_both_engines() {
+    // A member's docs must not be taken for the group's own, and docs after
+    // the modifiers must not be added again.
+    let source = "\
+use std.syntax.*
+
+macro @clone_item: Item -> Item = item => Clone.clone item
+macro @clone_again: Item -> Item = item => Clone.clone item
+
+/// Outer docs.
+@clone_item
+typegroup Switch {
+    /// Enabled docs.
+    Enabled,
+    Disabled,
+}
+
+@clone_item @clone_again
+/// Docs after the modifiers.
+type After
+";
+    let interp = expand_tree_dump_with_engine("docs-typegroup-interp", source, "interp");
+    let compiled = expand_tree_dump_with_engine("docs-typegroup-compiled", source, "compiled");
+    for docs in ["\" Outer docs.\"", "\" Docs after the modifiers.\""] {
+        assert_eq!(
+            compiled.matches(docs).count(),
+            1,
+            "compiled Clone.clone lost or repeated {docs}:\n{compiled}"
+        );
+    }
+    assert_eq!(interp, compiled);
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn docs_moved_behind_a_modifier_keep_dollar_quote_and_backslash_under_both_engines() {
+    let source = "\
+use std.syntax.*
+
+macro @identity: move Item -> Item = move item => item
+macro @apply: (Parenthesized<Separated<Modifier, Comma>>; Item) -> Item = (argument; item) => match Clone.clone argument {
+    Parenthesized (Separated (_, modifiers, _)) => ModifiedItem (modifiers: modifiers, item: Clone.clone item),
+}
+
+@apply(@identity,)
+/// Costs $price, or \"quoted\" \\ text.
+let documented = 42
+";
+    let interp = expand_tree_dump_with_engine("docs-escape-interp", source, "interp");
+    let compiled = expand_tree_dump_with_engine("docs-escape-compiled", source, "compiled");
+    assert!(
+        compiled.contains("Costs $price"),
+        "compiled engine dropped the doc:\n{compiled}"
+    );
+    assert_eq!(interp, compiled);
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
 fn invalid_ident_spelling_reports_the_same_diagnostic_under_both_engines() {
     let source = "\
 use std.syntax.*

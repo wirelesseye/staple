@@ -13080,6 +13080,24 @@ fn panic_diverges_and_unifies_with_any_expected_type() {
 }
 
 #[test]
+fn a_trait_method_applied_to_a_never_value_lowers_to_that_value() {
+    // No implementation is selected for `Clone` on `Never`; the call is
+    // never reached, so it lowers to its argument.
+    let module = type_check(concat!(
+        "use std.process.panic\n",
+        "def diverge: () -> I32 = () => {\n",
+        "  let value = panic \"unreachable\"\n",
+        "  Clone.clone value\n",
+        "}\n",
+    ));
+    let context = Context::create();
+    let llvm = CodeGenerator::new(&context)
+        .compile_root(&lower(&module))
+        .expect("a trait method applied to a Never value should compile");
+    assert!(llvm.contains("unreachable"));
+}
+
+#[test]
 fn a_diverging_top_level_statement_does_not_double_terminate_its_module_initializer() {
     // A `Never`-typed expression already closes its basic block with
     // `unreachable`; `compile_module_initializers` used to then

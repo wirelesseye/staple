@@ -2653,7 +2653,10 @@ extern "C" fn modified_item_syntax(origin: u64, modifiers: u64, item: u64) -> u6
     let item_rest_start = if !leading_docs.is_empty() && !modifiers_syntax.tokens().is_empty() {
         for doc in leading_docs {
             tokens.push(single_space());
-            tokens.extend(literal_tokens(&format!("@doc({doc:?})")));
+            tokens.extend(literal_tokens(&format!(
+                "@doc({})",
+                staple_syntax::string_literal::encode(doc)
+            )));
         }
         leading_end
     } else {

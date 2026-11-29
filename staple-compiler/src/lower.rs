@@ -8155,6 +8155,20 @@ impl LoweredProgram {
                 self.lower_c_string_literal(&string.literal, string.syntax.span.clone())?;
             return Ok(LoweredExpressionKind::CString(c_string));
         }
+        if argument_diverges_before_path_callee(module, call) {
+            // The callee never runs, and the type checker selects no
+            // implementation for a trait method applied to `Never`.
+            let argument = self.lower_expression(module, owner, context, &call.argument)?;
+            let block = self.blocks.push(LoweredBlock {
+                origin: Origin {
+                    syntax: call.syntax.id,
+                    span: call.syntax.span.clone(),
+                },
+                items: Vec::new(),
+                result: Some(argument),
+            });
+            return Ok(LoweredExpressionKind::Block(block));
+        }
         if !matches!(
             route,
             CallRoute::GenericDirect
@@ -8332,21 +8346,6 @@ impl LoweredProgram {
                 )
             }
             CallRoute::Indirect => {
-                if module.type_of_expression(call.argument.syntax().id)
-                    == Some(&CheckedType::Never)
-                    && module.symbol_for(callee_syntax).is_none()
-                    && module.access_for(callee_syntax).is_none()
-                    && module.trait_dispatch_for(callee_syntax).is_none()
-                    && module.type_of_expression(callee_syntax).is_none()
-                {
-                    let arg = self.lower_expression(module, owner, context, &call.argument)?;
-                    let call_block = self.blocks.push(LoweredBlock {
-                        origin,
-                        items: Vec::new(),
-                        result: Some(arg),
-                    });
-                    return Ok(LoweredExpressionKind::Block(call_block));
-                }
                 let callee = self.lower_expression(module, owner, context, &call.callee)?;
                 let function_type = match module.type_of_expression(callee_syntax) {
                     Some(CheckedType::Function(function_type)) => function_type.clone(),
@@ -15215,6 +15214,24 @@ fn syntax_intrinsic_arguments(argument: &Expression) -> Vec<&Expression> {
     }
 }
 
+/// Whether a call's argument has type `Never` and its callee is a plain path.
+/// Such a call is its argument: evaluating a path has no effect, and the call
+/// itself is never reached.
+fn argument_diverges_before_path_callee(
+    module: &TypedModule,
+    call: &staple_syntax::CallExpression,
+) -> bool {
+    fn is_path(expression: &Expression) -> bool {
+        match expression {
+            Expression::Name(_) => true,
+            Expression::Access(access) => is_path(&access.value),
+            _ => false,
+        }
+    }
+    module.type_of_expression(call.argument.syntax().id) == Some(&CheckedType::Never)
+        && is_path(&call.callee)
+}
+
 /// The symbol a call's callee names, looking through an explicit type
 /// application to the function it instantiates.
 fn call_callee_symbol(
@@ -16094,6 +16111,14 @@ impl<'a> SourceCoverage<'a> {
                 return;
             }
         };
+        if !matches!(
+            route,
+            CallRoute::Juxtaposed | CallRoute::JuxtaposedIntrinsic | CallRoute::PrimitiveMacro
+        ) && argument_diverges_before_path_callee(self.module, call)
+        {
+            self.visit_call_argument(owner, &call.argument);
+            return;
+        }
         match route {
             // Primitive macros decode their literal argument, curried calls are
             // rejected during resolution, and compiler helpers are selected by
@@ -16128,15 +16153,7 @@ impl<'a> SourceCoverage<'a> {
                 }
             }
             CallRoute::Indirect => {
-                if !(self.module.type_of_expression(call.argument.syntax().id)
-                    == Some(&CheckedType::Never)
-                    && self.module.symbol_for(call.callee.syntax().id).is_none()
-                    && self.module.access_for(call.callee.syntax().id).is_none()
-                    && self.module.trait_dispatch_for(call.callee.syntax().id).is_none()
-                    && self.module.type_of_expression(call.callee.syntax().id).is_none())
-                {
-                    self.visit_expression(owner, &call.callee);
-                }
+                self.visit_expression(owner, &call.callee);
                 self.visit_call_argument(owner, &call.argument);
             }
             CallRoute::Intrinsic

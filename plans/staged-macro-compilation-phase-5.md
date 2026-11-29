@@ -424,7 +424,8 @@ For each fault, add a test that fails before the fix, under both engines
 where the interpreter can run it (the ignored compiled-engine tests in
 `staple-cli/tests/compiled_macros.rs`, run by `test-macro-libraries.sh`).
 Done when `compare-engines.py` reports none of the seven, and only the
-17 differences task 4's Findings list as intended remain.
+17 differences task 4's Findings list as intended remain, plus the location of
+an invalid `Ident`'s error, which task 5's Findings record as intended.
 
 ### 6. `if` and `when` as templates
 
@@ -603,7 +604,7 @@ Update this section as you work (see "Rules for the implementor").
 | 2. Every macro has an entry function | done | `d2d346fc` | An untyped macro parameter is an error under both engines, reported at the parameter, and the interpreter's `SyntaxNode` default and the entry-function exception are gone. Tests: workspace 2379 passed, 0 failed (rerun after fixing two LSP hover signatures that read `SyntaxNode`); the two new compiled-engine tests (ignored, `test-macro-libraries.sh`) pass. `compare-expansion.py` against `3534a88f`: 232/232. Closure check clean (232 inputs). `compare-engines.py`: the standard library 45/45 (one at a time), the rest 1910/2042 with the same 132 differences; ``could not be run as compiled code``: 0 inputs. See Findings. |
 | 3. `parse_quote` without a contextual type | done | `5049c33e` | A `parse_quote` with no contextual type is an error under both engines with one diagnostic, as is `Parse.parse`/`Parse.parse_all` with no target; a whole-body `parse_quote` no longer fixes a macro's result, and the interpreter no longer takes a quote's type from the call site. Tests: workspace 2382 passed, 0 failed; `test-macro-libraries.sh` passes. `compare-expansion.py` against `3534a88f`: 232/232. Closure check clean (232 inputs). `compare-engines.py`: the standard library 45/45 (one at a time), the rest without it 1935/2052 with 117 differences; ``could not be run as compiled code``: 0 inputs. See Findings. |
 | 4. Macro code under the ordinary rules | done | `64b67662` | Before a macro outside the standard library first runs, the interpreter resolves and type-checks its closure as ordinary code (default on, `STAPLE_CHECK_MACRO_CLOSURES=0` turns it off), so its diagnostics are the compiled engine's; a panic names where it was called from and keeps the `while expanding macro` line; a modifier's `Parenthesized<X>` argument is the whole group in both engines (Decision 13, follow-up `97652f24`), and a one-slot group's pattern matches its contents in the interpreter. Tests: workspace 2383 passed, 0 failed (after the follow-up); `test-macro-libraries.sh` passes (2 + 17). `compare-expansion.py` against `3534a88f`: 232/232 (231/232 after the follow-up: `examples/macros.sta`'s `@replace` source text changed, its expansion didn't). Closure check clean (232 inputs). `compare-engines.py`: the standard library 45/45 (one at a time), the rest without it 2028/2052 with 24 differences (117 before), 2030/2054 with the same 24 after the follow-up (two new test inputs); ``could not be run as compiled code``: 0 inputs. **Not at the plan's "only four remain"**: see Findings. |
-| 5. Compiled-engine faults the comparison found | done | `08ba0b71` | All seven compiled-engine faults fixed: documented items keep their leading `///` comments across `parse_leaf_intrinsic`, `modified_item_syntax`, and `with_docs`; invalid `Ident` spellings report `` `{text}` is not a valid identifier spelling `` at the macro call via `ErrorKind::Diagnostic` instead of panicking in Rust; `macro refuse = value: Expr => compile_error "…"` lowers and reports its message; `type_parameters_syntax` places `>` after `bounds`. Tests: `staple-compiler` (1864 passed, 0 failed), `staple-syntax` (209 passed, 0 failed), `staple` unit tests (294 passed, 0 failed; `tests/fs.rs` passes outside the sandbox), `test-macro-libraries.sh` (2 + 21 passed, 0 failed, including 4 new tests). `check-macro-closures.py --mode all`: clean (232 inputs). `compare-engines.py`: stdlib 45/45 (one at a time), the rest 2036/2054 with 18 differences (the 17 intended from task 4 plus the invalid `Ident` call-site location); `could not be run as compiled code`: 0 inputs. See Findings. |
+| 5. Compiled-engine faults the comparison found | done | `08ba0b71` | All seven compiled-engine faults fixed: documented items keep their leading `///` comments across `parse_leaf_intrinsic`, `modified_item_syntax`, and `with_docs`; invalid `Ident` spellings report `` `{text}` is not a valid identifier spelling `` at the macro call via `ErrorKind::Diagnostic` instead of panicking in Rust; `macro refuse = value: Expr => compile_error "…"` lowers and reports its message; `type_parameters_syntax` places `>` after `bounds`. Tests: `staple-compiler` (1864 passed, 0 failed), `staple-syntax` (209 passed, 0 failed), `staple` unit tests (294 passed, 0 failed; `tests/fs.rs` passes outside the sandbox), `test-macro-libraries.sh` (2 + 21 passed, 0 failed, including 4 new tests). `check-macro-closures.py --mode all`: clean (232 inputs). `compare-engines.py`: stdlib 45/45 (one at a time), the rest 2036/2054 with 18 differences (the 17 intended from task 4 plus the invalid `Ident` call-site location); `could not be run as compiled code`: 0 inputs. Review fixes: a `$` in docs moved behind a modifier is escaped; a call whose argument is `Never` through a plain-path callee lowers to the argument, for any route; `with_docs` walks the leading comments and modifiers instead of a keyword list; the invalid `Ident` location is recorded as intended. After them: workspace 2384 passed, 0 failed; `test-macro-libraries.sh` 2 + 23 passed, 0 failed; expansion vs `3534a88f` 231/232 (only `examples/macros.sta`); `check-macro-closures.py --mode all` clean (232 inputs); `compare-engines.py` stdlib 45/45, the rest 2035/2055 before the `with_docs` skip fix (the 18 recorded plus 2 derive inputs with repeated docs), and the derive tests' 22 sources 22/22 after it. See Findings. |
 | 6. `if` and `when` as templates | not started | | |
 | 7. `if` and `when` back in the standard library | not started | | |
 | 8. Call cost | not started | | |
@@ -907,21 +908,47 @@ commit and the command. Include:
   - `with_docs` (`compiled_call.rs`) only checked the first token for `///` and
     was blind to `Item::Modified`, duplicating docs when outer modifiers
     preceded `///` (e.g. `@derive_eq @derive_default @derive_debug /// …`). It
-    now recurses into `Item::Modified` and checks the whole modifier/header
-    prefix up to the declaration keyword before prepending `///`.
+    now recurses into `Item::Modified` and looks for `///` among the comments
+    and modifiers that lead the item before prepending its docs. It first
+    scanned up to a fixed list of declaration keywords, which left out `macro`,
+    `mod`, `typegroup` and `companion`. No input was found where that mattered
+    (a `{` in the list stopped the scan before a body), but the walk does not
+    depend on the list. Its skip after a modifier's name first passed over
+    `///` comments too, which repeated the docs of `@derive_eq @derive_default
+    @derive_debug /// …` three times; the full comparison caught it.
+  - The `@doc(…)` text was escaped with Rust's string escaping, which leaves
+    `$` alone, so a doc mentioning `$price` became an interpolation and the
+    compiled engine rejected the `@doc`. It now uses `string_literal::encode`.
 - **Invalid `Ident` spelling (1 input).** `ident_syntax` (`intrinsics.rs`)
   now checks the lexed tokens (filtering trivia) and records
   `` `{text}` is not a valid identifier spelling `` in `SYNTAX_DIAGNOSTIC`,
   returning `0`; `Splice for Ident` (`std.syntax`) exits on `__syntax_is_null`
   and `server.rs`/`wire.rs`/`client.rs` forward `ErrorKind::Diagnostic` at the
-  macro call. Both engines now reject with the same wording (`1cd5494643c925c3.sta`
-  differs only by reporting at the call site rather than inside the macro body).
+  macro call. Both engines now reject with the same wording.
+  - Intended difference: the interpreter reports the error where the `Ident`
+    is built, and compiled code at the macro call (`1cd5494643c925c3.sta`).
+    Compiled code checks the spelling when the `Ident` is spliced, not when it
+    is built, so the call is the nearest location it has. Decision 5 keeps a
+    panic's position in the macro; this error is not a panic, and moving the
+    check to construction would need a validating constructor.
 - **Macros whose body is `compile_error` (1 input).** `check_binding`
   (`typecheck.rs`) gave an unannotated diverging binding `CheckedType::Error`
-  instead of `CheckedType::Never`. `lower_call` and `visit_call` (`lower.rs`)
-  now handle an unreachable `CallRoute::Indirect` (such as `Splice.splice
-  result` in the generated entry function) when its argument has type
-  `CheckedType::Never` and its callee has no checked metadata.
+  instead of `CheckedType::Never`. The generated entry function then calls
+  `Splice.splice result` with `result: Never`, and the type checker selects no
+  implementation for a trait method applied to `Never`. Ordinary code fails the
+  same way (`let value = panic "…"` then `Clone.clone value`). `lower_call` and
+  `visit_call` (`lower.rs`) now lower any call whose argument has type `Never`
+  and whose callee is a plain path to just the argument: the call is never
+  reached and evaluating a path has no effect. (The first fix covered only an
+  indirect call whose callee had no checked metadata.)
+  - Not fixed: `Clone.clone (panic "…")` written inline, with no binding,
+    still fails to lower, because the type checker records no type for the
+    argument. That is a type-checker fault outside this task.
+- **Found while testing, not fixed.** The same modifier applied twice
+  (`@clone_item @clone_item type After`, where `@clone_item` returns
+  `Clone.clone item`) expands under the interpreter, but compiled code reports
+  "recursive modifier macro expansion of `@clone_item`". No comparison input
+  covers it.
 - **`TypeParameters` before `wrap` (1 input).** `type_parameters_syntax`
   (`intrinsics.rs`) closed `>` before `bounds` (`<T = I32> where Allowed T`),
   which broke `pub type $name$parameters wrap pub $argument`. Closing `>` after
