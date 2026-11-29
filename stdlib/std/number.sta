@@ -248,14 +248,14 @@ impl Divide I8 {
 }
 
 impl Remainder I8 {
-    remainder = (left; right) => match (right == 0) {
-        True => panic "remainder by zero",
+    remainder = (left; right) => if (right == 0) {
+        panic "remainder by zero"
+    } else if (right + 1 == 0) {
         // Every remainder by `-1` (`right + 1 == 0`) is zero, and `MIN % -1`
         // would overflow.
-        False => match (right + 1 == 0) {
-            True => 0,
-            False => __i8_remainder (left, right),
-        },
+        0
+    } else {
+        __i8_remainder (left, right)
     }
 }
 
@@ -282,14 +282,14 @@ impl Divide I16 {
 }
 
 impl Remainder I16 {
-    remainder = (left; right) => match (right == 0) {
-        True => panic "remainder by zero",
+    remainder = (left; right) => if (right == 0) {
+        panic "remainder by zero"
+    } else if (right + 1 == 0) {
         // Every remainder by `-1` (`right + 1 == 0`) is zero, and `MIN % -1`
         // would overflow.
-        False => match (right + 1 == 0) {
-            True => 0,
-            False => __i16_remainder (left, right),
-        },
+        0
+    } else {
+        __i16_remainder (left, right)
     }
 }
 
@@ -316,14 +316,14 @@ impl Divide I32 {
 }
 
 impl Remainder I32 {
-    remainder = (left; right) => match (right == 0) {
-        True => panic "remainder by zero",
+    remainder = (left; right) => if (right == 0) {
+        panic "remainder by zero"
+    } else if (right + 1 == 0) {
         // Every remainder by `-1` (`right + 1 == 0`) is zero, and `MIN % -1`
         // would overflow.
-        False => match (right + 1 == 0) {
-            True => 0,
-            False => __i32_remainder (left, right),
-        },
+        0
+    } else {
+        __i32_remainder (left, right)
     }
 }
 
@@ -350,14 +350,14 @@ impl Divide I64 {
 }
 
 impl Remainder I64 {
-    remainder = (left; right) => match (right == 0) {
-        True => panic "remainder by zero",
+    remainder = (left; right) => if (right == 0) {
+        panic "remainder by zero"
+    } else if (right + 1 == 0) {
         // Every remainder by `-1` (`right + 1 == 0`) is zero, and `MIN % -1`
         // would overflow.
-        False => match (right + 1 == 0) {
-            True => 0,
-            False => __i64_remainder (left, right),
-        },
+        0
+    } else {
+        __i64_remainder (left, right)
     }
 }
 
@@ -496,14 +496,14 @@ impl Divide ISize {
 }
 
 impl Remainder ISize {
-    remainder = (left; right) => match (right == 0) {
-        True => panic "remainder by zero",
+    remainder = (left; right) => if (right == 0) {
+        panic "remainder by zero"
+    } else if (right + 1 == 0) {
         // Every remainder by `-1` (`right + 1 == 0`) is zero, and `MIN % -1`
         // would overflow.
-        False => match (right + 1 == 0) {
-            True => 0,
-            False => __isize_remainder (left, right),
-        },
+        0
+    } else {
+        __isize_remainder (left, right)
     }
 }
 
@@ -549,9 +549,10 @@ impl ShiftLeft I8 {
     }
 }
 impl ShiftRight I8 {
-    shift_right = (left; right) => match (right < 0 || right >= 8) {
-        True => panic "shift count out of range",
-        False => __i8_shift_right (left, right),
+    shift_right = (left; right) => if (right < 0 || right >= 8) {
+        panic "shift count out of range"
+    } else {
+        __i8_shift_right (left, right)
     }
 }
 impl BitAnd I16 { bit_and = (left; right) => __i16_and (left, right) }
@@ -565,9 +566,10 @@ impl ShiftLeft I16 {
     }
 }
 impl ShiftRight I16 {
-    shift_right = (left; right) => match (right < 0 || right >= 16) {
-        True => panic "shift count out of range",
-        False => __i16_shift_right (left, right),
+    shift_right = (left; right) => if (right < 0 || right >= 16) {
+        panic "shift count out of range"
+    } else {
+        __i16_shift_right (left, right)
     }
 }
 impl BitAnd I32 { bit_and = (left; right) => __i32_and (left, right) }
@@ -581,9 +583,10 @@ impl ShiftLeft I32 {
     }
 }
 impl ShiftRight I32 {
-    shift_right = (left; right) => match (right < 0 || right >= 32) {
-        True => panic "shift count out of range",
-        False => __i32_shift_right (left, right),
+    shift_right = (left; right) => if (right < 0 || right >= 32) {
+        panic "shift count out of range"
+    } else {
+        __i32_shift_right (left, right)
     }
 }
 impl BitAnd I64 { bit_and = (left; right) => __i64_and (left, right) }
@@ -597,9 +600,10 @@ impl ShiftLeft I64 {
     }
 }
 impl ShiftRight I64 {
-    shift_right = (left; right) => match (right < 0 || right >= 64) {
-        True => panic "shift count out of range",
-        False => __i64_shift_right (left, right),
+    shift_right = (left; right) => if (right < 0 || right >= 64) {
+        panic "shift count out of range"
+    } else {
+        __i64_shift_right (left, right)
     }
 }
 impl BitAnd U8 { bit_and = (left; right) => __u8_and (left, right) }
@@ -613,9 +617,10 @@ impl ShiftLeft U8 {
     }
 }
 impl ShiftRight U8 {
-    shift_right = (left; right) => match (right >= 8) {
-        True => panic "shift count out of range",
-        False => __u8_shift_right (left, right),
+    shift_right = (left; right) => if (right >= 8) {
+        panic "shift count out of range"
+    } else {
+        __u8_shift_right (left, right)
     }
 }
 impl BitAnd U16 { bit_and = (left; right) => __u16_and (left, right) }
@@ -629,9 +634,10 @@ impl ShiftLeft U16 {
     }
 }
 impl ShiftRight U16 {
-    shift_right = (left; right) => match (right >= 16) {
-        True => panic "shift count out of range",
-        False => __u16_shift_right (left, right),
+    shift_right = (left; right) => if (right >= 16) {
+        panic "shift count out of range"
+    } else {
+        __u16_shift_right (left, right)
     }
 }
 impl BitAnd U32 { bit_and = (left; right) => __u32_and (left, right) }
@@ -645,9 +651,10 @@ impl ShiftLeft U32 {
     }
 }
 impl ShiftRight U32 {
-    shift_right = (left; right) => match (right >= 32) {
-        True => panic "shift count out of range",
-        False => __u32_shift_right (left, right),
+    shift_right = (left; right) => if (right >= 32) {
+        panic "shift count out of range"
+    } else {
+        __u32_shift_right (left, right)
     }
 }
 impl BitAnd U64 { bit_and = (left; right) => __u64_and (left, right) }
@@ -661,9 +668,10 @@ impl ShiftLeft U64 {
     }
 }
 impl ShiftRight U64 {
-    shift_right = (left; right) => match (right >= 64) {
-        True => panic "shift count out of range",
-        False => __u64_shift_right (left, right),
+    shift_right = (left; right) => if (right >= 64) {
+        panic "shift count out of range"
+    } else {
+        __u64_shift_right (left, right)
     }
 }
 impl BitAnd ISize { bit_and = (left; right) => __isize_and (left, right) }
@@ -677,9 +685,10 @@ impl ShiftLeft ISize {
     }
 }
 impl ShiftRight ISize {
-    shift_right = (left; right) => match (right < 0 || (if (MemLayout.stride.<USize> () == 8) { right >= 64 } else { right >= 32 })) {
-        True => panic "shift count out of range",
-        False => __isize_shift_right (left, right),
+    shift_right = (left; right) => if (right < 0 || (if (MemLayout.stride.<USize> () == 8) { right >= 64 } else { right >= 32 })) {
+        panic "shift count out of range"
+    } else {
+        __isize_shift_right (left, right)
     }
 }
 impl BitAnd USize { bit_and = (left; right) => __usize_and (left, right) }
@@ -693,9 +702,10 @@ impl ShiftLeft USize {
     }
 }
 impl ShiftRight USize {
-    shift_right = (left; right) => match ((if (MemLayout.stride.<USize> () == 8) { right >= 64 } else { right >= 32 })) {
-        True => panic "shift count out of range",
-        False => __usize_shift_right (left, right),
+    shift_right = (left; right) => if (if (MemLayout.stride.<USize> () == 8) { right >= 64 } else { right >= 32 }) {
+        panic "shift count out of range"
+    } else {
+        __usize_shift_right (left, right)
     }
 }
 
@@ -705,22 +715,22 @@ impl Eq I8 {
 }
 
 impl PartialOrd I8 {
-    partial_cmp = (left; right) => match (__i8_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__i8_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => Some (Ordering :: Ordering.Equal),
-        },
+    partial_cmp = (left; right) => if (__i8_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__i8_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else {
+        Some (Ordering :: Ordering.Equal)
     }
 }
 
 impl Ord I8 {
-    cmp = (left; right) => match (__i8_lt (left, right)) {
-        True => Ordering.Less,
-        False => match (__i8_gt (left, right)) {
-            True => Ordering.Greater,
-            False => Ordering.Equal,
-        },
+    cmp = (left; right) => if (__i8_lt (left, right)) {
+        Ordering.Less
+    } else if (__i8_gt (left, right)) {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
     }
 }
 
@@ -730,22 +740,22 @@ impl Eq I16 {
 }
 
 impl PartialOrd I16 {
-    partial_cmp = (left; right) => match (__i16_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__i16_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => Some (Ordering :: Ordering.Equal),
-        },
+    partial_cmp = (left; right) => if (__i16_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__i16_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else {
+        Some (Ordering :: Ordering.Equal)
     }
 }
 
 impl Ord I16 {
-    cmp = (left; right) => match (__i16_lt (left, right)) {
-        True => Ordering.Less,
-        False => match (__i16_gt (left, right)) {
-            True => Ordering.Greater,
-            False => Ordering.Equal,
-        },
+    cmp = (left; right) => if (__i16_lt (left, right)) {
+        Ordering.Less
+    } else if (__i16_gt (left, right)) {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
     }
 }
 
@@ -755,22 +765,22 @@ impl Eq I32 {
 }
 
 impl PartialOrd I32 {
-    partial_cmp = (left; right) => match (__i32_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__i32_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => Some (Ordering :: Ordering.Equal),
-        },
+    partial_cmp = (left; right) => if (__i32_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__i32_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else {
+        Some (Ordering :: Ordering.Equal)
     }
 }
 
 impl Ord I32 {
-    cmp = (left; right) => match (__i32_lt (left, right)) {
-        True => Ordering.Less,
-        False => match (__i32_gt (left, right)) {
-            True => Ordering.Greater,
-            False => Ordering.Equal,
-        },
+    cmp = (left; right) => if (__i32_lt (left, right)) {
+        Ordering.Less
+    } else if (__i32_gt (left, right)) {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
     }
 }
 
@@ -780,22 +790,22 @@ impl Eq I64 {
 }
 
 impl PartialOrd I64 {
-    partial_cmp = (left; right) => match (__i64_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__i64_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => Some (Ordering :: Ordering.Equal),
-        },
+    partial_cmp = (left; right) => if (__i64_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__i64_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else {
+        Some (Ordering :: Ordering.Equal)
     }
 }
 
 impl Ord I64 {
-    cmp = (left; right) => match (__i64_lt (left, right)) {
-        True => Ordering.Less,
-        False => match (__i64_gt (left, right)) {
-            True => Ordering.Greater,
-            False => Ordering.Equal,
-        },
+    cmp = (left; right) => if (__i64_lt (left, right)) {
+        Ordering.Less
+    } else if (__i64_gt (left, right)) {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
     }
 }
 
@@ -805,22 +815,22 @@ impl Eq U8 {
 }
 
 impl PartialOrd U8 {
-    partial_cmp = (left; right) => match (__u8_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__u8_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => Some (Ordering :: Ordering.Equal),
-        },
+    partial_cmp = (left; right) => if (__u8_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__u8_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else {
+        Some (Ordering :: Ordering.Equal)
     }
 }
 
 impl Ord U8 {
-    cmp = (left; right) => match (__u8_lt (left, right)) {
-        True => Ordering.Less,
-        False => match (__u8_gt (left, right)) {
-            True => Ordering.Greater,
-            False => Ordering.Equal,
-        },
+    cmp = (left; right) => if (__u8_lt (left, right)) {
+        Ordering.Less
+    } else if (__u8_gt (left, right)) {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
     }
 }
 
@@ -830,22 +840,22 @@ impl Eq U16 {
 }
 
 impl PartialOrd U16 {
-    partial_cmp = (left; right) => match (__u16_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__u16_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => Some (Ordering :: Ordering.Equal),
-        },
+    partial_cmp = (left; right) => if (__u16_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__u16_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else {
+        Some (Ordering :: Ordering.Equal)
     }
 }
 
 impl Ord U16 {
-    cmp = (left; right) => match (__u16_lt (left, right)) {
-        True => Ordering.Less,
-        False => match (__u16_gt (left, right)) {
-            True => Ordering.Greater,
-            False => Ordering.Equal,
-        },
+    cmp = (left; right) => if (__u16_lt (left, right)) {
+        Ordering.Less
+    } else if (__u16_gt (left, right)) {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
     }
 }
 
@@ -855,22 +865,22 @@ impl Eq U32 {
 }
 
 impl PartialOrd U32 {
-    partial_cmp = (left; right) => match (__u32_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__u32_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => Some (Ordering :: Ordering.Equal),
-        },
+    partial_cmp = (left; right) => if (__u32_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__u32_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else {
+        Some (Ordering :: Ordering.Equal)
     }
 }
 
 impl Ord U32 {
-    cmp = (left; right) => match (__u32_lt (left, right)) {
-        True => Ordering.Less,
-        False => match (__u32_gt (left, right)) {
-            True => Ordering.Greater,
-            False => Ordering.Equal,
-        },
+    cmp = (left; right) => if (__u32_lt (left, right)) {
+        Ordering.Less
+    } else if (__u32_gt (left, right)) {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
     }
 }
 
@@ -880,22 +890,22 @@ impl Eq U64 {
 }
 
 impl PartialOrd U64 {
-    partial_cmp = (left; right) => match (__u64_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__u64_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => Some (Ordering :: Ordering.Equal),
-        },
+    partial_cmp = (left; right) => if (__u64_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__u64_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else {
+        Some (Ordering :: Ordering.Equal)
     }
 }
 
 impl Ord U64 {
-    cmp = (left; right) => match (__u64_lt (left, right)) {
-        True => Ordering.Less,
-        False => match (__u64_gt (left, right)) {
-            True => Ordering.Greater,
-            False => Ordering.Equal,
-        },
+    cmp = (left; right) => if (__u64_lt (left, right)) {
+        Ordering.Less
+    } else if (__u64_gt (left, right)) {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
     }
 }
 
@@ -905,22 +915,22 @@ impl Eq ISize {
 }
 
 impl PartialOrd ISize {
-    partial_cmp = (left; right) => match (__isize_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__isize_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => Some (Ordering :: Ordering.Equal),
-        },
+    partial_cmp = (left; right) => if (__isize_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__isize_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else {
+        Some (Ordering :: Ordering.Equal)
     }
 }
 
 impl Ord ISize {
-    cmp = (left; right) => match (__isize_lt (left, right)) {
-        True => Ordering.Less,
-        False => match (__isize_gt (left, right)) {
-            True => Ordering.Greater,
-            False => Ordering.Equal,
-        },
+    cmp = (left; right) => if (__isize_lt (left, right)) {
+        Ordering.Less
+    } else if (__isize_gt (left, right)) {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
     }
 }
 
@@ -930,22 +940,22 @@ impl Eq USize {
 }
 
 impl PartialOrd USize {
-    partial_cmp = (left; right) => match (__usize_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__usize_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => Some (Ordering :: Ordering.Equal),
-        },
+    partial_cmp = (left; right) => if (__usize_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__usize_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else {
+        Some (Ordering :: Ordering.Equal)
     }
 }
 
 impl Ord USize {
-    cmp = (left; right) => match (__usize_lt (left, right)) {
-        True => Ordering.Less,
-        False => match (__usize_gt (left, right)) {
-            True => Ordering.Greater,
-            False => Ordering.Equal,
-        },
+    cmp = (left; right) => if (__usize_lt (left, right)) {
+        Ordering.Less
+    } else if (__usize_gt (left, right)) {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
     }
 }
 
@@ -975,15 +985,14 @@ impl Eq F32 {
 }
 
 impl PartialOrd F32 {
-    partial_cmp = (left; right) => match (__f32_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__f32_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => match (__f32_equal (left, right)) {
-                True => Some (Ordering :: Ordering.Equal),
-                False => None,
-            },
-        },
+    partial_cmp = (left; right) => if (__f32_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__f32_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else if (__f32_equal (left, right)) {
+        Some (Ordering :: Ordering.Equal)
+    } else {
+        None
     }
 }
 
@@ -1013,15 +1022,14 @@ impl Eq F64 {
 }
 
 impl PartialOrd F64 {
-    partial_cmp = (left; right) => match (__f64_lt (left, right)) {
-        True => Some (Ordering :: Ordering.Less),
-        False => match (__f64_gt (left, right)) {
-            True => Some (Ordering :: Ordering.Greater),
-            False => match (__f64_equal (left, right)) {
-                True => Some (Ordering :: Ordering.Equal),
-                False => None,
-            },
-        },
+    partial_cmp = (left; right) => if (__f64_lt (left, right)) {
+        Some (Ordering :: Ordering.Less)
+    } else if (__f64_gt (left, right)) {
+        Some (Ordering :: Ordering.Greater)
+    } else if (__f64_equal (left, right)) {
+        Some (Ordering :: Ordering.Equal)
+    } else {
+        None
     }
 }
 
@@ -2087,111 +2095,111 @@ impl TryConvert F64 F32 {
 
 impl TryConvert I8 Bool {
     type Error = InvalidBool
-    try_convert = move value => match (value == 0) {
-        True => Ok (Bool :: False),
-        False => match (value == 1) {
-            True => Ok (Bool :: True),
-            False => InvalidBool,
-        },
+    try_convert = move value => if (value == 0) {
+        Ok (Bool :: False)
+    } else if (value == 1) {
+        Ok (Bool :: True)
+    } else {
+        InvalidBool
     }
 }
 
 impl TryConvert I16 Bool {
     type Error = InvalidBool
-    try_convert = move value => match (value == 0) {
-        True => Ok (Bool :: False),
-        False => match (value == 1) {
-            True => Ok (Bool :: True),
-            False => InvalidBool,
-        },
+    try_convert = move value => if (value == 0) {
+        Ok (Bool :: False)
+    } else if (value == 1) {
+        Ok (Bool :: True)
+    } else {
+        InvalidBool
     }
 }
 
 impl TryConvert I32 Bool {
     type Error = InvalidBool
-    try_convert = move value => match (value == 0) {
-        True => Ok (Bool :: False),
-        False => match (value == 1) {
-            True => Ok (Bool :: True),
-            False => InvalidBool,
-        },
+    try_convert = move value => if (value == 0) {
+        Ok (Bool :: False)
+    } else if (value == 1) {
+        Ok (Bool :: True)
+    } else {
+        InvalidBool
     }
 }
 
 impl TryConvert I64 Bool {
     type Error = InvalidBool
-    try_convert = move value => match (value == 0) {
-        True => Ok (Bool :: False),
-        False => match (value == 1) {
-            True => Ok (Bool :: True),
-            False => InvalidBool,
-        },
+    try_convert = move value => if (value == 0) {
+        Ok (Bool :: False)
+    } else if (value == 1) {
+        Ok (Bool :: True)
+    } else {
+        InvalidBool
     }
 }
 
 impl TryConvert U8 Bool {
     type Error = InvalidBool
-    try_convert = move value => match (value == 0) {
-        True => Ok (Bool :: False),
-        False => match (value == 1) {
-            True => Ok (Bool :: True),
-            False => InvalidBool,
-        },
+    try_convert = move value => if (value == 0) {
+        Ok (Bool :: False)
+    } else if (value == 1) {
+        Ok (Bool :: True)
+    } else {
+        InvalidBool
     }
 }
 
 impl TryConvert U16 Bool {
     type Error = InvalidBool
-    try_convert = move value => match (value == 0) {
-        True => Ok (Bool :: False),
-        False => match (value == 1) {
-            True => Ok (Bool :: True),
-            False => InvalidBool,
-        },
+    try_convert = move value => if (value == 0) {
+        Ok (Bool :: False)
+    } else if (value == 1) {
+        Ok (Bool :: True)
+    } else {
+        InvalidBool
     }
 }
 
 impl TryConvert U32 Bool {
     type Error = InvalidBool
-    try_convert = move value => match (value == 0) {
-        True => Ok (Bool :: False),
-        False => match (value == 1) {
-            True => Ok (Bool :: True),
-            False => InvalidBool,
-        },
+    try_convert = move value => if (value == 0) {
+        Ok (Bool :: False)
+    } else if (value == 1) {
+        Ok (Bool :: True)
+    } else {
+        InvalidBool
     }
 }
 
 impl TryConvert U64 Bool {
     type Error = InvalidBool
-    try_convert = move value => match (value == 0) {
-        True => Ok (Bool :: False),
-        False => match (value == 1) {
-            True => Ok (Bool :: True),
-            False => InvalidBool,
-        },
+    try_convert = move value => if (value == 0) {
+        Ok (Bool :: False)
+    } else if (value == 1) {
+        Ok (Bool :: True)
+    } else {
+        InvalidBool
     }
 }
 
 impl TryConvert ISize Bool {
     type Error = InvalidBool
-    try_convert = move value => match (value == 0) {
-        True => Ok (Bool :: False),
-        False => match (value == 1) {
-            True => Ok (Bool :: True),
-            False => InvalidBool,
-        },
+    try_convert = move value => if (value == 0) {
+        Ok (Bool :: False)
+    } else if (value == 1) {
+        Ok (Bool :: True)
+    } else {
+        InvalidBool
     }
 }
 
 impl TryConvert USize Bool {
     type Error = InvalidBool
-    try_convert = move value => match (value == 0) {
-        True => Ok (Bool :: False),
-        False => match (value == 1) {
-            True => Ok (Bool :: True),
-            False => InvalidBool,
-        },
+    try_convert = move value => if (value == 0) {
+        Ok (Bool :: False)
+    } else if (value == 1) {
+        Ok (Bool :: True)
+    } else {
+        InvalidBool
     }
 }
 

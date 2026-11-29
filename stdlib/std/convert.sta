@@ -44,16 +44,14 @@ companion ConversionError {
 /// The reason a checked conversion failed.
 pub type ConversionError from pub ConversionError.OutOfRange | ConversionError.PrecisionLoss | ConversionError.NonFinite | ConversionError.InvalidNumber
 
-pub(package) def checked_conversion = <T> move (status: U8, value: T) => Ok<T> | ConversionError :: match (status == 0) {
-    True => Ok value,
-    False => match (status == 1) {
-        True => ConversionError.OutOfRange,
-        False => match (status == 2) {
-            True => ConversionError.PrecisionLoss,
-            False => match (status == 3) {
-                True => ConversionError.NonFinite,
-                False => ConversionError.InvalidNumber,
-            },
-        },
-    },
+pub(package) def checked_conversion = <T> move (status: U8, value: T) => Ok<T> | ConversionError :: if (status == 0) {
+    Ok value
+} else if (status == 1) {
+    ConversionError.OutOfRange
+} else if (status == 2) {
+    ConversionError.PrecisionLoss
+} else if (status == 3) {
+    ConversionError.NonFinite
+} else {
+    ConversionError.InvalidNumber
 }
