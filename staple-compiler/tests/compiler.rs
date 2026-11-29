@@ -9922,7 +9922,7 @@ fn rejects_runtime_syntax_values() {
 }
 
 #[test]
-fn diagnoses_recursive_macro_expansion() {
+fn stops_a_macro_that_calls_itself_without_end_at_the_nesting_limit() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let program = ProgramLoader::new()
         .with_standard_library_root(root.join("stdlib"))
@@ -9935,12 +9935,45 @@ fn diagnoses_recursive_macro_expansion() {
         .expect("source should parse");
     let diagnostics = NameResolver::new()
         .resolve_program(program)
-        .expect_err_diagnostics("recursive expansion should fail");
+        .expect_err_diagnostics("endless self-calls should fail");
     assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message == "recursive macro expansion of `recursive`")
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.message == "macro expansion exceeded the limit of 128 nested expansions"
+        }),
+        "{diagnostics:?}"
     );
+}
+
+#[test]
+fn a_macro_expands_to_a_call_of_itself_on_the_remaining_arguments() {
+    let module = type_check(concat!(
+        "use std.syntax.*\n",
+        "macro total = value: Expr => Expr :: parse_quote { $value }\n",
+        "macro total = (first: Expr; second: Expr; rest: Sequence<Expr>) =>\n",
+        "    Expr :: parse_quote { $first + (total $second $rest) }\n",
+        "let sum: I32 = total 1 2 3 4\n",
+        "def main = () => sum\n",
+    ));
+    let context = Context::create();
+    CodeGenerator::new(&context)
+        .compile_root(&lower(&module))
+        .expect("a self-calling macro emits its expanded code");
+}
+
+#[test]
+fn an_expression_template_splices_a_sequence_as_call_arguments() {
+    let module = type_check(concat!(
+        "use std.syntax.*\n",
+        "macro apply = (callee: Expr; arguments: Sequence<Expr>) =>\n",
+        "    Expr :: parse_quote { $callee $arguments }\n",
+        "def add: I32 -> I32 -> I32 = left => right => left + right\n",
+        "let applied: I32 = apply add 40 2\n",
+        "def main = () => applied\n",
+    ));
+    let context = Context::create();
+    CodeGenerator::new(&context)
+        .compile_root(&lower(&module))
+        .expect("the spliced arguments are applied to the callee");
 }
 
 #[test]
@@ -21507,7 +21540,6 @@ fn plain_splices_leave_ellipsis_for_spread_calls() {
 #[test]
 fn plain_splices_report_unsupported_interpreter_positions() {
     for (result, element, body, position) in [
-        ("Expr", "Expr", "($values)", "expression"),
         ("Type", "Type", "$values", "type"),
         ("Pattern", "Pattern", "$values", "pattern"),
     ] {

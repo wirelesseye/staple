@@ -29,6 +29,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--staple", default=str(ROOT / "target/release/staple"))
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--stdlib", default=str(ROOT / "stdlib"))
+    parser.add_argument("--engine", choices=["interp", "compiled"], default="interp")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="staple-bench-") as directory:
         for name, source in sources().items():
@@ -37,7 +39,8 @@ def main():
             best = float("inf")
             for _ in range(args.runs):
                 started = time.perf_counter()
-                result = subprocess.run([args.staple, "expand", "--stdlib", str(ROOT / "stdlib"), str(path)],
+                result = subprocess.run([args.staple, "expand", str(path), "--stdlib", args.stdlib,
+                                         f"--macro-engine={args.engine}"],
                                         capture_output=True)
                 best = min(best, time.perf_counter() - started)
                 if result.returncode:

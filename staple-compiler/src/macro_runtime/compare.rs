@@ -461,8 +461,7 @@ def main = () => total 4
 
     /// The macros of every shape the type checker is tested with, and a call
     /// of each. The interpreter can't evaluate the type checker's `keep`,
-    /// which clones its argument, so this one moves it. It can't splice a
-    /// sequence in expression position either, so `apply` is left out.
+    /// which clones its argument, so this one moves it.
     const OWN_MACROS: &str = r#"use std.syntax.*
 use std.clone.Clone
 
@@ -476,6 +475,8 @@ macro inspect modifiers (@traced): (MacroCallMetadata; Expr) -> Item = ((modifie
     _ => parse_quote { let traced = $value },
 }
 macro @mark: move Item -> Sequence<Item> = move item => Sequence (first: item, rest: Sequence ())
+macro apply: (Expr; Sequence<Expr>) -> Expr = (callee; arguments) =>
+    parse_quote { $callee $arguments }
 macro words: (Expr; Sequence<Expr>) -> Expr = (first; rest) => match first {
     else_word: Ident<"else"> => {
         let elements = Clone.clone rest
@@ -506,6 +507,8 @@ let picked: I32 = pick 7
 let picked_first: I32 = pick 8 9
 let listed: (I32, I32) = words else 12 13
 let all_listed: (I32, I32, I32) = words 14 15 16
+def add: I32 -> I32 -> I32 = left => right => left + right
+let applied: I32 = apply add 17 18
 
 def main = () => plain + traced + marked () + picked + picked_first
 "#;

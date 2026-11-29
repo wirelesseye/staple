@@ -238,6 +238,15 @@ All of these were read from the source at `3534a88f`.
      compiled and record why.
    - Their diagnostics, such as a missing branch after `else`, must not
      change.
+   - **Decided in task 6:** `if` becomes a template, and `when` stays an
+     ordinary macro.
+     - A macro may expand to a call of itself. The undocumented guard that
+       reported this as "recursive macro expansion" is removed for
+       function-style macros, and the nesting limit of 128 stops a macro that
+       never finishes. The modifier guard stays.
+     - `when` can't split off its first clause: a delimiter's contents can't
+       be fixed slots followed by a trailing `Separated`. Extending the
+       parameter grammar for it was considered and not chosen.
 8. **Pruning keeps libraries another process may be using.** A build deletes a
    library only if it is neither one of the current fingerprints nor used in
    the last 24 hours. Loading a library updates its modification time.
@@ -283,6 +292,10 @@ All of these were read from the source at `3534a88f`.
     use is restored, and the rule against flow macros in the syntax runtime
     goes. If `if` and `when` stay compiled, a use inside their own closure is a
     real cycle. Only uses outside it come back, and the rule stays.
+
+    Task 6 made `if` a template and kept `when` an ordinary macro (Decision
+    7). So every rewritten `if`, `for` and `while` comes back, a `when` comes
+    back only outside `when`'s closure, and the rule stays for `when` alone.
 
     **The derives and `typegroup` stay off the types Phase 1 wrote by hand.**
     - A derive can't go on a type in its own closure, since the macro can't run
@@ -455,6 +468,9 @@ an invalid `Ident`'s error, which task 5's Findings record as intended.
     in this plan and in any code comment that states it.
 - If they stayed compiled, restore only the uses outside their closures. Record
   which uses stayed rewritten and why.
+- Task 6 made only `if` a template. Restore every `if`, `for` and `while`, and
+  each `when` outside `when`'s closure. Narrow the implementor rule to `when`
+  instead of dropping it.
 - Check three things:
   - the standard library has no stage cycles under either engine;
   - its expansion is the same under both engines;
@@ -614,7 +630,7 @@ Update this section as you work (see "Rules for the implementor").
 | 3. `parse_quote` without a contextual type | done | `5049c33e` | A `parse_quote` with no contextual type is an error under both engines with one diagnostic, as is `Parse.parse`/`Parse.parse_all` with no target; a whole-body `parse_quote` no longer fixes a macro's result, and the interpreter no longer takes a quote's type from the call site. Tests: workspace 2382 passed, 0 failed; `test-macro-libraries.sh` passes. `compare-expansion.py` against `3534a88f`: 232/232. Closure check clean (232 inputs). `compare-engines.py`: the standard library 45/45 (one at a time), the rest without it 1935/2052 with 117 differences; ``could not be run as compiled code``: 0 inputs. See Findings. |
 | 4. Macro code under the ordinary rules | done | `64b67662` | Before a macro outside the standard library first runs, the interpreter resolves and type-checks its closure as ordinary code (default on, `STAPLE_CHECK_MACRO_CLOSURES=0` turns it off), so its diagnostics are the compiled engine's; a panic names where it was called from and keeps the `while expanding macro` line; a modifier's `Parenthesized<X>` argument is the whole group in both engines (Decision 13, follow-up `97652f24`), and a one-slot group's pattern matches its contents in the interpreter. Tests: workspace 2383 passed, 0 failed (after the follow-up); `test-macro-libraries.sh` passes (2 + 17). `compare-expansion.py` against `3534a88f`: 232/232 (231/232 after the follow-up: `examples/macros.sta`'s `@replace` source text changed, its expansion didn't). Closure check clean (232 inputs). `compare-engines.py`: the standard library 45/45 (one at a time), the rest without it 2028/2052 with 24 differences (117 before), 2030/2054 with the same 24 after the follow-up (two new test inputs); ``could not be run as compiled code``: 0 inputs. **Not at the plan's "only four remain"**: see Findings. |
 | 5. Compiled-engine faults the comparison found | done | `08ba0b71`, `8d035219` | All seven compiled-engine faults fixed: documented items keep their leading `///` comments across `parse_leaf_intrinsic`, `modified_item_syntax`, and `with_docs`; invalid `Ident` spellings report `` `{text}` is not a valid identifier spelling `` at the macro call via `ErrorKind::Diagnostic` instead of panicking in Rust; `macro refuse = value: Expr => compile_error "…"` lowers and reports its message; `type_parameters_syntax` places `>` after `bounds`. Tests: `staple-compiler` (1864 passed, 0 failed), `staple-syntax` (209 passed, 0 failed), `staple` unit tests (294 passed, 0 failed; `tests/fs.rs` passes outside the sandbox), `test-macro-libraries.sh` (2 + 21 passed, 0 failed, including 4 new tests). `check-macro-closures.py --mode all`: clean (232 inputs). `compare-engines.py`: stdlib 45/45 (one at a time), the rest 2036/2054 with 18 differences (the 17 intended from task 4 plus the invalid `Ident` call-site location); `could not be run as compiled code`: 0 inputs. Review fixes: a `$` in docs moved behind a modifier is escaped; a call whose argument is `Never` through a plain-path callee lowers to the argument, for any route; `with_docs` walks the leading comments and modifiers instead of a keyword list; the invalid `Ident` location is recorded as intended. After them: workspace 2384 passed, 0 failed; `test-macro-libraries.sh` 2 + 23 passed, 0 failed; expansion vs `3534a88f` 231/232 (only `examples/macros.sta`); `check-macro-closures.py --mode all` clean (232 inputs); `compare-engines.py` stdlib 45/45, the rest 2035/2055 before the `with_docs` skip fix (the 18 recorded plus 2 derive inputs with repeated docs), and the derive tests' 22 sources 22/22 after it. See Findings. |
-| 6. `if` and `when` as templates | not started | | |
+| 6. `if` and `when` as templates | done | | `if` is three templates and five `compile_error` overloads, its `else if` arm a call of itself; `when` stays an ordinary macro (Decision 7). A function-style macro may expand to a call of itself (the nesting limit stops runaways; the modifier guard stays), and such a call reports where the outer call is; the interpreter splices lists in expression quotations; a call to a macro declared `-> Expr` is no longer typed as an `Expr` value in the interpreter's pre-check. Every `if` diagnostic unchanged under both engines. Full tier: workspace 2385 passed, 1 failed; macro-library tests 24 passed, 1 failed (both stale expectations: the interpreter's expression bare-list error and a server call for `if`); after fixing them, quick tier: workspace 2386 passed, 0 failed; macro-library tests 25 passed, 0 failed. `compare-expansion.py` against `3534a88f`: 230/232 (`examples/macros.sta` as before, and `stdlib/flow.sta`, whose `if` definition changed). Closure check clean (232 inputs). `compare-engines.py`: the standard library 45/45 (one at a time), the rest 2038/2052 with 14 differences, plus the 3 inputs the failing test kept out of the dump, compared after the fix: 17 recorded differences; ``could not be run as compiled code``: 0 inputs. Compiled B1 0.565 → 0.366 s, B3 1.285 → 0.852 s; the interpreter unchanged (see Measurements). See Findings. |
 | 7. `if` and `when` back in the standard library | not started | | |
 | 8. Call cost | not started | | |
 | 9. Closure-library build cost | not started | | |
@@ -628,14 +644,31 @@ Update this section as you work (see "Rules for the implementor").
 
 ## Measurements
 
-_None yet._ For each one, record what was measured, the result, the machine, the
-commit and the command. Include:
+For each one, record what was measured, the result, the machine, the commit and
+the command. Include:
 
 - warm B1–B3 and per-call cost under both engines, before and after tasks 6,
   7 and 8;
 - closure-library build time per step, before and after task 9;
 - the compiler's test suite under each engine (task 11);
 - `O1` against `O0`, if task 14 fixes the fault.
+
+### Task 6: `if` as a template
+
+Warm `staple expand`, best of 5, macOS on an Apple M2:
+`scripts/bench-expansion.py --engine {interp,compiled} --stdlib …`. Before is
+`cda2a9e8` with its standard library; after is the task 6 commit.
+
+| | Interpreter before | Interpreter after | Compiled before | Compiled after |
+|---|---|---|---|---|
+| B1 | 0.347 s | 0.341 s | 0.565 s | 0.366 s |
+| B2 | 0.365 s | 0.361 s | 0.609 s | 0.412 s |
+| B3 | 0.843 s | 0.821 s | 1.285 s | 0.852 s |
+
+Per call (`STAPLE_MACRO_STATS=1`, compiled, after): B1 and B3 each make 19
+calls, all `when`, at 5–8 ms each including the first call's setup; one server
+start (25–29 ms). B3's 1,000 `if` calls cost about 0.43 ms each before (the
+difference in B3 over 1,000 calls); after, they are filled without a call.
 
 ## Findings
 
@@ -962,6 +995,64 @@ commit and the command. Include:
   (`intrinsics.rs`) closed `>` before `bounds` (`<T = I32> where Allowed T`),
   which broke `pub type $name$parameters wrap pub $argument`. Closing `>` after
   `bounds` (`<T = I32 where Allowed T>`) fixes it.
+
+### Task 6
+
+- **`if` is a template; `when` is not.** `if` is now five `compile_error`
+  overloads and three templates: no `else`, one `else`, and an `else if` arm
+  that expands to `if` on the arms after it. The compiler fills a template
+  without a call under either engine. `when` stays an ordinary macro, since its
+  first clause can't be split off (Decision 7).
+- **Lists in expression quotations.** The interpreter couldn't splice a
+  `Sequence` or `Separated` in an expression quotation, which the `else if`
+  arm needs (`if $next_condition $next_consequent $rest`), and templates are
+  filled by the interpreter's quote path under both engines. Such a quotation
+  is now filled as tokens and parsed afterwards, as raw splices already were.
+  Bare lists in type and pattern positions still report an interpreter error.
+- **Self-calls.** The three "recursive macro expansion" guards for
+  function-style macros are gone (expression, statement and item position);
+  the modifier guard stays, so `@clone_item @clone_item type After` (task 5)
+  still fails under compiled code. A macro that never finishes stops at the
+  nesting limit of 128 in about 0.4 s. A diagnostic from a call a macro wrote
+  of itself is reported where the outer call is, not inside `flow.sta`: the
+  expander tracks the active calls and compares them by module and name, since
+  each overload has its own key. A node parsed from a filled raw quotation has
+  no definition module, so the macro that wrote it is read from its tokens'
+  hygiene.
+- **A fault the change exposed in the interpreter's pre-check.**
+  `check_compile_macro_call` typed a call to a macro declared `-> Expr` as an
+  `Expr` value, when the call expands in place to whatever the expression
+  evaluates to. The derive helpers in `std.cmp` and `std.hash` write `if …
+  { parse_quote … } else { parse_quote … }` and failed with "expected `Item`,
+  found `Expr`". The old `if` had no declared result, so it never hit this; a
+  non-template macro declared `-> Expr` failed the same way before this task.
+  Such a call is now typed as unknown, and the expansion is checked.
+- **Diagnostics.** Every `if` form and error case (11 sources) gives the same
+  output before and after under both engines, with each binary reading its own
+  standard library. A call with too few arguments again gives "no overload of
+  macro `if` matches this invocation": an overload with a top-level `Sequence`
+  takes other counts too, so the arity message, which listed "2 or 3 or 4 or
+  5", is not given for such an overload set.
+- **Tests changed.** The recursion test now expects the nesting-limit message;
+  the expression case of the interpreter's bare-list test is removed, as it now
+  expands; the single-file engine test asserts that `if` makes no server call.
+  New: a macro that expands to itself on its remaining arguments, an expression
+  template that splices a `Sequence` as call arguments, and `apply` in the
+  engines' shared macro test.
+- **Stage cycles.** None: the standard library 45/45 under both engines, and
+  `check-macro-closures.py --mode all` clean.
+- **The comparison.** 17 differences, from 18: the expression bare-list splice
+  now expands under both engines, and its test case is gone. The rest are the
+  ones recorded in task 4 and task 5: 7 that only the interpreter rejects, 8
+  that both reject with different text, the step limit against the 10 s limit,
+  and the invalid `Ident`'s location. The full run first showed 14 in 2052
+  inputs: the bare-list test panicked on its expression case before its type,
+  pattern and nested-item sources reached the dump. After the test fix those
+  three were compared on their own and differ as recorded.
+- **Speed.** The compiled engine's B3 is 34% faster and within 4% of the
+  interpreter; its B3 makes 19 server calls, all `when`, against about a
+  thousand before. The interpreter is unchanged: it filled `if` with its own
+  evaluator before and fills the template with the same quote path now.
 
 ### To record
 

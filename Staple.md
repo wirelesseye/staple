@@ -341,10 +341,13 @@ visibility splice, as in `$visibility type Name`.
 
 A quotation whose result is `Syntax` splices tokens, so bare lists work
 anywhere in it. Where a quotation builds a typed tree, the interpreter supports
-bare lists in item lists and type-parameter lists only. A type-parameter splice
-takes an `Ident` or a `Separated<Ident<String>, Comma>`. Bare `Sequence` and
-`Separated` values in other tree positions report an interpreter error naming
-the position; compiled macros can splice their tokens there. Delimited values such as the product
+bare lists in item lists, type-parameter lists and expressions. A
+type-parameter splice takes an `Ident` or a `Separated<Ident<String>, Comma>`.
+An expression quotation with a bare list is filled as tokens and then parsed,
+so `parse_quote { $callee $arguments }` applies the callee to each element of
+`arguments` in turn. Bare `Sequence` and `Separated` values in type and
+pattern positions report an interpreter error naming the position; compiled
+macros can splice their tokens there. Delimited values such as the product
 above work in the interpreter too. `...` after a splice is an ordinary spread
 token and requires an operand; `$name...` alone is an error.
 
@@ -788,11 +791,14 @@ mutable local cells, products, matches, literals, recursion, pure integer
 operations, and `loop` with `break`, `break value`, and `continue`. `return`
 and `?` inside a loop leave the enclosing function. It rejects external or runtime-only effects. Expansion is limited
 to 128 nested macros and each top-level invocation is limited to 1,000,000
-evaluation steps. Syntax
+evaluation steps. A macro may expand to a call of itself, usually on fewer
+arguments, as `if` does for each `else if` arm; the nesting limit stops one
+that never finishes. A diagnostic from such a call is reported where the call
+that produced it was. Syntax
 values are compile-time-only. This release supports `parse_quote`-driven
 contextual expression, type, pattern, item, and item-sequence quotation;
 `quote`'s opaque fragments; structured identifier and call expressions;
-scalar splices; plain item-list splices and delimited comma lists; streaming `Parse`
+scalar splices; plain item-list and expression splices and delimited comma lists; streaming `Parse`
 of syntax; and ordinary trait and companion calls, including iterator pipes.
 It also supports opaque item input through modifier macros and atomic visibility
 syntax. Bare lists in type and pattern positions,

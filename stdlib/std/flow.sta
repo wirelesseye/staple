@@ -41,52 +41,14 @@ pub macro when =
         Braced (Separated (_, clauses, _)) => when_clauses clauses,
     }
 
-// `if` takes an infix `if <cond> <then>` form, optionally followed by
-// any number of `else if <cond> <then>` arms and a trailing `else <otherwise>`.
+// `if` takes an infix `if <cond> <then>` form, optionally followed by any
+// number of `else if <cond> <then>` arms and a trailing `else <otherwise>`.
 // Each branch is a plain `Expr` (usually a `{ ... }` block), so braces are not
 // required. The condition is a single atomic argument; a compound condition is
-// parenthesised, matching `while` and `for`. The trailing arms arrive as a flat
-// `Sequence<Expr>` of `else` / `if` / condition / branch atoms, which this helper
-// walks recursively.
-def if_branches = (move condition: Expr, move consequent: Expr, move rest: Sequence<Expr>) => Expr :: {
-    // `first` and `rest` are the required binding names for a `Sequence`
-    // head/tail destructure, so each level rebinds `first` to a descriptive
-    // local before recursing.
-    let otherwise: Expr = match (Clone.clone rest) {
-        Sequence () => parse_quote { () },
-        Sequence (first, rest) => match first {
-            else_keyword: Ident<"else"> => match rest {
-                Sequence (first, rest) => match first {
-                    if_keyword: Ident<"if"> => match rest {
-                        Sequence (first, rest) => {
-                            let elif_condition = first
-                            match rest {
-                                Sequence (first, rest) => {
-                                    let elif_consequent = first
-                                    if_branches (elif_condition, elif_consequent, rest)
-                                },
-                                _ => compile_error "if without an else-if body is unsupported",
-                            }
-                        },
-                        _ => compile_error "if without an else-if condition is unsupported",
-                    },
-                    otherwise_branch => match rest {
-                        Sequence () => otherwise_branch,
-                        _ => compile_error "if tokens after else are unsupported",
-                    },
-                },
-                _ => compile_error "if without a branch after else is unsupported",
-            },
-            _ => compile_error "if trailing syntax without else is unsupported",
-        },
-    }
-    parse_quote {
-        match Bool :: $condition {
-            True() => $consequent,
-            False() => $otherwise,
-        }
-    }
-}
+// parenthesised, matching `while` and `for`. Each overload below is a
+// template: an `else if` chain expands to a call of `if` on the arms after
+// the first, and the overloads that end in `compile_error` reject the
+// incomplete forms.
 
 /// Evaluates a conditional expression with optional `else if` and `else` branches.
 ///
@@ -96,8 +58,59 @@ def if_branches = (move condition: Expr, move consequent: Expr, move rest: Seque
 /// if ready { start () } else { wait () }
 /// ```
 pub macro if =
-    (condition: Expr; consequent: Expr; rest: Sequence<Expr>) =>
-    if_branches (Clone.clone condition, Clone.clone consequent, Clone.clone rest)
+    (condition: Expr; consequent: Expr) =>
+    Expr :: parse_quote {
+        match Bool :: $condition {
+            True() => $consequent,
+            False() => (),
+        }
+    }
+
+pub macro if =
+    (condition: Expr; consequent: Expr; _: Ident<"else">; otherwise: Expr) =>
+    Expr :: parse_quote {
+        match Bool :: $condition {
+            True() => $consequent,
+            False() => $otherwise,
+        }
+    }
+
+pub macro if =
+    (
+        condition: Expr;
+        consequent: Expr;
+        _: Ident<"else">;
+        _: Ident<"if">;
+        next_condition: Expr;
+        next_consequent: Expr;
+        rest: Sequence<Expr>;
+    ) =>
+    Expr :: parse_quote {
+        match Bool :: $condition {
+            True() => $consequent,
+            False() => if $next_condition $next_consequent $rest,
+        }
+    }
+
+pub macro if =
+    (_: Expr; _: Expr; _: Ident<"else">) =>
+    Expr :: compile_error "if without a branch after else is unsupported"
+
+pub macro if =
+    (_: Expr; _: Expr; _: Ident<"else">; _: Ident<"if">) =>
+    Expr :: compile_error "if without an else-if condition is unsupported"
+
+pub macro if =
+    (_: Expr; _: Expr; _: Ident<"else">; _: Ident<"if">; _: Expr) =>
+    Expr :: compile_error "if without an else-if body is unsupported"
+
+pub macro if =
+    (_: Expr; _: Expr; _: Ident<"else">; _: Expr; _: Expr; _: Sequence<Expr>) =>
+    Expr :: compile_error "if tokens after else are unsupported"
+
+pub macro if =
+    (_: Expr; _: Expr; _: Expr; _: Sequence<Expr>) =>
+    Expr :: compile_error "if trailing syntax without else is unsupported"
 
 /// Repeats a body while its condition evaluates to `True`.
 ///

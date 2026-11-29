@@ -192,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn the_flow_templates_are_detected_and_the_recursive_ones_are_not() {
+    fn the_flow_templates_are_detected_and_the_others_are_not() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../stdlib/std/flow.sta");
         let module = staple_syntax::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut next_syntax_id = usize::MAX / 2;
@@ -214,11 +214,15 @@ mod tests {
                 "{name}: {classified:?}"
             );
         }
-        for name in ["if", "when"] {
-            assert!(
-                classified.contains(&(name.to_owned(), false)),
-                "{name}: {classified:?}"
-            );
-        }
+        // `if` fills a template for every complete form and reports the
+        // incomplete ones with `compile_error`; `when` runs a helper.
+        let count = |name: &str, template: bool| {
+            classified
+                .iter()
+                .filter(|entry| **entry == (name.to_owned(), template))
+                .count()
+        };
+        assert_eq!((count("if", true), count("if", false)), (3, 5), "{classified:?}");
+        assert_eq!((count("when", true), count("when", false)), (0, 1), "{classified:?}");
     }
 }

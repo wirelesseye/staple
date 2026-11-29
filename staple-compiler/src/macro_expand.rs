@@ -919,6 +919,33 @@ fn quote_contains_raw_splice(contents: &Syntax, environment: &Environment) -> bo
     })
 }
 
+/// The module whose quotation wrote `syntax`, if a macro generated it. A
+/// node parsed from a filled raw quotation records it only on its tokens.
+fn written_in(syntax: &Syntax) -> Option<usize> {
+    syntax.definition_module().or_else(|| {
+        syntax
+            .tokens()
+            .iter()
+            .find(|token| !token.kind.is_trivia())
+            .and_then(|token| token.hygiene)
+            .map(|(module, _)| module)
+    })
+}
+
+/// Whether the quotation splices a `Sequence` or `Separated`. An expression
+/// can hold one only as text, such as the arguments of a juxtaposed call, so
+/// such a quotation is filled as tokens and parsed afterwards.
+fn quote_contains_list_splice(contents: &Syntax, environment: &Environment) -> bool {
+    contents.tokens().windows(2).any(|pair| {
+        pair[0].kind == staple_syntax::TokenKind::Dollar
+            && pair[1].kind == staple_syntax::TokenKind::Identifier
+            && environment
+                .get(&pair[1].text)
+                .map(EnvironmentBinding::get)
+                .is_some_and(|value| matches!(value, Value::Sequence(_) | Value::Separated { .. }))
+    })
+}
+
 /// The hygiene to give a spliced value's tokens that carry none of their own.
 /// Tokens that went through a quotation already record where each was
 /// written, so a raw fragment, or a value with any such token, keeps them;
@@ -2184,6 +2211,9 @@ struct MacroExpander {
     /// the macro was *called*, not at the line inside its definition that
     /// happened to trigger the error.
     invocation_spans: Vec<Span>,
+    /// The function-style macro calls being expanded, with the span each
+    /// reports at.
+    active_calls: Vec<(MacroKey, Span)>,
     /// Call-site span of the most recent macro or modifier invocation written
     /// directly in source (expansion depth 0). Expansion of its result runs at
     /// a greater depth, so this names the outermost invocation that led to any
@@ -3307,6 +3337,7 @@ impl MacroExpander {
             compile_binding_types: HashMap::new(),
             slotted_argument_fills: HashMap::new(),
             invocation_spans: Vec::new(),
+            active_calls: Vec::new(),
             root_invocation_span: None,
             caller_location_spans: HashMap::new(),
             source_files: source_files(program),
@@ -4358,6 +4389,13 @@ impl MacroExpander {
                 _ => return CompileType::Meta(MetaType::Expr),
             }
         }
+        // A macro that produces an expression, such as `if`, is expanded in
+        // place: the value is whatever the expanded expression evaluates to,
+        // not syntax of the macro's result type. The real check reads the
+        // expansion.
+        if result == MetaType::Expr {
+            return CompileType::Unknown;
+        }
         CompileType::Meta(result)
     }
 
@@ -5292,13 +5330,6 @@ impl MacroExpander {
         let definition = selected.definition;
         let consumed_count = selected.consumed;
         let key = definition.key.clone();
-        if self.expansion_stack.contains(&key) {
-            self.diagnostics.push(Diagnostic::new(
-                invocation.syntax.span.clone(),
-                format!("recursive macro expansion of `{}`", key.name),
-            ));
-            return None;
-        }
         self.expansion_stack.push(key.clone());
         let diagnostic_start = self.diagnostics.len();
         let result = self.invoke_macro(
@@ -6042,6 +6073,23 @@ impl MacroExpander {
         }
     }
 
+    /// Where a call of the macro `key` reports. A macro that expands to a
+    /// call of itself, through any of its overloads, as `if` does for an
+    /// `else if` chain, reports that call where the call that produced it
+    /// does.
+    fn call_span(&self, key: &MacroKey, head: &Expression, expression: &Expression) -> Span {
+        match self.active_calls.last() {
+            Some((active, span))
+                if active.module == key.module
+                    && active.name == key.name
+                    && written_in(head.syntax()) == Some(key.module.0) =>
+            {
+                span.clone()
+            }
+            _ => expression.syntax().span.clone(),
+        }
+    }
+
     fn expand_top_level_macro(
         &mut self,
         module: ModuleId,
@@ -6075,32 +6123,28 @@ impl MacroExpander {
             return true;
         }
         let key = definition.key.clone();
-        if self.expansion_stack.contains(&key) && head.syntax().definition_module().is_some() {
-            self.diagnostics.push(Diagnostic::new(
-                expression.syntax().span.clone(),
-                format!("recursive macro expansion of `{}`", key.name),
-            ));
-            return true;
-        }
         if depth == 0 {
             self.steps = 0;
             self.root_invocation_span = Some(expression.syntax().span.clone());
         }
+        let call_span = self.call_span(&key, head, &expression);
         self.expansion_stack.push(key.clone());
+        self.active_calls.push((key.clone(), call_span.clone()));
         let diagnostic_start = self.diagnostics.len();
         let result = self.invoke_macro(
             &definition,
             selected.arguments,
-            expression.syntax().span.clone(),
+            call_span.clone(),
         );
         let Some(result) = result else {
             self.expansion_stack.pop();
+            self.active_calls.pop();
             if self.diagnostics.len() > diagnostic_start {
                 if self.suppress_expansion_trailer {
                     self.suppress_expansion_trailer = false;
                 } else {
                     self.diagnostics.push(Diagnostic::new(
-                        expression.syntax().span.clone(),
+                        call_span.clone(),
                         format!("while expanding macro `{}`", key.name),
                     ));
                 }
@@ -6114,13 +6158,14 @@ impl MacroExpander {
                     staple_syntax::parse_item_list_fragment(&raw, &mut self.next_syntax_id);
                 let Ok(mut items) = parsed else {
                     self.diagnostics.push(Diagnostic::new(
-                        expression.syntax().span.clone(),
+                        call_span.clone(),
                         format!(
                             "macro `{}` produced a syntax fragment that is not valid in item position",
                             key.name
                         ),
                     ));
                     self.expansion_stack.pop();
+                    self.active_calls.pop();
                     return true;
                 };
                 let mark = self.next_mark;
@@ -6134,13 +6179,14 @@ impl MacroExpander {
                     if !arguments[consumed_count..].is_empty() {
                         let Item::Expression(result) = &generated else {
                             self.diagnostics.push(Diagnostic::new(
-                                expression.syntax().span.clone(),
+                                call_span.clone(),
                                 format!(
                                     "item-producing macro `{}` cannot have excess arguments",
                                     key.name
                                 ),
                             ));
                             self.expansion_stack.pop();
+                            self.active_calls.pop();
                             return true;
                         };
                         let mut result = result.clone();
@@ -6160,7 +6206,7 @@ impl MacroExpander {
                     self.expand_item(module, item, depth + 1);
                 } else if !arguments[consumed_count..].is_empty() {
                     self.diagnostics.push(Diagnostic::new(
-                        expression.syntax().span.clone(),
+                        call_span.clone(),
                         format!(
                             "item-producing macro `{}` cannot have excess arguments",
                             key.name
@@ -6173,7 +6219,7 @@ impl MacroExpander {
             SyntaxValue::Items(items) => {
                 if !arguments[consumed_count..].is_empty() {
                     self.diagnostics.push(Diagnostic::new(
-                        expression.syntax().span.clone(),
+                        call_span.clone(),
                         format!(
                             "item-producing macro `{}` cannot have excess arguments",
                             key.name
@@ -6186,7 +6232,7 @@ impl MacroExpander {
             SyntaxValue::Item(generated) => {
                 if !arguments[consumed_count..].is_empty() {
                     self.diagnostics.push(Diagnostic::new(
-                        expression.syntax().span.clone(),
+                        call_span.clone(),
                         format!(
                             "item-producing macro `{}` cannot have excess arguments",
                             key.name
@@ -6200,7 +6246,7 @@ impl MacroExpander {
             syntax if syntax.to_expression().is_some() => {
                 if definition.result == MetaType::Item {
                     self.diagnostics.push(Diagnostic::new(
-                        expression.syntax().span.clone(),
+                        call_span.clone(),
                         format!(
                             "macro `{}` declared `Item` but returned expression syntax",
                             key.name
@@ -6223,7 +6269,7 @@ impl MacroExpander {
                 }
             }
             syntax => self.diagnostics.push(Diagnostic::new(
-                expression.syntax().span.clone(),
+                call_span.clone(),
                 format!(
                     "macro `{}` produces {} syntax, which cannot replace a top-level item",
                     key.name,
@@ -6232,6 +6278,7 @@ impl MacroExpander {
             )),
         }
         self.expansion_stack.pop();
+        self.active_calls.pop();
         true
     }
 
@@ -6498,32 +6545,28 @@ impl MacroExpander {
                 ));
                 return expression;
             }
-            if self.expansion_stack.contains(&key) && head.syntax().definition_module().is_some() {
-                self.diagnostics.push(Diagnostic::new(
-                    expression.syntax().span.clone(),
-                    format!("recursive macro expansion of `{}`", key.name),
-                ));
-                return expression;
-            }
             if depth == 0 {
                 self.steps = 0;
                 self.root_invocation_span = Some(expression.syntax().span.clone());
             }
+            let call_span = self.call_span(&key, head, &expression);
             self.expansion_stack.push(key.clone());
+            self.active_calls.push((key.clone(), call_span.clone()));
             let diagnostic_start = self.diagnostics.len();
             let expanded = self.invoke_macro(
                 &definition,
                 selected.arguments,
-                expression.syntax().span.clone(),
+                call_span.clone(),
             );
             let Some(result) = expanded else {
                 self.expansion_stack.pop();
+                self.active_calls.pop();
                 if self.diagnostics.len() > diagnostic_start {
                     if self.suppress_expansion_trailer {
                         self.suppress_expansion_trailer = false;
                     } else {
                         self.diagnostics.push(Diagnostic::new(
-                            expression.syntax().span.clone(),
+                            call_span.clone(),
                             format!("while expanding macro `{}`", key.name),
                         ));
                     }
@@ -6541,13 +6584,14 @@ impl MacroExpander {
                     }
                     Err(error) => {
                         self.diagnostics.push(Diagnostic::new(
-                            expression.syntax().span.clone(),
+                            call_span.clone(),
                             format!(
                                 "macro `{}` produced a syntax fragment that is not valid in expression position: {}",
                                 key.name, error.message
                             ),
                         ));
                         self.expansion_stack.pop();
+                        self.active_calls.pop();
                         return expression;
                     }
                 }
@@ -6557,7 +6601,7 @@ impl MacroExpander {
             let category = syntax_category(&result);
             let Some(mut result) = result.into_expression() else {
                 self.diagnostics.push(Diagnostic::new(
-                    expression.syntax().span.clone(),
+                    call_span.clone(),
                     if category == "item" {
                         format!(
                             "macro `{}` produces item syntax and may only be invoked as a standalone top-level item",
@@ -6571,6 +6615,7 @@ impl MacroExpander {
                     },
                 ));
                 self.expansion_stack.pop();
+                self.active_calls.pop();
                 return expression;
             };
             for argument in &arguments[consumed_count..] {
@@ -6585,6 +6630,7 @@ impl MacroExpander {
             }
             let result = self.expand_expression(module, result, depth + 1);
             self.expansion_stack.pop();
+            self.active_calls.pop();
             return result;
         }
 
@@ -6885,10 +6931,19 @@ impl MacroExpander {
                 self.validate_macro_arguments(definition, &arguments[..definition.arity]);
                 return None;
             }
+            // An overload with a top-level `Sequence` takes other counts too,
+            // so a list of the fixed counts would mislead.
+            let variadic = definitions.iter().any(|definition| {
+                definition
+                    .parameters
+                    .iter()
+                    .any(|parameter| matches!(parameter, MetaType::Sequence(_)))
+            });
             let mut arities = definitions
                 .iter()
                 .filter(|definition| {
-                    !has_visibility_parameters
+                    !variadic
+                        && !has_visibility_parameters
                         && !definition
                             .parameters
                             .iter()
@@ -10050,7 +10105,9 @@ impl MacroExpander {
             let syntax = self.substitute_raw_quote(module, &quote.contents, environment)?;
             return Some(Value::Syntax(SyntaxValue::Raw(syntax)));
         }
-        if quote_contains_raw_splice(&quote.contents, environment) {
+        if quote_contains_raw_splice(&quote.contents, environment)
+            || (*expected == MetaType::Expr && quote_contains_list_splice(&quote.contents, environment))
+        {
             let syntax = self.substitute_raw_quote(module, &quote.contents, environment)?;
             return self.instantiate_substituted_fragment(module, &syntax, expected);
         }

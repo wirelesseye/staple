@@ -873,7 +873,8 @@ let b: I32 = when { a > 1 => 3, True => keep 4 }
     let (interpreted, _) = expand("interp");
     let (compiled, stats) = expand("compiled");
     assert!(stats.contains("calls: keep 2 in"), "{stats}");
-    assert!(stats.contains("calls: if "), "{stats}");
+    // `if` is a template, which the compiler fills without a call.
+    assert!(!stats.contains("calls: if "), "{stats}");
     assert!(stats.contains("calls: when "), "{stats}");
     assert!(compiled.contains("Match"), "{compiled}");
     assert_eq!(interpreted, compiled);
