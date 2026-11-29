@@ -238,14 +238,12 @@ impl Multiply I8 {
 }
 
 impl Divide I8 {
-    divide = (left; right) => match (right == 0) {
-        True => panic "division by zero",
+    divide = (left; right) => when {
+        right == 0 => panic "division by zero",
         // Only `MIN / -1` overflows (`right + 1 == 0` tests for `-1`): `MIN`
         // is the one negative value whose negation is still negative.
-        False => match (right + 1 == 0 && left < 0 && 0 - left < 0) {
-            True => panic "integer division overflow",
-            False => __i8_divide (left, right),
-        },
+        right + 1 == 0 && left < 0 && 0 - left < 0 => panic "integer division overflow",
+        else => __i8_divide (left, right),
     }
 }
 
@@ -274,14 +272,12 @@ impl Multiply I16 {
 }
 
 impl Divide I16 {
-    divide = (left; right) => match (right == 0) {
-        True => panic "division by zero",
+    divide = (left; right) => when {
+        right == 0 => panic "division by zero",
         // Only `MIN / -1` overflows (`right + 1 == 0` tests for `-1`): `MIN`
         // is the one negative value whose negation is still negative.
-        False => match (right + 1 == 0 && left < 0 && 0 - left < 0) {
-            True => panic "integer division overflow",
-            False => __i16_divide (left, right),
-        },
+        right + 1 == 0 && left < 0 && 0 - left < 0 => panic "integer division overflow",
+        else => __i16_divide (left, right),
     }
 }
 
@@ -310,14 +306,12 @@ impl Multiply I32 {
 }
 
 impl Divide I32 {
-    divide = (left; right) => match (right == 0) {
-        True => panic "division by zero",
+    divide = (left; right) => when {
+        right == 0 => panic "division by zero",
         // Only `MIN / -1` overflows (`right + 1 == 0` tests for `-1`): `MIN`
         // is the one negative value whose negation is still negative.
-        False => match (right + 1 == 0 && left < 0 && 0 - left < 0) {
-            True => panic "integer division overflow",
-            False => __i32_divide (left, right),
-        },
+        right + 1 == 0 && left < 0 && 0 - left < 0 => panic "integer division overflow",
+        else => __i32_divide (left, right),
     }
 }
 
@@ -346,14 +340,12 @@ impl Multiply I64 {
 }
 
 impl Divide I64 {
-    divide = (left; right) => match (right == 0) {
-        True => panic "division by zero",
+    divide = (left; right) => when {
+        right == 0 => panic "division by zero",
         // Only `MIN / -1` overflows (`right + 1 == 0` tests for `-1`): `MIN`
         // is the one negative value whose negation is still negative.
-        False => match (right + 1 == 0 && left < 0 && 0 - left < 0) {
-            True => panic "integer division overflow",
-            False => __i64_divide (left, right),
-        },
+        right + 1 == 0 && left < 0 && 0 - left < 0 => panic "integer division overflow",
+        else => __i64_divide (left, right),
     }
 }
 
@@ -382,16 +374,18 @@ impl Multiply U8 {
 }
 
 impl Divide U8 {
-    divide = (left; right) => match (right == 0) {
-        True => panic "division by zero",
-        False => __u8_divide (left, right),
+    divide = (left; right) => if (right == 0) {
+        panic "division by zero"
+    } else {
+        __u8_divide (left, right)
     }
 }
 
 impl Remainder U8 {
-    remainder = (left; right) => match (right == 0) {
-        True => panic "remainder by zero",
-        False => __u8_remainder (left, right),
+    remainder = (left; right) => if (right == 0) {
+        panic "remainder by zero"
+    } else {
+        __u8_remainder (left, right)
     }
 }
 
@@ -408,16 +402,18 @@ impl Multiply U16 {
 }
 
 impl Divide U16 {
-    divide = (left; right) => match (right == 0) {
-        True => panic "division by zero",
-        False => __u16_divide (left, right),
+    divide = (left; right) => if (right == 0) {
+        panic "division by zero"
+    } else {
+        __u16_divide (left, right)
     }
 }
 
 impl Remainder U16 {
-    remainder = (left; right) => match (right == 0) {
-        True => panic "remainder by zero",
-        False => __u16_remainder (left, right),
+    remainder = (left; right) => if (right == 0) {
+        panic "remainder by zero"
+    } else {
+        __u16_remainder (left, right)
     }
 }
 
@@ -434,16 +430,18 @@ impl Multiply U32 {
 }
 
 impl Divide U32 {
-    divide = (left; right) => match (right == 0) {
-        True => panic "division by zero",
-        False => __u32_divide (left, right),
+    divide = (left; right) => if (right == 0) {
+        panic "division by zero"
+    } else {
+        __u32_divide (left, right)
     }
 }
 
 impl Remainder U32 {
-    remainder = (left; right) => match (right == 0) {
-        True => panic "remainder by zero",
-        False => __u32_remainder (left, right),
+    remainder = (left; right) => if (right == 0) {
+        panic "remainder by zero"
+    } else {
+        __u32_remainder (left, right)
     }
 }
 
@@ -460,16 +458,18 @@ impl Multiply U64 {
 }
 
 impl Divide U64 {
-    divide = (left; right) => match (right == 0) {
-        True => panic "division by zero",
-        False => __u64_divide (left, right),
+    divide = (left; right) => if (right == 0) {
+        panic "division by zero"
+    } else {
+        __u64_divide (left, right)
     }
 }
 
 impl Remainder U64 {
-    remainder = (left; right) => match (right == 0) {
-        True => panic "remainder by zero",
-        False => __u64_remainder (left, right),
+    remainder = (left; right) => if (right == 0) {
+        panic "remainder by zero"
+    } else {
+        __u64_remainder (left, right)
     }
 }
 
@@ -486,14 +486,12 @@ impl Multiply ISize {
 }
 
 impl Divide ISize {
-    divide = (left; right) => match (right == 0) {
-        True => panic "division by zero",
+    divide = (left; right) => when {
+        right == 0 => panic "division by zero",
         // Only `MIN / -1` overflows (`right + 1 == 0` tests for `-1`): `MIN`
         // is the one negative value whose negation is still negative.
-        False => match (right + 1 == 0 && left < 0 && 0 - left < 0) {
-            True => panic "integer division overflow",
-            False => __isize_divide (left, right),
-        },
+        right + 1 == 0 && left < 0 && 0 - left < 0 => panic "integer division overflow",
+        else => __isize_divide (left, right),
     }
 }
 
@@ -522,16 +520,18 @@ impl Multiply USize {
 }
 
 impl Divide USize {
-    divide = (left; right) => match (right == 0) {
-        True => panic "division by zero",
-        False => __usize_divide (left, right),
+    divide = (left; right) => if (right == 0) {
+        panic "division by zero"
+    } else {
+        __usize_divide (left, right)
     }
 }
 
 impl Remainder USize {
-    remainder = (left; right) => match (right == 0) {
-        True => panic "remainder by zero",
-        False => __usize_remainder (left, right),
+    remainder = (left; right) => if (right == 0) {
+        panic "remainder by zero"
+    } else {
+        __usize_remainder (left, right)
     }
 }
 
@@ -543,9 +543,9 @@ impl BitOr I8 { bit_or = (left; right) => __i8_or (left, right) }
 impl BitXor I8 { bit_xor = (left; right) => __i8_xor (left, right) }
 impl BitNot I8 { bit_not = value => __i8_not value }
 impl ShiftLeft I8 {
-    shift_left = (left; right) => match (right < 0 || right >= 8) {
-        True => panic "shift count out of range",
-        False => __i8_shift_left (left, right),
+    shift_left = (left; right) => when {
+        right < 0 || right >= 8 => panic "shift count out of range",
+        else => __i8_shift_left (left, right),
     }
 }
 impl ShiftRight I8 {
@@ -559,9 +559,9 @@ impl BitOr I16 { bit_or = (left; right) => __i16_or (left, right) }
 impl BitXor I16 { bit_xor = (left; right) => __i16_xor (left, right) }
 impl BitNot I16 { bit_not = value => __i16_not value }
 impl ShiftLeft I16 {
-    shift_left = (left; right) => match (right < 0 || right >= 16) {
-        True => panic "shift count out of range",
-        False => __i16_shift_left (left, right),
+    shift_left = (left; right) => when {
+        right < 0 || right >= 16 => panic "shift count out of range",
+        else => __i16_shift_left (left, right),
     }
 }
 impl ShiftRight I16 {
@@ -575,9 +575,9 @@ impl BitOr I32 { bit_or = (left; right) => __i32_or (left, right) }
 impl BitXor I32 { bit_xor = (left; right) => __i32_xor (left, right) }
 impl BitNot I32 { bit_not = value => __i32_not value }
 impl ShiftLeft I32 {
-    shift_left = (left; right) => match (right < 0 || right >= 32) {
-        True => panic "shift count out of range",
-        False => __i32_shift_left (left, right),
+    shift_left = (left; right) => when {
+        right < 0 || right >= 32 => panic "shift count out of range",
+        else => __i32_shift_left (left, right),
     }
 }
 impl ShiftRight I32 {
@@ -591,9 +591,9 @@ impl BitOr I64 { bit_or = (left; right) => __i64_or (left, right) }
 impl BitXor I64 { bit_xor = (left; right) => __i64_xor (left, right) }
 impl BitNot I64 { bit_not = value => __i64_not value }
 impl ShiftLeft I64 {
-    shift_left = (left; right) => match (right < 0 || right >= 64) {
-        True => panic "shift count out of range",
-        False => __i64_shift_left (left, right),
+    shift_left = (left; right) => when {
+        right < 0 || right >= 64 => panic "shift count out of range",
+        else => __i64_shift_left (left, right),
     }
 }
 impl ShiftRight I64 {
@@ -607,9 +607,9 @@ impl BitOr U8 { bit_or = (left; right) => __u8_or (left, right) }
 impl BitXor U8 { bit_xor = (left; right) => __u8_xor (left, right) }
 impl BitNot U8 { bit_not = value => __u8_not value }
 impl ShiftLeft U8 {
-    shift_left = (left; right) => match (right >= 8) {
-        True => panic "shift count out of range",
-        False => __u8_shift_left (left, right),
+    shift_left = (left; right) => when {
+        right >= 8 => panic "shift count out of range",
+        else => __u8_shift_left (left, right),
     }
 }
 impl ShiftRight U8 {
@@ -623,9 +623,9 @@ impl BitOr U16 { bit_or = (left; right) => __u16_or (left, right) }
 impl BitXor U16 { bit_xor = (left; right) => __u16_xor (left, right) }
 impl BitNot U16 { bit_not = value => __u16_not value }
 impl ShiftLeft U16 {
-    shift_left = (left; right) => match (right >= 16) {
-        True => panic "shift count out of range",
-        False => __u16_shift_left (left, right),
+    shift_left = (left; right) => when {
+        right >= 16 => panic "shift count out of range",
+        else => __u16_shift_left (left, right),
     }
 }
 impl ShiftRight U16 {
@@ -639,9 +639,9 @@ impl BitOr U32 { bit_or = (left; right) => __u32_or (left, right) }
 impl BitXor U32 { bit_xor = (left; right) => __u32_xor (left, right) }
 impl BitNot U32 { bit_not = value => __u32_not value }
 impl ShiftLeft U32 {
-    shift_left = (left; right) => match (right >= 32) {
-        True => panic "shift count out of range",
-        False => __u32_shift_left (left, right),
+    shift_left = (left; right) => when {
+        right >= 32 => panic "shift count out of range",
+        else => __u32_shift_left (left, right),
     }
 }
 impl ShiftRight U32 {
@@ -655,9 +655,9 @@ impl BitOr U64 { bit_or = (left; right) => __u64_or (left, right) }
 impl BitXor U64 { bit_xor = (left; right) => __u64_xor (left, right) }
 impl BitNot U64 { bit_not = value => __u64_not value }
 impl ShiftLeft U64 {
-    shift_left = (left; right) => match (right >= 64) {
-        True => panic "shift count out of range",
-        False => __u64_shift_left (left, right),
+    shift_left = (left; right) => when {
+        right >= 64 => panic "shift count out of range",
+        else => __u64_shift_left (left, right),
     }
 }
 impl ShiftRight U64 {
@@ -671,13 +671,13 @@ impl BitOr ISize { bit_or = (left; right) => __isize_or (left, right) }
 impl BitXor ISize { bit_xor = (left; right) => __isize_xor (left, right) }
 impl BitNot ISize { bit_not = value => __isize_not value }
 impl ShiftLeft ISize {
-    shift_left = (left; right) => match (right < 0 || (match (MemLayout.stride.<USize> () == 8) { True => right >= 64, False => right >= 32 })) {
-        True => panic "shift count out of range",
-        False => __isize_shift_left (left, right),
+    shift_left = (left; right) => when {
+        right < 0 || (if (MemLayout.stride.<USize> () == 8) { right >= 64 } else { right >= 32 }) => panic "shift count out of range",
+        else => __isize_shift_left (left, right),
     }
 }
 impl ShiftRight ISize {
-    shift_right = (left; right) => match (right < 0 || (match (MemLayout.stride.<USize> () == 8) { True => right >= 64, False => right >= 32 })) {
+    shift_right = (left; right) => match (right < 0 || (if (MemLayout.stride.<USize> () == 8) { right >= 64 } else { right >= 32 })) {
         True => panic "shift count out of range",
         False => __isize_shift_right (left, right),
     }
@@ -687,13 +687,13 @@ impl BitOr USize { bit_or = (left; right) => __usize_or (left, right) }
 impl BitXor USize { bit_xor = (left; right) => __usize_xor (left, right) }
 impl BitNot USize { bit_not = value => __usize_not value }
 impl ShiftLeft USize {
-    shift_left = (left; right) => match ((match (MemLayout.stride.<USize> () == 8) { True => right >= 64, False => right >= 32 })) {
-        True => panic "shift count out of range",
-        False => __usize_shift_left (left, right),
+    shift_left = (left; right) => when {
+        (if (MemLayout.stride.<USize> () == 8) { right >= 64 } else { right >= 32 }) => panic "shift count out of range",
+        else => __usize_shift_left (left, right),
     }
 }
 impl ShiftRight USize {
-    shift_right = (left; right) => match ((match (MemLayout.stride.<USize> () == 8) { True => right >= 64, False => right >= 32 })) {
+    shift_right = (left; right) => match ((if (MemLayout.stride.<USize> () == 8) { right >= 64 } else { right >= 32 })) {
         True => panic "shift count out of range",
         False => __usize_shift_right (left, right),
     }

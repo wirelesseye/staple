@@ -171,9 +171,10 @@ companion String {
     /// valid UTF-8.
     pub def from_utf8 = move bytes: List<U8> => Result<String, InvalidUtf8> :: {
         let shared = List.into_buffer bytes |> Buffer.into_shared_buffer
-        match (__valid_utf8 shared == 1) {
-            True => Ok (String shared),
-            False => InvalidUtf8,
+        if (__valid_utf8 shared == 1) {
+            Ok (String shared)
+        } else {
+            InvalidUtf8
         }
     }
 
@@ -207,25 +208,16 @@ impl Ord String {
         let mut at: USize = 0
         let mut result: Ordering = Ordering.Equal
         loop {
-            match (at == String.length left) {
-                True => {
-                    result = Ord.cmp (String.length left; String.length right)
-                    break
-                },
-                False => (),
+            if (at == String.length left) {
+                result = Ord.cmp (String.length left; String.length right)
+                break
             }
-            match (at == String.length right) {
-                True => {
-                    result = Ordering.Greater
-                    break
-                },
-                False => (),
+            if (at == String.length right) {
+                result = Ordering.Greater
+                break
             }
             result = Ord.cmp (byte_at left at; byte_at right at)
-            match (byte_at left at != byte_at right at) {
-                True => { break },
-                False => (),
-            }
+            if (byte_at left at != byte_at right at) { break }
             at = at + 1
         }
         result

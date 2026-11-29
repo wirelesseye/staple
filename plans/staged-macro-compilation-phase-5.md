@@ -56,9 +56,9 @@ Before the switch:
     comparison on every input. The status table records its results.
 - Each language decision below is a proposal for the user to confirm before it
   is implemented. If the user changes one, update the decision here first.
-- Until task 7 restores them, don't add `if`, `when`, `for` or `while` to code in
-  `std.syntax`, or to code the syntax runtime reaches. Write it with `match` and
-  `loop`.
+- Don't add `when` to code in `when`'s own closure: such a use is a stage cycle,
+  which expansion reports. Write it with `match`. `if`, `for` and `while` are
+  templates and can go anywhere.
 - Work on macOS and Linux. Other hosts keep the interpreter as their default,
   and `staple` says so when `--macro-engine=compiled` is given there.
 
@@ -631,7 +631,7 @@ Update this section as you work (see "Rules for the implementor").
 | 4. Macro code under the ordinary rules | done | `64b67662` | Before a macro outside the standard library first runs, the interpreter resolves and type-checks its closure as ordinary code (default on, `STAPLE_CHECK_MACRO_CLOSURES=0` turns it off), so its diagnostics are the compiled engine's; a panic names where it was called from and keeps the `while expanding macro` line; a modifier's `Parenthesized<X>` argument is the whole group in both engines (Decision 13, follow-up `97652f24`), and a one-slot group's pattern matches its contents in the interpreter. Tests: workspace 2383 passed, 0 failed (after the follow-up); `test-macro-libraries.sh` passes (2 + 17). `compare-expansion.py` against `3534a88f`: 232/232 (231/232 after the follow-up: `examples/macros.sta`'s `@replace` source text changed, its expansion didn't). Closure check clean (232 inputs). `compare-engines.py`: the standard library 45/45 (one at a time), the rest without it 2028/2052 with 24 differences (117 before), 2030/2054 with the same 24 after the follow-up (two new test inputs); ``could not be run as compiled code``: 0 inputs. **Not at the plan's "only four remain"**: see Findings. |
 | 5. Compiled-engine faults the comparison found | done | `08ba0b71`, `8d035219` | All seven compiled-engine faults fixed: documented items keep their leading `///` comments across `parse_leaf_intrinsic`, `modified_item_syntax`, and `with_docs`; invalid `Ident` spellings report `` `{text}` is not a valid identifier spelling `` at the macro call via `ErrorKind::Diagnostic` instead of panicking in Rust; `macro refuse = value: Expr => compile_error "…"` lowers and reports its message; `type_parameters_syntax` places `>` after `bounds`. Tests: `staple-compiler` (1864 passed, 0 failed), `staple-syntax` (209 passed, 0 failed), `staple` unit tests (294 passed, 0 failed; `tests/fs.rs` passes outside the sandbox), `test-macro-libraries.sh` (2 + 21 passed, 0 failed, including 4 new tests). `check-macro-closures.py --mode all`: clean (232 inputs). `compare-engines.py`: stdlib 45/45 (one at a time), the rest 2036/2054 with 18 differences (the 17 intended from task 4 plus the invalid `Ident` call-site location); `could not be run as compiled code`: 0 inputs. Review fixes: a `$` in docs moved behind a modifier is escaped; a call whose argument is `Never` through a plain-path callee lowers to the argument, for any route; `with_docs` walks the leading comments and modifiers instead of a keyword list; the invalid `Ident` location is recorded as intended. After them: workspace 2384 passed, 0 failed; `test-macro-libraries.sh` 2 + 23 passed, 0 failed; expansion vs `3534a88f` 231/232 (only `examples/macros.sta`); `check-macro-closures.py --mode all` clean (232 inputs); `compare-engines.py` stdlib 45/45, the rest 2035/2055 before the `with_docs` skip fix (the 18 recorded plus 2 derive inputs with repeated docs), and the derive tests' 22 sources 22/22 after it. See Findings. |
 | 6. `if` and `when` as templates | done | `247fe6d8` | `if` is three templates and five `compile_error` overloads, its `else if` arm a call of itself; `when` stays an ordinary macro (Decision 7). A function-style macro may expand to a call of itself (the nesting limit stops runaways; the modifier guard stays), and such a call reports where the outer call is; the interpreter splices lists in expression quotations; a call to a macro declared `-> Expr` is no longer typed as an `Expr` value in the interpreter's pre-check. Every `if` diagnostic unchanged under both engines. Full tier: workspace 2385 passed, 1 failed; macro-library tests 24 passed, 1 failed (both stale expectations: the interpreter's expression bare-list error and a server call for `if`); after fixing them, quick tier: workspace 2386 passed, 0 failed; macro-library tests 25 passed, 0 failed. `compare-expansion.py` against `3534a88f`: 230/232 (`examples/macros.sta` as before, and `stdlib/flow.sta`, whose `if` definition changed). Closure check clean (232 inputs). `compare-engines.py`: the standard library 45/45 (one at a time), the rest 2038/2052 with 14 differences, plus the 3 inputs the failing test kept out of the dump, compared after the fix: 17 recorded differences; ``could not be run as compiled code``: 0 inputs. Compiled B1 0.565 → 0.366 s, B3 1.285 → 0.852 s; the interpreter unchanged (see Measurements). See Findings. |
-| 7. `if` and `when` back in the standard library | not started | | |
+| 7. `if` and `when` back in the standard library | done | | Every rewritten `if` (96 lines) and `while` (6) restored in 13 files, `std.syntax` among them; `when` restored outside its closure (`Char.is_whitespace`, `Debug` for `Char`, signed `Divide`, `ShiftLeft`); 51 items in `when`'s closure keep `match` (`Ord`, `PartialOrd`, `Remainder`, `ShiftRight`, `TryConvert` to `Bool`, `len_utf8`, `encode_utf8`, `checked_conversion`). The implementor rule now covers `when` in its own closure. Full tier: workspace 2386 passed, 0 failed; macro-library tests 25 passed, 0 failed. `compare-expansion.py` against `3534a88f`: 217/232; the 15 differing are `examples/macros.sta` and `stdlib/flow.sta` as before and the 13 restored files, whose differences are the restored flow macros, comments inside a restored `when` that its printed expansion drops, and `shared_buffer.sta`'s pre-rewrite shape. Closure check clean (232 inputs). `compare-engines.py`: the standard library 45/45 (one at a time), so no stage cycles and the same expansion under both engines; the rest 2039/2056 with the same 17 differences as task 6; ``could not be run as compiled code``: 0 inputs. **B1 and B3 got slower** (compiled B1 0.366 → 0.390 s, B3 0.852 → 0.868 s; interpreter B1 0.341 → 0.351 s): each restored `when` outside its closure is a server call (B1: 38 calls, from 19). See Findings and Measurements. |
 | 8. Call cost | not started | | |
 | 9. Closure-library build cost | not started | | |
 | 10. Pruning and concurrent builds | not started | | |
@@ -669,6 +669,19 @@ Per call (`STAPLE_MACRO_STATS=1`, compiled, after): B1 and B3 each make 19
 calls, all `when`, at 5–8 ms each including the first call's setup; one server
 start (25–29 ms). B3's 1,000 `if` calls cost about 0.43 ms each before (the
 difference in B3 over 1,000 calls); after, they are filled without a call.
+
+### Task 7: flow macros back in the standard library
+
+Same machine and command. Before is the task 6 commit; after is task 7's.
+
+| | Interpreter before | Interpreter after | Compiled before | Compiled after |
+|---|---|---|---|---|
+| B1 | 0.341 s | 0.351 s | 0.366 s | 0.390 s |
+| B2 | 0.361 s | 0.373 s | 0.412 s | 0.438 s |
+| B3 | 0.821 s | 0.832 s | 0.852 s | 0.868 s |
+
+Per call (compiled, B1): 38 `when` calls in 39 ms, about 1 ms each, against 19
+before; one server start.
 
 ## Findings
 
@@ -1053,6 +1066,35 @@ difference in B3 over 1,000 calls); after, they are filled without a call.
   interpreter; its B3 makes 19 server calls, all `when`, against about a
   thousand before. The interpreter is unchanged: it filled `if` with its own
   evaluator before and fills the template with the same quote path now.
+
+### Task 7
+
+- **What came back.** Every use the branch rewrote was in `1d473565` (Phase 4,
+  task 6); no other commit removed one. Its standard-library changes were
+  reversed with a three-way merge onto the current files. Two files conflicted
+  only where later commits had added comments (`number.sta`) or the
+  `ConversionError` declaration (`convert.sta`); both kept the later text.
+  - All 96 rewritten `if` lines and all 6 `while` lines came back, in 13 files,
+    `std.syntax` among them. No `for` had been rewritten (the matches were in
+    comments).
+  - `when` came back outside `when`'s closure: `char.is_whitespace`, `Divide`
+    for the five signed integers, `ShiftLeft` for all ten integers, and
+    `Debug` for `Char`.
+- **What stayed rewritten, and why.** 51 items keep `match`, because they are
+  in `when`'s closure, so a `when` in them is a stage cycle that expansion
+  reports under both engines: `Ord` (10 impls) and `PartialOrd` (12) for the
+  numbers, `Remainder` (5) and `ShiftRight` (10) for the integers, `TryConvert`
+  to `Bool` (10 numbers and `String`), `Char.len_utf8`, `encode_utf8` and
+  `checked_conversion`. They were found one at a time: expansion names the item
+  that both needs `when` and is needed by it, and that item's restored hunks
+  were put back as `match`. An `if` nested in a reverted `when` (the `USize`
+  and `ISize` shift bounds) is restored inside the `match`.
+- **The implementor rule** now covers `when` alone, in its own closure.
+- **Speed.** Compiled B1 is 7% slower than after task 6 (0.366 → 0.390 s):
+  B1 makes 38 `when` calls instead of 19, at about 1 ms each, because the
+  restored `when` uses outside its closure each run as a call. The interpreter
+  is 3% slower on B1 (0.341 → 0.351 s). Task 7's check that B1 and B3 don't get
+  slower is not met; see the status row.
 
 ### To record
 
