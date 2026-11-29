@@ -40,11 +40,20 @@ Before the switch:
   Run `scripts/compare-expansion.py` against the start of the phase after every
   task that touches the expander or the standard library, and explain every
   difference in Findings.
-- `scripts/check-macro-closures.py --mode all` stays clean after every commit.
+- `scripts/check-macro-closures.py --mode all` stays clean after every commit
+  that touches the expander or the standard library.
 - Run `scripts/compare-engines.py` after every task that touches either engine,
   the standard library or test sources, and keep its count in the status
   table. Run the standard library's entries one at a time until task 10 fixes
   concurrent builds.
+- Check with `scripts/verify.sh`, which runs the tests alongside the
+  comparisons:
+  - `verify.sh quick --only REGEX` for a fix within a task or after a review:
+    the tests, the expansion comparison, the closure check when the expander
+    or the standard library changed, and the engine comparison on the inputs
+    the change touches.
+  - `verify.sh full` when a task is done: everything, with the engine
+    comparison on every input. The status table records its results.
 - Each language decision below is a proposal for the user to confirm before it
   is implemented. If the user changes one, update the decision here first.
 - Until task 7 restores them, don't add `if`, `when`, `for` or `while` to code in
