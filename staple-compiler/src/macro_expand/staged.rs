@@ -11,7 +11,7 @@ use super::*;
 /// ahead of its turn from the middle of another expansion.
 pub(super) struct SavedState {
     expansion_stack: Vec<MacroKey>,
-    modifier_frames: Vec<(MacroKey, Vec<SyntaxId>)>,
+    modifier_frames: Vec<(MacroKey, Vec<super::PendingModifier>)>,
     emitted_items: Option<Vec<Item>>,
     quote_context: Option<MetaType>,
     invocation_spans: Vec<Span>,

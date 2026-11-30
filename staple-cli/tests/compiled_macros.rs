@@ -1258,6 +1258,49 @@ type After
 
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn a_modifier_written_twice_applies_twice_under_both_engines() {
+    // Compiled code's result is parsed again with new syntax IDs, so the second
+    // `@clone_item` must still be recognized as the one written in the source.
+    let source = "\
+use std.syntax.*
+
+macro @clone_item: Item -> Item = item => Clone.clone item
+
+@clone_item @clone_item
+type Twice = I32
+";
+    let interp = expand_tree_dump_with_engine("modifier-twice-interp", source, "interp");
+    let compiled = expand_tree_dump_with_engine("modifier-twice-compiled", source, "compiled");
+    assert!(compiled.contains("Twice"), "{compiled}");
+    assert_eq!(interp, compiled);
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn a_modifier_that_emits_itself_is_recursion_under_both_engines() {
+    let source = "\
+use std.syntax.*
+
+macro @again: Item -> Item = item => {
+    let copy = Clone.clone item
+    parse_quote { @again $copy }
+}
+
+@again
+type Looping = I32
+";
+    let messages = ["interp", "compiled"].map(|engine| {
+        let (passed, stderr) = check_with_engine(&format!("modifier-again-{engine}"), source, engine);
+        assert!(!passed, "{engine} accepted a modifier that emits itself: {stderr}");
+        let lines = diagnostics_containing(&stderr, "recursive modifier macro expansion of `@again`");
+        assert_eq!(lines.len(), 1, "{engine}: {stderr}");
+        lines[0].clone()
+    });
+    assert_eq!(messages[0], messages[1]);
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
 fn docs_moved_behind_a_modifier_keep_dollar_quote_and_backslash_under_both_engines() {
     let source = "\
 use std.syntax.*

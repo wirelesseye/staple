@@ -1041,6 +1041,46 @@ impl MacroAnalysis {
     }
 }
 
+/// A modifier that was still pending on a modifier application's input.
+///
+/// Compiled code returns its result as tokens, which are parsed again with new
+/// syntax IDs, so a pending modifier it passed through is also recognized by
+/// where it was written: its source and the line and column it starts at. A
+/// modifier the macro quoted or built was written in the macro, or nowhere.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingModifier {
+    id: SyntaxId,
+    written_at: Option<(Arc<str>, staple_syntax::SourceLocation)>,
+}
+
+impl PendingModifier {
+    fn new(syntax: &Syntax) -> Self {
+        Self {
+            id: syntax.id,
+            written_at: written_at(&syntax.span),
+        }
+    }
+
+    fn is(&self, syntax: &Syntax) -> bool {
+        self.id == syntax.id
+            || self
+                .written_at
+                .as_ref()
+                .is_some_and(|written| written_at(&syntax.span).as_ref() == Some(written))
+    }
+}
+
+fn written_at(span: &Span) -> Option<(Arc<str>, staple_syntax::SourceLocation)> {
+    match span {
+        Span::User {
+            source: Some(source),
+            location: Some(location),
+            ..
+        } => Some((Arc::clone(source), *location)),
+        _ => None,
+    }
+}
+
 pub(crate) struct MacroAnalysis {
     pub definitions: HashMap<SyntaxId, ResolvedMacro>,
     pub invocations: HashMap<SyntaxId, ResolvedMacro>,
@@ -2179,9 +2219,9 @@ struct MacroExpander {
     next_mark: u64,
     steps: usize,
     expansion_stack: Vec<MacroKey>,
-    /// One entry per active modifier application: its key and the syntax IDs
-    /// of the modifiers that were still pending on its input item.
-    modifier_frames: Vec<(MacroKey, Vec<SyntaxId>)>,
+    /// One entry per active modifier application: its key and the modifiers
+    /// that were still pending on its input item.
+    modifier_frames: Vec<(MacroKey, Vec<PendingModifier>)>,
     emitted_items: Option<Vec<Item>>,
     invocations: HashMap<SyntaxId, ResolvedMacro>,
     quote_context: Option<MetaType>,
@@ -5680,10 +5720,9 @@ impl MacroExpander {
         // which is the case for repeated prefixes such as `@x @x def ...` that
         // the outer application merely passed through. A modifier that emits
         // a new invocation of itself is always reported.
-        let recursive = self
-            .modifier_frames
-            .iter()
-            .any(|(active, pending)| *active == key && !pending.contains(&invocation.syntax.id));
+        let recursive = self.modifier_frames.iter().any(|(active, pending)| {
+            *active == key && !pending.iter().any(|pending| pending.is(&invocation.syntax))
+        });
         if recursive {
             self.diagnostics.push(Diagnostic::new(
                 invocation.syntax.span.clone(),
@@ -5695,7 +5734,7 @@ impl MacroExpander {
             Item::Modified(pending) => pending
                 .modifiers
                 .iter()
-                .map(|modifier| modifier.syntax.id)
+                .map(|modifier| PendingModifier::new(&modifier.syntax))
                 .collect(),
             _ => Vec::new(),
         };
