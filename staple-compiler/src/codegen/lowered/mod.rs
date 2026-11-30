@@ -2954,6 +2954,10 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     return Ok(());
                 }
                 let value = self.emit_expression(owner, value_id, environment)?;
+                // A diverging value ends the block before any store.
+                if environment.returned {
+                    return Ok(());
+                }
                 if let Some(symbol) = binding.symbol {
                     // A module-level signal creates and records its signal
                     // between the value evaluation and the global store; a
