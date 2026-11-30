@@ -715,10 +715,8 @@ pub def separated_elements_syntax = <Element, Separator where Splice Element, Sp
             },
         }
     }
-    match trailing {
-        True => __join_end (join, 1),
-        False => __join_end (join, 0),
-    }
+    let flag: U8 = if (trailing) { 1 } else { 0 }
+    __join_end (join, flag)
 }
 
 /// The spliced elements of a borrowed sequence, with `separator` between them
@@ -738,10 +736,8 @@ def join_spliced = <T where Splice T> (elements: Sequence<T>; separator: Syntax;
             },
         }
     }
-    match trailing {
-        True => __join_end (join, 1),
-        False => __join_end (join, 0),
-    }
+    let flag: U8 = if (trailing) { 1 } else { 0 }
+    __join_end (join, flag)
 }
 
 @compiled_only

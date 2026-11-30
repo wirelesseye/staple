@@ -2070,6 +2070,7 @@ pub(crate) fn expand_program_checked(
     if check.is_some() {
         for (module, mut item) in stages.compiled {
             expander.expand_item(module, &mut item, 1);
+            expander.expand_compile_time_helper(module, &mut item);
             compiled_items[module.0].push(item);
         }
     }

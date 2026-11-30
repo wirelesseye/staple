@@ -177,6 +177,9 @@ impl MacroExpander {
         let mut items = Vec::with_capacity(self.compiled_only_items.len());
         for (module, mut item) in self.compiled_only_items.clone() {
             self.expand_item(module, &mut item, 1);
+            // They are compiled, so a compile-time helper's body is expanded
+            // too; `expand_item` skips it.
+            self.expand_compile_time_helper(module, &mut item);
             items.push((module, item));
         }
         let cached = Rc::new(CompiledOnlyItems { closure, items });
