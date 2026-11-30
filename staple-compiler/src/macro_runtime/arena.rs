@@ -160,9 +160,13 @@ impl Arena {
     /// a node again reads the text between its tokens from the copy, which
     /// doesn't have it. Compiled code does parse nodes again, so a stream that
     /// doesn't start at offset 0 gets fresh spans here, and each token keeps
-    /// where it came from as its origin, as joining fragments does.
+    /// where it came from as its origin, as joining fragments does. A stream
+    /// with a recorded start, such as a slice a call sent, rebuilds its own
+    /// text from there and is kept.
     fn own_offsets(&mut self, syntax: &mut Syntax) {
-        if syntax.token_stream().first().is_none_or(|token| token.span.start == 0) {
+        if syntax.token_stream().first().is_none_or(|token| token.span.start == 0)
+            || staple_syntax::stream_start(&syntax.tokens).is_some()
+        {
             return;
         }
         let stream = Arc::downgrade(&syntax.tokens);

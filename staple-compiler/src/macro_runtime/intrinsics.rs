@@ -1107,7 +1107,9 @@ extern "C" fn parse_leaf_intrinsic(stream: u64, kind: u8, spelling: u64) -> u64 
             None => panic!("unknown parse leaf kind {kind}"),
         }
     };
-    let position = describe_position(&syntax, offset);
+    // Only a failure reports the position, and finding it walks the stream
+    // from its start.
+    let position = || describe_position(&syntax, offset);
     arena::with_arena(|arena| {
         let mut next = arena.next_syntax_id();
         let outcome = if kind == SYNTAX_NODE_KIND {
@@ -1138,14 +1140,14 @@ extern "C" fn parse_leaf_intrinsic(stream: u64, kind: u8, spelling: u64) -> u64 
                 }
             }
             Err(LeafFailure::Mismatch) => {
-                let message = format!("expected {name} at {position}");
+                let message = format!("expected {name} at {}", position());
                 arena::ParseOutcome {
                     error: arena.insert_text(message.into_bytes()).into(),
                     ..Default::default()
                 }
             }
             Err(LeafFailure::Parse(detail)) => {
-                let message = format!("expected {name}: {detail} at {position}");
+                let message = format!("expected {name}: {detail} at {}", position());
                 arena::ParseOutcome {
                     error: arena.insert_text(message.into_bytes()).into(),
                     ..Default::default()
@@ -1290,10 +1292,13 @@ fn cached_expression(handle: u64) -> Result<Expression, ()> {
     })
 }
 
-fn cached_type(handle: u64) -> Result<staple_syntax::Type, ()> {
+/// Reads the type a fragment parses as, without copying it: a product type's
+/// fields are read one call at a time, and copying the whole type for each
+/// made reading them all quadratic.
+fn with_cached_type<R>(handle: u64, read: impl FnOnce(Option<&staple_syntax::Type>) -> R) -> R {
     parsed(handle, NodeKind::Type, |node| match node {
-        Some(Node::Type(ty)) => Ok(ty.clone()),
-        _ => Err(()),
+        Some(Node::Type(ty)) => read(Some(ty)),
+        _ => read(None),
     })
 }
 
@@ -1735,38 +1740,36 @@ extern "C" fn char_expr_syntax(origin: u64, value: u32) -> u64 {
 /// The `Type` alternative a fragment names: `0` `ProductType`, `1`
 /// `UnstructuredType`.
 extern "C" fn classify_type(syntax: u64) -> u8 {
-    let handle = syntax;
-    match cached_type(handle) {
-        Ok(ty) if is_structured_product_type(&ty) => 0,
+    with_cached_type(syntax, |ty| match ty {
+        Some(ty) if is_structured_product_type(ty) => 0,
         _ => 1,
-    }
+    })
 }
 
 /// The number of fields in a structured product type.
 extern "C" fn product_type_field_count(syntax: u64) -> usize {
-    let handle = syntax;
-    let Ok(ty) = cached_type(handle) else {
-        panic!("product_type_field_count requires a product type");
-    };
-    let staple_syntax::Type::Product(product) = ty else {
-        panic!("product_type_field_count requires a product type");
-    };
-    product.elements.len()
+    with_cached_type(syntax, |ty| {
+        let Some(staple_syntax::Type::Product(product)) = ty else {
+            panic!("product_type_field_count requires a product type");
+        };
+        product.elements.len()
+    })
 }
 
 /// One field of a structured product type, as a fragment.
 extern "C" fn product_type_field(syntax: u64, index: usize) -> u64 {
-    let handle = syntax;
-    let Ok(staple_syntax::Type::Product(product)) =
-        cached_type(handle)
-    else {
-        panic!("product_type_field requires a product type");
-    };
-    let field = product
-        .elements
-        .get(index)
-        .expect("product type field index is in range");
-    arena::with_arena(|arena| arena.insert_syntax(field.syntax.clone()).into())
+    let field = with_cached_type(syntax, |ty| {
+        let Some(staple_syntax::Type::Product(product)) = ty else {
+            panic!("product_type_field requires a product type");
+        };
+        product
+            .elements
+            .get(index)
+            .expect("product type field index is in range")
+            .syntax
+            .clone()
+    });
+    arena::with_arena(|arena| arena.insert_syntax(field).into())
 }
 
 /// The syntax without its leading and trailing trivia.

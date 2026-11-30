@@ -31,7 +31,9 @@
 
 use crate::ast::*;
 use crate::lexer::lex;
+use crate::stream_start::{StreamStart, stream_start};
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -406,7 +408,7 @@ fn parse_fragment_with<T>(
     parse: impl FnOnce(&mut Grammar) -> Result<T, ParseError>,
 ) -> Result<(T, usize), ParseError> {
     let all_tokens = &syntax.tokens;
-    let (source, line_starts) = fragment_source(all_tokens);
+    let (source, line_starts, start) = fragment_source(all_tokens);
     let mut tokens = syntax.tokens().to_vec();
     let mut first = syntax.token_range().start;
     if grouped {
@@ -434,7 +436,13 @@ fn parse_fragment_with<T>(
         *next_syntax_id,
         source_name,
     );
-    grammar.first_line_column = column_within(all_tokens, first).0;
+    grammar.start = start;
+    grammar.source_len = start.offset + grammar.source.len();
+    grammar.first_line_column = match column_within(all_tokens, first) {
+        (column, true) => column,
+        // The line starts before the stream does.
+        (column, false) => column + start.column - 1,
+    };
     let value = parse(&mut grammar);
     grammar.check_tab_indentation()?;
     let value = value?;
@@ -511,8 +519,8 @@ pub fn parse_type_body_prefix(
 }
 
 /// Fragment parses that recently ran over one backing token stream, with the
-/// source text and line table reconstructed from it.
-type FragmentSources = Vec<(Weak<[SyntaxToken]>, Arc<str>, Arc<[usize]>)>;
+/// source text and line table reconstructed from it, and where it starts.
+type FragmentSources = Vec<(Weak<[SyntaxToken]>, Arc<str>, Arc<[usize]>, StreamStart)>;
 
 thread_local! {
     static FRAGMENT_SOURCES: RefCell<FragmentSources> = const { RefCell::new(Vec::new()) };
@@ -523,10 +531,12 @@ thread_local! {
 const FRAGMENT_SOURCE_CACHE: usize = 16;
 
 /// Returns the source text and line table of a fragment's whole backing token
-/// stream. Token spans index into that text, so every fragment parse needs it,
-/// but rebuilding it scans the entire file; macro argument matching parses
-/// thousands of fragments of the same file, so the result is cached.
-fn fragment_source(tokens: &Arc<[SyntaxToken]>) -> (Arc<str>, Arc<[usize]>) {
+/// stream, and where that stream starts. Token spans index into the text from
+/// the stream's start, so every fragment parse needs it, but rebuilding it
+/// scans the entire stream; macro argument matching parses thousands of
+/// fragments of the same file, so the result is cached. A stream with no
+/// recorded start is taken to be a whole file.
+fn fragment_source(tokens: &Arc<[SyntaxToken]>) -> (Arc<str>, Arc<[usize]>, StreamStart) {
     let stream = Arc::downgrade(tokens);
     FRAGMENT_SOURCES.with_borrow_mut(|cache| {
         if let Some(index) = cache
@@ -534,7 +544,7 @@ fn fragment_source(tokens: &Arc<[SyntaxToken]>) -> (Arc<str>, Arc<[usize]>) {
             .position(|(cached, ..)| Weak::ptr_eq(cached, &stream))
         {
             let entry = cache.remove(index);
-            let found = (Arc::clone(&entry.1), Arc::clone(&entry.2));
+            let found = (Arc::clone(&entry.1), Arc::clone(&entry.2), entry.3);
             cache.push(entry);
             return found;
         }
@@ -548,8 +558,9 @@ fn fragment_source(tokens: &Arc<[SyntaxToken]>) -> (Arc<str>, Arc<[usize]>) {
         if cache.len() >= FRAGMENT_SOURCE_CACHE {
             cache.remove(0);
         }
-        cache.push((stream, Arc::clone(&source), Arc::clone(&line_table)));
-        (source, line_table)
+        let start = stream_start(tokens).unwrap_or(StreamStart::FILE);
+        cache.push((stream, Arc::clone(&source), Arc::clone(&line_table), start));
+        (source, line_table, start)
     })
 }
 
@@ -587,6 +598,8 @@ struct Grammar {
     /// Column of this grammar's first token within its source line, for
     /// fragments that begin partway through a line.
     first_line_column: usize,
+    /// Where `source` starts in the file its tokens' spans index.
+    start: StreamStart,
     /// The first line-start token whose column was compared while its line,
     /// or its statement's line, was indented with a tab.
     tab_indentation: Cell<Option<usize>>,
@@ -642,6 +655,7 @@ impl Grammar {
             any_newline_terminates_type: false,
             statement_anchor: None,
             first_line_column: 0,
+            start: StreamStart::FILE,
             tab_indentation: Cell::new(None),
             statement_starts: Rc::default(),
             conversion_target: false,
@@ -698,11 +712,13 @@ impl Grammar {
             }
             let mod_token = self.expect(TokenKind::Mod, "expected `mod`").ok()?;
             let next = self.next_non_trivia(self.position);
-            let newline = self.source[mod_token.span.end
-                ..self
-                    .tokens
-                    .get(next)
-                    .map_or(mod_token.span.end, |token| token.span.start)]
+            let newline = self.source_text(
+                mod_token.span.end
+                    ..self
+                        .tokens
+                        .get(next)
+                        .map_or(mod_token.span.end, |token| token.span.start),
+            )
                 .contains('\n');
             if !newline && self.peek() == Some(TokenKind::Identifier) {
                 return None;
@@ -741,11 +757,14 @@ impl Grammar {
         };
         let mod_token = self.expect(TokenKind::Mod, "expected `mod`")?;
         let next = self.next_non_trivia(self.position);
-        let separated_by_newline = self.source[mod_token.span.end
-            ..self
-                .tokens
-                .get(next)
-                .map_or(mod_token.span.end, |token| token.span.start)]
+        let separated_by_newline = self
+            .source_text(
+                mod_token.span.end
+                    ..self
+                        .tokens
+                        .get(next)
+                        .map_or(mod_token.span.end, |token| token.span.start),
+            )
             .contains('\n');
         if self.at(TokenKind::LBrace) && !separated_by_newline {
             return Err(self.error("a bare current-module declaration cannot have a body"));
@@ -827,8 +846,8 @@ impl Grammar {
             let name_end = self.tokens[self.position - 1].span.end;
             let next = self.next_non_trivia(self.position);
             let next_token = self.tokens.get(next);
-            let ends_line = self.source
-                [name_end..next_token.map_or(name_end, |token| token.span.start)]
+            let ends_line = self
+                .source_text(name_end..next_token.map_or(name_end, |token| token.span.start))
                 .contains('\n');
             if ends_line || matches!(self.peek(), None | Some(TokenKind::RBrace)) {
                 self.newline_terminates_expression = previous;
@@ -4354,6 +4373,8 @@ impl Grammar {
             self.next_syntax_id,
             self.source_name.clone(),
         );
+        grammar.start = self.start;
+        grammar.source_len = self.source_len;
         let expression = grammar.parse_expression()?;
         if grammar.peek().is_some() {
             return Err(grammar.error("expected one complete interpolation expression"));
@@ -5139,22 +5160,35 @@ impl Grammar {
         }
     }
 
+    /// The source between two offsets into the file the tokens' spans index.
+    fn source_text(&self, range: Range<usize>) -> &str {
+        let start = range.start - self.start.offset;
+        &self.source[start..range.end - self.start.offset]
+    }
+
     fn location(&self, offset: usize) -> SourceLocation {
         // Re-parsed macro fragments carry tokens whose spans point into the
         // original file; never slice past this parser's source.
-        let offset = offset.min(self.source.len());
+        let offset = offset.saturating_sub(self.start.offset).min(self.source.len());
         let line = self
             .line_starts
             .partition_point(|start| *start <= offset)
             .max(1);
         let line_start = self.line_starts[line - 1].min(offset);
-        SourceLocation {
-            line,
-            column: self
-                .source
-                .get(line_start..offset)
-                .map_or(0, |text| text.chars().count())
-                + 1,
+        let column = self
+            .source
+            .get(line_start..offset)
+            .map_or(0, |text| text.chars().count());
+        if line == 1 {
+            SourceLocation {
+                line: self.start.line,
+                column: self.start.column + column,
+            }
+        } else {
+            SourceLocation {
+                line: self.start.line + line - 1,
+                column: column + 1,
+            }
         }
     }
 }

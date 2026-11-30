@@ -27,7 +27,8 @@ pub(crate) fn describe_position(syntax: &Syntax, cursor: usize) -> String {
         return "end of input".to_owned();
     };
     let position = syntax.token_range.start + offset;
-    let (mut line, mut column) = (1usize, 1usize);
+    let start = staple_syntax::stream_start(&syntax.tokens).unwrap_or(staple_syntax::StreamStart::FILE);
+    let (mut line, mut column) = (start.line, start.column);
     for token in &syntax.token_stream()[..position] {
         for character in token.text.chars() {
             if character == '\n' {
@@ -100,6 +101,31 @@ pub(crate) fn root_hygiene(syntax: &Syntax) -> Option<(usize, u64)> {
     syntax.definition_module().zip(syntax.expansion_mark)
 }
 
+/// The line and column where each of `syntax`'s tokens starts, counted from
+/// where its stream starts.
+fn token_locations(syntax: &Syntax) -> Vec<staple_syntax::SourceLocation> {
+    let start = staple_syntax::stream_start(&syntax.tokens).unwrap_or(staple_syntax::StreamStart::FILE);
+    let (mut line, mut column) = (start.line, start.column);
+    let mut locations = Vec::with_capacity(syntax.token_range.len());
+    for (index, token) in syntax.token_stream()[..syntax.token_range.end].iter().enumerate() {
+        if index >= syntax.token_range.start {
+            locations.push(staple_syntax::SourceLocation { line, column });
+        }
+        let mut characters = token.text.chars().peekable();
+        while let Some(character) = characters.next() {
+            match character {
+                '\r' if characters.peek() == Some(&'\n') => {}
+                '\r' | '\n' => {
+                    line += 1;
+                    column = 1;
+                }
+                _ => column += 1,
+            }
+        }
+    }
+    locations
+}
+
 /// Fills a quotation template with tokens.
 ///
 /// Each `$name` in `contents` (trivia may come between `$` and the name) is
@@ -117,28 +143,23 @@ pub(crate) fn fill_quote<E>(
     mut splice: impl FnMut(&str, &mut Vec<SyntaxToken>) -> Result<(), E>,
 ) -> Result<Syntax, E> {
     let input = contents.tokens();
-    // The lossless token stream backing `contents` reconstructs the whole
-    // source file `contents` was parsed from, so a token's `span.start` is a
-    // real byte offset into it. Keep it to give the quotation-template tokens
-    // an `origin` pointing back at the macro definition, the same way spliced
+    // A token's `span.start` is a real byte offset into the source the macro
+    // was defined in. Keep it to give the quotation-template tokens an
+    // `origin` pointing back at the macro definition, the same way spliced
     // tokens already carry the caller's `origin`.
-    let file_source: String = contents
-        .token_stream()
-        .iter()
-        .map(|token| token.text.as_str())
-        .collect();
-    let template_origin = |token: &SyntaxToken| match &contents.span {
+    let locations = token_locations(contents);
+    let template_origin = |index: usize, token: &SyntaxToken| match &contents.span {
         Span::User { source, .. } if !token.kind.is_trivia() => Some(Span::User {
             source: source.clone(),
             range: token.span.clone(),
-            location: Some(crate::program::source_location_at(&file_source, token.span.start)),
+            location: Some(locations[index]),
         }),
         _ => None,
     };
     let push_template = |output: &mut Vec<SyntaxToken>, index: usize| {
         let mut token = input[index].clone();
         if token.origin.is_none() {
-            token.origin = template_origin(&token);
+            token.origin = template_origin(index, &token);
         }
         if !token.kind.is_trivia() {
             token.hygiene = Some((module, mark));

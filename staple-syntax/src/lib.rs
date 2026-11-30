@@ -6,6 +6,7 @@ mod lexer;
 pub mod number_literal;
 mod parser;
 mod recovery;
+mod stream_start;
 pub mod string_literal;
 
 pub use ast::*;
@@ -22,3 +23,4 @@ pub use parser::{
     parse_type_template_fragment, parse_with_syntax_ids,
 };
 pub use recovery::{RecoveredParse, parse_recovering};
+pub use stream_start::{StreamStart, set_stream_start, stream_start};

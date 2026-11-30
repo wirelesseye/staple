@@ -632,7 +632,7 @@ Update this section as you work (see "Rules for the implementor").
 | 5. Compiled-engine faults the comparison found | done | `08ba0b71`, `8d035219` | All seven compiled-engine faults fixed: documented items keep their leading `///` comments across `parse_leaf_intrinsic`, `modified_item_syntax`, and `with_docs`; invalid `Ident` spellings report `` `{text}` is not a valid identifier spelling `` at the macro call via `ErrorKind::Diagnostic` instead of panicking in Rust; `macro refuse = value: Expr => compile_error "…"` lowers and reports its message; `type_parameters_syntax` places `>` after `bounds`. Tests: `staple-compiler` (1864 passed, 0 failed), `staple-syntax` (209 passed, 0 failed), `staple` unit tests (294 passed, 0 failed; `tests/fs.rs` passes outside the sandbox), `test-macro-libraries.sh` (2 + 21 passed, 0 failed, including 4 new tests). `check-macro-closures.py --mode all`: clean (232 inputs). `compare-engines.py`: stdlib 45/45 (one at a time), the rest 2036/2054 with 18 differences (the 17 intended from task 4 plus the invalid `Ident` call-site location); `could not be run as compiled code`: 0 inputs. Review fixes: a `$` in docs moved behind a modifier is escaped; a call whose argument is `Never` through a plain-path callee lowers to the argument, for any route; `with_docs` walks the leading comments and modifiers instead of a keyword list; the invalid `Ident` location is recorded as intended. After them: workspace 2384 passed, 0 failed; `test-macro-libraries.sh` 2 + 23 passed, 0 failed; expansion vs `3534a88f` 231/232 (only `examples/macros.sta`); `check-macro-closures.py --mode all` clean (232 inputs); `compare-engines.py` stdlib 45/45, the rest 2035/2055 before the `with_docs` skip fix (the 18 recorded plus 2 derive inputs with repeated docs), and the derive tests' 22 sources 22/22 after it. See Findings. |
 | 6. `if` and `when` as templates | done | `247fe6d8` | `if` is three templates and five `compile_error` overloads, its `else if` arm a call of itself; `when` stays an ordinary macro (Decision 7). A function-style macro may expand to a call of itself (the nesting limit stops runaways; the modifier guard stays), and such a call reports where the outer call is; the interpreter splices lists in expression quotations; a call to a macro declared `-> Expr` is no longer typed as an `Expr` value in the interpreter's pre-check. Every `if` diagnostic unchanged under both engines. Full tier: workspace 2385 passed, 1 failed; macro-library tests 24 passed, 1 failed (both stale expectations: the interpreter's expression bare-list error and a server call for `if`); after fixing them, quick tier: workspace 2386 passed, 0 failed; macro-library tests 25 passed, 0 failed. `compare-expansion.py` against `3534a88f`: 230/232 (`examples/macros.sta` as before, and `stdlib/flow.sta`, whose `if` definition changed). Closure check clean (232 inputs). `compare-engines.py`: the standard library 45/45 (one at a time), the rest 2038/2052 with 14 differences, plus the 3 inputs the failing test kept out of the dump, compared after the fix: 17 recorded differences; ``could not be run as compiled code``: 0 inputs. Compiled B1 0.565 → 0.366 s, B3 1.285 → 0.852 s; the interpreter unchanged (see Measurements). See Findings. |
 | 7. `if` and `when` back in the standard library | done | `830be8b0` | Every rewritten `if` (96 lines) and `while` (6) restored in 13 files, `std.syntax` among them; `when` restored outside its closure (`Char.is_whitespace`, `Debug` for `Char`, signed `Divide`, `ShiftLeft`); 51 items in `when`'s closure keep `match` (`Ord`, `PartialOrd`, `Remainder`, `ShiftRight`, `TryConvert` to `Bool`, `len_utf8`, `encode_utf8`, `checked_conversion`). The implementor rule now covers `when` in its own closure. Full tier: workspace 2386 passed, 0 failed; macro-library tests 25 passed, 0 failed. `compare-expansion.py` against `3534a88f`: 217/232; the 15 differing are `examples/macros.sta` and `stdlib/flow.sta` as before and the 13 restored files, whose differences are the restored flow macros, comments inside a restored `when` that its printed expansion drops, and `shared_buffer.sta`'s pre-rewrite shape. Closure check clean (232 inputs). `compare-engines.py`: the standard library 45/45 (one at a time), so no stage cycles and the same expansion under both engines; the rest 2039/2056 with the same 17 differences as task 6; ``could not be run as compiled code``: 0 inputs. **B1 and B3 got slower** (compiled B1 0.366 → 0.390 s, B3 0.852 → 0.868 s; interpreter B1 0.341 → 0.351 s): each restored `when` outside its closure is a server call (B1: 38 calls, from 19). **Follow-up** (`533eb106`, the user's decision): 50 of those 51 items rewritten as `if … else if` chains; `TryConvert String Bool` stays a `match` on strings; the `when` uses unchanged. Quick tier (`^stdlib/`): workspace 2386 passed, 0 failed; macro-library tests 25 passed, 0 failed; expansion against `3534a88f` 216/232 (`stdlib/convert.sta` now differs too); closure check clean (232 inputs); the standard library engines 45/45 (rerun one at a time: the quick tier's `--only` comparison ran standard library inputs in parallel, which lost cached closure libraries; `verify.sh` now runs them one at a time). Each `if` level is a template expansion, about 0.15 ms, so B1 is about 15–20 ms slower than with `match`. **Doubled modifier** (`22cf78fa`, at the user's request): `@m @m item` no longer reports recursion under the compiled engine; a pending modifier is also recognized by where it was written. Quick tier (`^(stdlib|examples)/`): workspace 2386 passed, 0 failed; macro-library tests 27 passed, 0 failed (2 new); expansion 216/232 as before; closure check clean (232 inputs); engines 60/60 (one at a time). See Findings and Measurements. |
-| 8. Call cost | not started | | |
+| 8. Call cost | done | | The parser starts at a fragment's own offset, line and column: the wire decoder records each slice's start, and parsing, positions, `describe_position` and `fill_quote`'s token locations count from it, so no `stream_prefix` padding and no line table rebuilt from the start of the file. The leaf parser's position message is built only on failure; the type intrinsics read the cached type in place instead of cloning it. Warm `when` call on short fragments late in a file: 491 → 101 µs; B1's 38 `when` calls 39 → 29 ms; `derive_eq` on 50 fields 1644 → 1180 µs. Compiled B1–B3 now 6%, 10% and 4% over the interpreter, inside Decision 6's 25%. Full tier: workspace 2386 passed, 0 failed; macro-library tests 27 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2039/2056 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. Not done: the quadratic field joins in `derive_eq`. See Findings and Measurements. |
 | 9. Closure-library build cost | not started | | |
 | 10. Pruning and concurrent builds | not started | | |
 | 11. The backend in the compiler | not started | | |
@@ -695,6 +695,41 @@ on the same binary, best of 5 each, two rounds:
 
 The machine was busier than for the task 7 table above, so compare within this
 table only. B1 still makes 38 `when` calls.
+
+### Task 8: call cost
+
+Warm `staple expand`, best of 7, macOS on an Apple M2:
+`scripts/bench-expansion.py --engine {interp,compiled} --runs 7`, with
+`--staple` and `--stdlib` pointing at the before build. Before is `1d7b2674`
+with its standard library; after is task 8's commit. Both measured in one
+sitting after a warm-up run.
+
+| | Interpreter before | Interpreter after | Compiled before | Compiled after |
+|---|---|---|---|---|
+| B1 | 0.370 s | 0.367 s | 0.402 s | 0.390 s |
+| B2 | 0.387 s | 0.386 s | 0.446 s | 0.425 s |
+| B3 | 0.849 s | 0.846 s | 0.886 s | 0.876 s |
+
+Compiled against the interpreter after: B1 +6%, B2 +10%, B3 +4%.
+
+Per call (`STAPLE_MACRO_STATS=1`, compiled, B1, two runs each): 38 `when`
+calls in 38.9–39.6 ms before, 29.0–29.9 ms after; the total includes the first
+call's server start (9.4–9.7 ms) and library load (1.1–2.0 ms), which did not
+change. Without those, about 0.75 ms per call before and 0.48 ms after.
+
+Per call on two scratch inputs, timed in the server:
+
+- 300 `when` calls on short fragments late in a file: 491 µs before, 399 µs
+  with the leaf parser's position message built lazily, 101 µs with stream
+  starts. Most of the 491 µs was rebuilding and re-scanning the text from the
+  start of the file for each fragment.
+- 300 `derive_eq` calls on a 50-field product: 1644 µs before, 1180 µs after
+  (the type intrinsics no longer clone the cached type). About 0.25 ms of each
+  is decoding the result on the client.
+
+The fixed cost of a warm compiled run over the interpreter is now about 23 ms
+on B1: the server start (about 10 ms), the library load (1–2 ms) and the 37
+calls after the first.
 
 ## Findings
 
@@ -1131,6 +1166,36 @@ table only. B1 still makes 38 `when` calls.
   restored `when` uses outside its closure each run as a call. The interpreter
   is 3% slower on B1 (0.341 → 0.351 s). Task 7's check that B1 and B3 don't get
   slower is not met; see the status row.
+
+### Task 8
+
+- **Stream starts.** The wire decoder registers where each slice starts (offset,
+  line and column) against its token stream. The parser, `line_column_at`,
+  `describe_position` and `fill_quote` count from that start, so a fragment is
+  parsed as itself, with no `stream_prefix` padding to the slice's offset, and
+  its line table covers only the fragment. The wire format is unchanged; the
+  decoder now rejects a slice whose start has a zero line or column, or whose
+  first token is not at the start.
+- **A location fault this exposed.** `fill_quote` assumed the stream was the
+  whole file and counted lines from byte 0. With fragments, a quoted modifier's
+  location came out at line 1 (the self-emitting modifier test caught it). It
+  now counts from the stream's start.
+- **Not changed: parser copy streams.** The client parses a fragment into a
+  fresh copy stream with no registered start, which still counts from byte 0 of
+  that copy. Nothing reads a position from those today.
+- **Largest remaining cost in `derive_eq`.** `__join_field_syntax` and
+  `__join_separated_syntax` (behind `product_type_fields_syntax` and
+  `join_spliced`) copy the joined tokens again for every field, so a product of
+  n fields costs O(n²). A fix needs an arena entry that joins lazily, or one
+  intrinsic that joins a whole list. Each field is also parsed again
+  (`product_field`) and its type classified on every call. Compiled `derive_eq`
+  on 50 fields is still slower than the interpreter on a 300-call input
+  (3.09 s against 2.52 s before the type-intrinsic change).
+- **Measuring the server.** Its stderr isn't forwarded and `sample` misses its
+  short bursts, so these figures come from timing written to a file inside the
+  server.
+- **Decision 6.** Compiled B1–B3 are within 25% of the interpreter (6%, 10%,
+  4%). The closure-library target is task 9's.
 
 ### To record
 

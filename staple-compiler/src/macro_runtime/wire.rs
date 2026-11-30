@@ -11,8 +11,8 @@
 //! fragment's own span, definition module, expansion mark and identifier
 //! origins. A fragment that is a slice of a longer stream, such as an argument
 //! cut from its file, also carries where in that stream it starts, which the
-//! receiver rebuilds as trivia (see [`stream_prefix`]). The receiver parses a
-//! fragment when it needs a node, and the
+//! receiver records as its stream's start (see [`staple_syntax::StreamStart`]).
+//! The receiver parses a fragment when it needs a node, and the
 //! parent reads a result by the macro's declared category, so a node's id and
 //! its `pipe_stage` and `implied` flags don't cross: the receiver numbers the
 //! nodes it parses.
@@ -38,7 +38,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use staple_syntax::{SourceLocation, Span, Syntax, SyntaxId, SyntaxToken, TokenKind};
+use staple_syntax::{SourceLocation, Span, StreamStart, Syntax, SyntaxId, SyntaxToken, TokenKind};
 
 use super::args::ArgTree;
 use super::quote::CallContext;
@@ -730,20 +730,12 @@ impl Writer {
     }
 }
 
-/// Trivia standing in for the part of a stream before a slice: `offset` bytes
-/// that end at `line` and `column`.
-///
-/// A token's span is an offset into the text of its whole stream, which the
-/// parser rebuilds from the stream's tokens. A slice crosses without the rest
-/// of its file, so the receiver puts this in front of it: spaces, then a
-/// newline per line before the slice, then spaces up to its column. The
-/// slice's spans keep their values, and positions in diagnostics keep their
-/// line and column.
 /// The line and column (both from 1, the column counted in characters) where
 /// token `index` of `stream` starts. Every macro call sends a slice of its
 /// file's stream, and scanning the stream up to the slice made a call's cost
 /// grow with its position in the file, so each stream's positions are worked
-/// out once per thread and kept while the stream lives.
+/// out once per thread and kept while the stream lives. A stream with a
+/// recorded start counts from there.
 fn line_column_at(stream: &Arc<[SyntaxToken]>, index: usize) -> (usize, usize) {
     type Positions = (std::sync::Weak<[SyntaxToken]>, Vec<(usize, usize)>);
     thread_local! {
@@ -762,7 +754,8 @@ fn line_column_at(stream: &Arc<[SyntaxToken]>, index: usize) -> (usize, usize) {
                 positions.retain(|_, (weak, _)| weak.strong_count() > 0);
             }
             let mut table = Vec::with_capacity(stream.len() + 1);
-            let (mut line, mut column) = (1usize, 1usize);
+            let start = staple_syntax::stream_start(stream).unwrap_or(StreamStart::FILE);
+            let (mut line, mut column) = (start.line, start.column);
             table.push((line, column));
             for token in stream.iter() {
                 for character in token.text.chars() {
@@ -779,30 +772,6 @@ fn line_column_at(stream: &Arc<[SyntaxToken]>, index: usize) -> (usize, usize) {
         }
         positions[&key].1[index]
     })
-}
-
-fn stream_prefix(offset: usize, line: usize, column: usize) -> Result<Vec<SyntaxToken>, WireError> {
-    let newlines = line.checked_sub(1).ok_or(WireError::Invalid("line", 0))?;
-    let indent = column.checked_sub(1).ok_or(WireError::Invalid("column", 0))?;
-    let filler = offset
-        .checked_sub(newlines)
-        .and_then(|rest| rest.checked_sub(indent))
-        .ok_or(WireError::Invalid("slice offset", offset as u64))?;
-    let mut tokens = Vec::new();
-    let mut start = 0;
-    for (kind, text) in [
-        (TokenKind::Whitespace, " ".repeat(filler)),
-        (TokenKind::Newline, "\n".repeat(newlines)),
-        (TokenKind::Whitespace, " ".repeat(indent)),
-    ] {
-        if text.is_empty() {
-            continue;
-        }
-        let end = start + text.len();
-        tokens.push(SyntaxToken { kind, text, span: start..end, origin: None, hygiene: None });
-        start = end;
-    }
-    Ok(tokens)
 }
 
 struct Reader<'a> {
@@ -928,15 +897,17 @@ impl<'a> Reader<'a> {
             identifier_origins.push((name, self.span()?));
         }
         let offset = self.usize()?;
-        let mut tokens = if offset > 0 {
+        let start = if offset > 0 {
             let (line, column) = (self.usize()?, self.usize()?);
-            stream_prefix(offset, line, column)?
+            if line == 0 || column == 0 {
+                return Err(WireError::Invalid("slice position", 0));
+            }
+            Some(StreamStart { offset, line, column })
         } else {
-            Vec::new()
+            None
         };
-        let first = tokens.len();
         let count = self.length()?;
-        tokens.reserve(count);
+        let mut tokens = Vec::with_capacity(count);
         let mut previous_end = 0;
         for _ in 0..count {
             let code = self.byte()?;
@@ -961,14 +932,21 @@ impl<'a> Reader<'a> {
                 hygiene,
             });
         }
+        if start.is_some_and(|start| tokens.first().is_some_and(|token| token.span.start != start.offset)) {
+            return Err(WireError::Invalid("slice offset", offset as u64));
+        }
+        let tokens: Arc<[SyntaxToken]> = tokens.into();
+        if let Some(start) = start {
+            staple_syntax::set_stream_start(&tokens, start);
+        }
         Ok(Syntax {
             pipe_stage: false,
             implied: false,
             // The receiver numbers the nodes it parses.
             id: SyntaxId(0),
             span,
-            token_range: first..tokens.len(),
-            tokens: tokens.into(),
+            token_range: 0..tokens.len(),
+            tokens,
             definition_module,
             expansion_mark,
             identifier_origins,
@@ -1042,16 +1020,12 @@ mod tests {
         );
         assert_eq!(original.tokens(), decoded.tokens(), "{what}: tokens");
         assert_eq!(decoded.token_range.end, decoded.tokens.len(), "{what}: token range");
-        // What stands in front of a slice is as long as what was in front of
-        // it, so spans index the rebuilt stream's text.
-        let prefix: usize = decoded.token_stream()[..decoded.token_range.start]
-            .iter()
-            .map(|token| token.text.len())
-            .sum();
+        // A slice records where it starts, so positions count from there.
+        let offset = original.tokens().first().map_or(0, |token| token.span.start);
         assert_eq!(
-            prefix,
-            original.tokens().first().map_or(0, |token| token.span.start),
-            "{what}: prefix"
+            staple_syntax::stream_start(&decoded.tokens).map(|start| start.offset),
+            (offset > 0).then_some(offset),
+            "{what}: start"
         );
     }
 
