@@ -6402,6 +6402,21 @@ impl LoweredProgram {
             );
         }
         let Some(checked) = module.access_for(access.syntax.id).cloned() else {
+            // The checker stops before recording an access whose base
+            // diverges, as in `(panic "x").to_string`. The access is then
+            // unreachable: lower the base, which never produces a value.
+            if module.type_of_expression(access.syntax.id).is_none() {
+                let base = self.lower_expression(module, owner, context, &access.value)?;
+                if self
+                    .expressions
+                    .get(base)
+                    .is_some_and(|base| base.value_type == CheckedType::Never)
+                {
+                    return Ok(LoweredExpressionKind::TypeAscription(
+                        LoweredTypeAscription { value: base },
+                    ));
+                }
+            }
             return Err(Diagnostic::new(
                 access.syntax.span.clone(),
                 "cannot lower an access without checked access metadata",
@@ -8128,6 +8143,15 @@ impl LoweredProgram {
         call: &staple_syntax::CallExpression,
     ) -> Result<LoweredExpressionKind, Diagnostic> {
         self.callee_expressions.insert(call.callee.syntax().id);
+        if let Some(diverging) = unresolved_diverging_call_operand(module, call) {
+            // The checker diverged before it resolved the callee, so the call
+            // is unreachable: lower only the operand that never produces a
+            // value.
+            let value = self.lower_expression(module, owner, context, diverging)?;
+            return Ok(LoweredExpressionKind::TypeAscription(
+                LoweredTypeAscription { value },
+            ));
+        }
         let route = self.classify_call_route(module, owner, call)?;
         if self.consumed_calls.contains(&call.syntax.id) {
             return Err(Diagnostic::new(
@@ -15192,6 +15216,34 @@ fn symbol_function_type(module: &TypedModule, symbol: SymbolId) -> Option<Checke
     }
 }
 
+/// The operand of a call the checker abandoned because it diverged before the
+/// callee was resolved, so the call has no checked metadata and is
+/// unreachable. The checker resolves a trait-method path callee from its
+/// argument, so `Clone.clone (panic "x")` diverges in the argument and leaves
+/// the callee untouched; any other callee is checked first, so
+/// `(panic "x").to_string ()` diverges inside the callee. Returns `None` when
+/// the call has any checked callee metadata.
+fn unresolved_diverging_call_operand<'a>(
+    module: &TypedModule,
+    call: &'a staple_syntax::CallExpression,
+) -> Option<&'a Expression> {
+    let callee = call.callee.syntax().id;
+    if module.type_of_expression(call.syntax.id).is_some()
+        || module.type_of_expression(callee).is_some()
+        || module.trait_dispatch_for(callee).is_some()
+        || module.symbol_for(callee).is_some()
+        || module.resolved().primitive_macro_for(call.syntax.id).is_some()
+        || module.juxtaposed_call_plan(call.syntax.id).is_some()
+        || module.curried_default_plan(call.syntax.id).is_some()
+    {
+        return None;
+    }
+    if !module.resolved().trait_methods_for_expression(callee).is_empty() {
+        return Some(&call.argument);
+    }
+    matches!(call.callee.as_ref(), Expression::Access(_)).then_some(&call.callee)
+}
+
 /// The checked function type of a call's callee, falling back to the callee
 /// symbol's declared function type when the occurrence is checked as a
 /// coerced type.
@@ -16104,6 +16156,11 @@ impl<'a> SourceCoverage<'a> {
     /// symbol references, primitive macros decode their literal, and implicit
     /// thunk arguments are function templates covered through the catalog.
     fn visit_call(&mut self, owner: ExpressionOwner, call: &staple_syntax::CallExpression) {
+        // `lower_call` lowers only the diverging operand of an unresolved call.
+        if let Some(diverging) = unresolved_diverging_call_operand(self.module, call) {
+            self.visit_expression(owner, diverging);
+            return;
+        }
         let route = match self.program.classify_call_route(self.module, owner, call) {
             Ok(route) => route,
             Err(diagnostic) => {
