@@ -258,11 +258,6 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
         product_type_syntax
     ),
     intrinsic!(
-        "__join_field_syntax",
-        "__staple_syntax_join_field_syntax",
-        join_field_syntax
-    ),
-    intrinsic!(
         "__product_type_field_syntax",
         "__staple_syntax_product_type_field_syntax",
         product_type_field_syntax
@@ -308,16 +303,14 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
         "__staple_syntax_syntax_or_origin",
         syntax_or_origin
     ),
+    intrinsic!("__join_begin", "__staple_syntax_join_begin", join_begin),
     intrinsic!(
-        "__join_separated_syntax",
-        "__staple_syntax_join_separated_syntax",
-        join_separated_syntax
+        "__join_fields_begin",
+        "__staple_syntax_join_fields_begin",
+        join_fields_begin
     ),
-    intrinsic!(
-        "__append_separator_syntax",
-        "__staple_syntax_append_separator_syntax",
-        append_separator_syntax
-    ),
+    intrinsic!("__join_push", "__staple_syntax_join_push", join_push),
+    intrinsic!("__join_end", "__staple_syntax_join_end", join_end),
     intrinsic!(
         "__classify_pattern",
         "__staple_syntax_classify_pattern",
@@ -622,7 +615,6 @@ pub(crate) fn symbol_name(name: &str) -> &'static str {
         "__product_type_field_count" => "__staple_syntax_product_type_field_count",
         "__product_type_field" => "__staple_syntax_product_type_field",
         "__product_type_syntax" => "__staple_syntax_product_type_syntax",
-        "__join_field_syntax" => "__staple_syntax_join_field_syntax",
         "__product_type_field_syntax" => "__staple_syntax_product_type_field_syntax",
         "__unstructured_type" => "__staple_syntax_unstructured_type",
         "__unstructured_pattern" => "__staple_syntax_unstructured_pattern",
@@ -633,8 +625,10 @@ pub(crate) fn symbol_name(name: &str) -> &'static str {
         "__syntax_is_null" => "__staple_syntax_syntax_is_null",
         "__same_syntax" => "__staple_syntax_same_syntax",
         "__syntax_or_origin" => "__staple_syntax_syntax_or_origin",
-        "__join_separated_syntax" => "__staple_syntax_join_separated_syntax",
-        "__append_separator_syntax" => "__staple_syntax_append_separator_syntax",
+        "__join_begin" => "__staple_syntax_join_begin",
+        "__join_fields_begin" => "__staple_syntax_join_fields_begin",
+        "__join_push" => "__staple_syntax_join_push",
+        "__join_end" => "__staple_syntax_join_end",
         "__classify_pattern" => "__staple_syntax_classify_pattern",
         "__binding_pattern_name" => "__staple_syntax_binding_pattern_name",
         "__nominal_pattern_parts" => "__staple_syntax_nominal_pattern_parts",
@@ -998,28 +992,52 @@ extern "C" fn syntax_or_origin(origin: u64, candidate: u64) -> u64 {
     candidate
 }
 
-/// Appends one separated element, with a separator between elements.
-extern "C" fn join_separated_syntax(joined: u64, element: u64, separator: u64, first: u8) -> u64 {
-    let element_syntax = syntax_value(element);
-    if first != 0 {
-        return element;
-    }
-    let joined_syntax = syntax_value(joined);
-    let separator_syntax = syntax_value(separator);
+/// Starts a join with `separator` between its parts.
+extern "C" fn join_begin(separator: u64) -> u64 {
+    let separator = syntax_value(separator);
     let mut tokens = Vec::new();
-    append_syntax_tokens(&mut tokens, &joined_syntax, None);
-    append_syntax_tokens(&mut tokens, &separator_syntax, None);
-    append_syntax_tokens(&mut tokens, &element_syntax, None);
-    finish_syntax(0, None, tokens)
+    append_syntax_tokens(&mut tokens, &separator, None);
+    arena::with_arena(|arena| arena.insert_join(tokens)).into()
 }
 
-/// Appends a trailing separator.
-extern "C" fn append_separator_syntax(joined: u64, separator: u64) -> u64 {
-    let joined_syntax = syntax_value(joined);
-    let separator_syntax = syntax_value(separator);
+/// Starts a join of product fields, with a comma and a space between them.
+extern "C" fn join_fields_begin() -> u64 {
+    let tokens = literal_tokens(", ");
+    arena::with_arena(|arena| arena.insert_join(tokens)).into()
+}
+
+/// Adds the next part to a join.
+extern "C" fn join_push(join: u64, part: u64) -> u64 {
+    let added = arena::with_arena(|arena| arena.push_join_part(join.into(), part));
+    assert!(added, "join handle {join:#x} is not a join being built");
+    join
+}
+
+/// Joins the parts in one pass, with a separator after the last when
+/// `trailing` is set. A single part with no trailing separator is returned as
+/// it is.
+extern "C" fn join_end(join: u64, trailing: u8) -> u64 {
+    let (separator, parts) = arena::with_arena(|arena| {
+        arena
+            .join(join.into())
+            .map(|(separator, parts)| (separator.to_vec(), parts.to_vec()))
+    })
+    .unwrap_or_else(|| panic!("join handle {join:#x} is not a join being built"));
+    match (parts.as_slice(), trailing != 0) {
+        ([], false) => return empty_syntax(),
+        ([part], false) => return *part,
+        _ => {}
+    }
     let mut tokens = Vec::new();
-    append_syntax_tokens(&mut tokens, &joined_syntax, None);
-    append_syntax_tokens(&mut tokens, &separator_syntax, None);
+    for (index, &part) in parts.iter().enumerate() {
+        if index > 0 {
+            tokens.extend(separator.iter().cloned());
+        }
+        append_syntax_tokens(&mut tokens, &syntax_value(part), None);
+    }
+    if trailing != 0 {
+        tokens.extend(separator);
+    }
     finish_syntax(0, None, tokens)
 }
 
@@ -1838,20 +1856,6 @@ extern "C" fn product_type_field_default(syntax: u64) -> u64 {
             arena.insert_syntax(empty).into()
         }
     })
-}
-
-/// Appends one product field, with a comma between fields.
-extern "C" fn join_field_syntax(joined: u64, field: u64, first: u8) -> u64 {
-    let field_syntax = syntax_value(field);
-    if first != 0 {
-        return field;
-    }
-    let joined_syntax = syntax_value(joined);
-    let mut tokens = Vec::new();
-    append_syntax_tokens(&mut tokens, &joined_syntax, None);
-    tokens.extend(literal_tokens(", "));
-    append_syntax_tokens(&mut tokens, &field_syntax, None);
-    finish_syntax(0, None, tokens)
 }
 
 /// Rebuilds a product type from its fields, or returns its origin when
@@ -3490,9 +3494,10 @@ mod tests {
             "__punctuation_syntax",
             "__same_syntax",
             "__syntax_or_origin",
-            "__join_separated_syntax",
-            "__append_separator_syntax",
-            "__join_field_syntax",
+            "__join_begin",
+            "__join_fields_begin",
+            "__join_push",
+            "__join_end",
             "__sequence_reverse",
         ] {
             assert!(lookup(name).is_some(), "{name}");

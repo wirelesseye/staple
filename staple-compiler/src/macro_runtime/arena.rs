@@ -71,6 +71,12 @@ enum Entry {
     /// A quotation being filled: its template id and the syntax handed to it
     /// so far, one per distinct splice name.
     Quote { template: u64, splices: Vec<u64> },
+    /// A join being built: the separator's tokens and the syntax handles to
+    /// join, in order.
+    Join {
+        separator: Vec<SyntaxToken>,
+        parts: Vec<u64>,
+    },
     /// A node of a matched macro call: its kind, its syntax handle (a
     /// fragment's syntax or a group's source, or none) and its children.
     Match {
@@ -251,6 +257,39 @@ impl Arena {
     pub(crate) fn quote(&self, handle: Handle) -> Option<(u64, &[u64])> {
         match self.entry(handle)? {
             Entry::Quote { template, splices } => Some((*template, splices)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn insert_join(&mut self, separator: Vec<SyntaxToken>) -> Handle {
+        self.insert(Entry::Join {
+            separator,
+            parts: Vec::new(),
+        })
+    }
+
+    /// Adds the next part to a join being built. Returns `false` when `handle`
+    /// is not one.
+    pub(crate) fn push_join_part(&mut self, handle: Handle, part: u64) -> bool {
+        let Some(index) = handle.index() else {
+            return false;
+        };
+        if handle.generation() != self.generation {
+            return false;
+        }
+        match self.entries.get_mut(index) {
+            Some(Entry::Join { parts, .. }) => {
+                parts.push(part);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A join's separator tokens and parts.
+    pub(crate) fn join(&self, handle: Handle) -> Option<(&[SyntaxToken], &[u64])> {
+        match self.entry(handle)? {
+            Entry::Join { separator, parts } => Some((separator, parts)),
             _ => None,
         }
     }

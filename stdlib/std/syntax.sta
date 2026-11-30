@@ -509,7 +509,6 @@ extern "staple-intrinsic" {
     __product_type_field_type: Syntax -> Syntax
     __product_type_field_default: Syntax -> Syntax
     __product_type_syntax: (Syntax, Syntax) -> Syntax
-    __join_field_syntax: (Syntax, Syntax, U8) -> Syntax
     __product_type_field_syntax: (Syntax, Syntax, Syntax) -> Syntax
     __unstructured_type: Syntax -> UnstructuredType
     __unstructured_pattern: Syntax -> UnstructuredPattern
@@ -520,8 +519,14 @@ extern "staple-intrinsic" {
     __syntax_is_null: Syntax -> U8
     __same_syntax: (Syntax, Syntax) -> U8
     __syntax_or_origin: (Syntax, Syntax) -> Syntax
-    __join_separated_syntax: (Syntax, Syntax, Syntax, U8) -> Syntax
-    __append_separator_syntax: (Syntax, Syntax) -> Syntax
+    /// Starts joining fragments with a separator between them.
+    __join_begin: Syntax -> U64
+    /// Starts joining product fields with `, ` between them.
+    __join_fields_begin: () -> U64
+    /// Adds the next fragment to a join.
+    __join_push: (U64, Syntax) -> U64
+    /// The joined fragments, with a separator after the last when the flag is 1.
+    __join_end: (U64, U8) -> Syntax
     /// The `Pattern` alternative a fragment names.
     __classify_pattern: Syntax -> U8
     __binding_pattern_name: Syntax -> Syntax
@@ -699,56 +704,50 @@ impl<T where Splice T> Splice Sequence<T> {
 
 @compiled_only
 pub def separated_elements_syntax = <Element, Separator where Splice Element, Splice Separator> (move elements: Sequence<Element>; separator: Separator; trailing: Bool) => Syntax :: {
-    let separator_syntax = Splice.splice separator
-    let mut joined = __empty_syntax ()
-    let mut first: U8 = 1
+    let join = __join_begin (Splice.splice separator)
     let mut cursor: Sequence<Element> = elements
     loop {
         match cursor {
             Sequence () => { break },
             Sequence (element, rest) => {
-                joined = __join_separated_syntax (joined, Splice.splice element, separator_syntax, first)
-                first = 0
+                let _ = __join_push (join, Splice.splice element)
                 cursor = rest
             },
         }
     }
     match trailing {
-        True => __append_separator_syntax (joined, separator_syntax),
-        False => joined,
+        True => __join_end (join, 1),
+        False => __join_end (join, 0),
     }
 }
 
-/// The spliced elements of a borrowed sequence, with `separator` between them.
-/// Like the `Sequence` splice, it walks a copy of the top cell and moves down
-/// the original's cells, reading what it moves.
+/// The spliced elements of a borrowed sequence, with `separator` between them
+/// and, when `trailing`, after the last. Like the `Sequence` splice, it walks a
+/// copy of the top cell and moves down the original's cells, reading what it
+/// moves.
 @compiled_only
-def join_spliced = <T where Splice T> (elements: Sequence<T>; separator: Syntax) => Syntax :: {
-    let mut joined = __empty_syntax ()
-    let mut first: U8 = 1
+def join_spliced = <T where Splice T> (elements: Sequence<T>; separator: Syntax; trailing: Bool) => Syntax :: {
+    let join = __join_begin separator
     let mut cursor: Sequence<T> = __with_origin (elements, __origin elements)
     loop {
         match cursor {
             Sequence () => { break },
             Sequence (element, rest) => {
-                joined = __join_separated_syntax (joined, Splice.splice element, separator, first)
-                first = 0
+                let _ = __join_push (join, Splice.splice element)
                 cursor = rest
             },
         }
     }
-    joined
+    match trailing {
+        True => __join_end (join, 1),
+        False => __join_end (join, 0),
+    }
 }
 
 @compiled_only
 impl<Element, Separator where Splice Element, Splice Separator> Splice Separated<Element, Separator> {
     splice = value => {
-        let separator = Splice.splice value.separator
-        let joined = join_spliced ...(value.elements; separator)
-        let written = match value.trailing {
-            True => __append_separator_syntax (joined, separator),
-            False => joined,
-        }
+        let written = join_spliced ...(value.elements; Splice.splice value.separator; value.trailing)
         __syntax_or_origin (__origin value, written)
     }
 }
@@ -887,20 +886,18 @@ impl Splice ProductTypeField {
 
 @compiled_only
 def product_type_fields_syntax = move fields: Sequence<ProductTypeField> => Syntax :: {
-    let mut joined = __empty_syntax ()
-    let mut first: U8 = 1
+    let join = __join_fields_begin ()
     let mut cells = fields
     loop {
         match cells {
             Sequence () => { break },
             Sequence (field, rest) => {
-                joined = __join_field_syntax (joined, Splice.splice field, first)
-                first = 0
+                let _ = __join_push (join, Splice.splice field)
                 cells = rest
             },
         }
     }
-    joined
+    __join_end (join, 0)
 }
 
 @compiled_only
@@ -1169,7 +1166,7 @@ impl Splice ModifierCall {
             None => __empty_syntax (),
             Some argument => Splice.splice argument,
         }
-        let namespace = join_spliced ...(value.namespace; syntax_from_string ".")
+        let namespace = join_spliced ...(value.namespace; syntax_from_string "."; False)
         __modifier_call_syntax (__origin value, namespace, Splice.splice value.name, argument)
     }
 }
@@ -1199,8 +1196,8 @@ impl Splice TypeDeclarationItem {
             None => __empty_syntax (),
             Some body => Splice.splice body,
         }
-        let type_parameters = join_spliced ...(value.type_parameters; syntax_from_string ", ")
-        let resources = join_spliced ...(value.resource_dependencies; syntax_from_string ", ")
+        let type_parameters = join_spliced ...(value.type_parameters; syntax_from_string ", "; False)
+        let resources = join_spliced ...(value.resource_dependencies; syntax_from_string ", "; False)
         __type_declaration_syntax (__origin value, Splice.splice value.name, Splice.splice value.declared_type, type_parameters, body, resources)
     }
 }
