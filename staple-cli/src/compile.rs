@@ -2,6 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use staple_compiler::{
@@ -1058,11 +1059,16 @@ struct TemporaryArtifact {
 }
 
 impl TemporaryArtifact {
+    /// A path no other artifact of this process uses: the clock alone can
+    /// repeat between threads (on macOS it counts microseconds), so a sequence
+    /// number follows it.
     fn new(kind: &str, extension: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let extension = if extension.is_empty() {
             String::new()
         } else {
@@ -1070,7 +1076,7 @@ impl TemporaryArtifact {
         };
         Self {
             path: std::env::temp_dir().join(format!(
-                "staple-{}-{nonce}-{kind}{extension}",
+                "staple-{}-{nonce}-{sequence}-{kind}{extension}",
                 std::process::id()
             )),
         }
@@ -1282,6 +1288,27 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn temporary_artifacts_made_at_once_on_many_threads_have_distinct_paths() {
+        let paths = std::thread::scope(|scope| {
+            let threads = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..64)
+                            .map(|_| TemporaryArtifact::new("object", "o").path().to_path_buf())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect::<Vec<_>>();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let distinct = paths.iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(distinct.len(), paths.len());
+    }
 
     fn expand_source(name: &str, source: &str) -> String {
         let path = std::env::temp_dir().join(format!(
