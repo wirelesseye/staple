@@ -3432,6 +3432,9 @@ pub(crate) struct LoweredProgram {
     /// Whether every package but the root links a prebuilt object, so its
     /// exported functions need only their signatures.
     prebuilt_dependencies: bool,
+    /// The mangled names of the only concrete functions to seed as roots,
+    /// when set. See [`Lowerer::with_entry_roots`].
+    pub(crate) entry_roots: Option<Vec<String>>,
     /// The packages linked from prebuilt objects: every package but the root
     /// when `prebuilt_dependencies` is set.
     prebuilt_packages: HashSet<staple_project::PackageId>,
@@ -16446,7 +16449,7 @@ impl LoweredProgram {
 }
 
 /// Converts checked compiler state into the code-generation input.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct Lowerer {
     /// The hidden differential option: route direct generic
     /// calls from concrete owners through dynamic implementations. Never
@@ -16459,6 +16462,8 @@ pub struct Lowerer {
     /// Lower only the root package's functions in full. See
     /// [`Lowerer::with_prebuilt_dependencies`].
     prebuilt_dependencies: bool,
+    /// Seed only these functions. See [`Lowerer::with_entry_roots`].
+    entry_roots: Option<Vec<String>>,
 }
 
 impl Lowerer {
@@ -16467,7 +16472,21 @@ impl Lowerer {
             dictionary_pass_generic_calls: false,
             dictionary_pass_effect_rows: false,
             prebuilt_dependencies: false,
+            entry_roots: None,
         }
+    }
+
+    /// Lowers only what module initializers and the named functions reach,
+    /// instead of every concrete function. A macro library's entry functions
+    /// are all it calls; the rest of its check program is only checked.
+    pub fn with_entry_roots<'n>(mut self, names: impl IntoIterator<Item = &'n str>) -> Self {
+        self.entry_roots = Some(
+            names
+                .into_iter()
+                .map(crate::resolve::mangle_function_name)
+                .collect(),
+        );
+        self
     }
 
     /// Treats every package except the root as linked from a prebuilt object.
@@ -16501,6 +16520,7 @@ impl Lowerer {
         program.dictionary_pass_generic_calls = self.dictionary_pass_generic_calls;
         program.dictionary_pass_effect_rows = self.dictionary_pass_effect_rows;
         program.prebuilt_dependencies = self.prebuilt_dependencies;
+        program.entry_roots = self.entry_roots.clone();
         let mut diagnostics = validate_checked_module(module);
         if diagnostics.is_empty() {
             diagnostics.extend(program.snapshot(module));

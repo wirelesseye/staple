@@ -767,7 +767,9 @@ impl MacroBackend for CliMacroBackend {
         step("resolve");
         let typed = TypeChecker::new().check(resolved)?;
         step("typecheck");
-        let lowered = Lowerer::new().lower(&typed)?;
+        let lowered = Lowerer::new()
+            .with_entry_roots(entry_meta.iter().map(|(_, _, entry_name, _, _)| entry_name.as_str()))
+            .lower(&typed)?;
         step("lower");
 
         let mut entry_symbols = Vec::with_capacity(entry_meta.len());

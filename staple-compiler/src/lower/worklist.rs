@@ -859,6 +859,14 @@ impl<'a> WorklistBuilder<'a> {
             // A prebuilt package's object already defines its own functions;
             // the root unit instantiates only those it reaches.
             .filter(|(_, _, function)| !self.program.is_prebuilt_module(function.module))
+            // A macro library seeds only its entry functions.
+            .filter(|(_, _, function)| {
+                self.program.entry_roots.as_ref().is_none_or(|roots| {
+                    roots.iter().any(|root| {
+                        function.name == *root || function.name.ends_with(&format!(".{root}"))
+                    })
+                })
+            })
             .map(|(_, id, function)| (id, function.signature.clone()))
             .collect::<Vec<_>>();
         let mut roots = Vec::new();
