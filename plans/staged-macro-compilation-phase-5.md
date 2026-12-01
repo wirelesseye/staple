@@ -635,7 +635,7 @@ Update this section as you work (see "Rules for the implementor").
 | 8. Call cost | done | `35bfce66` | The parser starts at a fragment's own offset, line and column: the wire decoder records each slice's start, and parsing, positions, `describe_position` and `fill_quote`'s token locations count from it, so no `stream_prefix` padding and no line table rebuilt from the start of the file. The leaf parser's position message is built only on failure; the type intrinsics read the cached type in place instead of cloning it. Warm `when` call on short fragments late in a file: 491 → 101 µs; B1's 38 `when` calls 39 → 29 ms; `derive_eq` on 50 fields 1644 → 1180 µs. Compiled B1–B3 now 6%, 10% and 4% over the interpreter, inside Decision 6's 25%. Full tier: workspace 2386 passed, 0 failed; macro-library tests 27 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2039/2056 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. **Whole-list join** (`23ed502e`, at the user's request): `std.syntax`'s compiled-only joins (`product_type_fields_syntax`, `separated_elements_syntax`, `join_spliced`) feed one join builder (`__join_begin`, `__join_fields_begin`, `__join_push`, `__join_end`) and join once, instead of copying everything joined so far for each element; `derive_eq` on 50 fields 1180 → 980 µs per call. Full tier: workspace 2386 passed, 0 failed; macro-library tests 27 passed, 0 failed; expansion 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2039/2056 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. **`if` in compiled-only helpers** (`0ea11484`, at the user's request): a `@compiled_only` `def` whose signature mentions `Syntax` now has its body expanded, on both paths that expand those items, so the two joins use `if`; user helper `def`s were never affected. Full tier, after merging `main` (`cd83b651`): workspace 2389 passed, 0 failed; macro-library tests 27 passed, 0 failed; expansion 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2043/2060 (four new inputs from the merge, all matched) with the same 17 differences; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
 | 9. Closure-library build cost | done | `393998a7` | Lowering seeds only module initializers and the macro library's entry functions (`Lowerer::with_entry_roots`), not every non-generic function: lower 1.70 → 0.62 s, codegen 0.52 → 0.45 s, one cold closure library about 4.1 → 2.8 s. **Not under the 2 s target** (the user's decision: recorded, moved on): the type check (1.2 s) repeats the standard library's on about 1,500 shared closure items in every library; caching it needs ids stable across check programs, and skipping non-generic dependency bodies saved only 0.12 s and broke mutation inference; fingerprint 0.4 s. Full tier: workspace 2389 passed, 0 failed; macro-library tests 27 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2043/2060 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
 | 10. Pruning and concurrent builds | done | `3744371c` | A build's prune skips any artifact modified in the last 24 hours (`cache::RECENT_USE`), and loading a macro library or closure library from the cache sets its modification time (`cache::mark_used`), so a library one process loaded survives another's prune; no lock files. Ordinary build objects aren't marked on use but get the same rule. Tests: 4 new cache unit tests (a recently used library survives, a stale one is removed, loading marks use, a manifest waiting for its library survives) and 2 new compiled-macro tests (two processes building and loading one package at once; pruning keeps a library used in the last day and removes it once stale). Full tier: workspace 2393 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 44/45 in parallel (one 10 s `when` timeout under load, `stdlib/hash.sta`; 45/45 on three reruns), the rest 2043/2060 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. `verify.sh` no longer runs the standard library one at a time. See Findings. |
-| 11. The backend in the compiler | not started | | |
+| 11. The backend in the compiler | done | | The backend, its cache, the host linker and the server client are in `staple_compiler::macro_build` (`CompiledMacroBackend`, `MacroBuildConfig`); the CLI passes `MacroBuildConfig::for_current_executable()`, and `NameResolver` has an engine (`with_macro_engine`, default from `STAPLE_MACRO_ENGINE`) and builds its own backend for the compiled engine. The compiler's tests reach a `staple-macro-server` binary and share `target/<profile>/staple-macro-cache`, keyed by a hash of the compiler's sources; a per-process lock builds each library once across test threads. Tests: 3 new compiled-engine tests (`tests/compiled_engine.rs`). The compiler's suite under the compiled engine: 1.13× the interpreter cold, 0.89× warm, inside the 2× limit; 16 tests fail under it (classified in Findings; task 12 settles them). Full tier: workspace 2395 passed, 1 failed (`awaiting_a_spawned_task_delivers_its_completed_value`: two test threads got the same temporary object name, which has only microsecond resolution on macOS; passes alone, code untouched here); macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2062 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
 | 12. Switch the default | not started | | |
 | 13. The language server | not started | | |
 | 14. The `O1` fault | not started | | |
@@ -762,6 +762,25 @@ Inside lowering, before: snapshot 0.27, worklist 0.36, materialize 0.57,
 catalog 0.18, validations about 0.3. After: snapshot 0.27, worklist 0.06,
 materialize 0.10, source coverage 0.09. The `typegroup` test library was larger
 before (typecheck 2.4, lower 4.2).
+
+### Task 11: the compiler's test suite
+
+`cargo test -p staple-compiler --no-fail-fast` with `STAPLE_MACRO_ENGINE` set,
+the tests built beforehand, macOS on an Apple M2, one run each. "Cold" starts
+with no closure libraries cached and a standard library package library built
+once; "warm" reruns it. Seconds:
+
+| | Interpreter | Compiled, cold | Compiled, warm |
+|---|---|---|---|
+| Whole suite (wall) | 3291 | 3710 | 2924 |
+| Library unit tests | 1464 | 1493 | 1230 |
+| `tests/compiler.rs` | 865 | 1385 | 1024 |
+| `tests/modules.rs` | 84 | 194 | 97 |
+| `tests/separate_compilation.rs` | 104 | 131 | 95 |
+| Result | 1892 passed | 1876 passed, 16 failed | 1876 passed, 16 failed |
+
+The unit tests expand no user macros and still differ by about 15% between
+runs, so the machine's load moved the figures by about that much.
 
 ## Findings
 
@@ -1318,6 +1337,65 @@ before (typecheck 2.4, lower 4.2).
   lost library. Three more parallel runs of the same binary were 45/45. Not
   changed: raising the limit, or not counting time spent waiting for the CPU,
   is a separate decision.
+
+### Task 11
+
+- **The backend is in the compiler.** `staple-compiler`'s `macro_build` module
+  holds the backend (`CompiledMacroBackend`, from the CLI's
+  `CliMacroBackend`), the cache with its fingerprints and the object cache of
+  ordinary incremental builds, and the host linker invocation. The server
+  client was already there. `MacroBuildConfig` says where the server is, the
+  compiler's identity and the shared cache directory; the CLI passes its own
+  (`for_current_executable`: itself as the server, a hash of its bytes, the
+  user cache) and keeps only argument parsing.
+- **`NameResolver` has an engine.** `with_macro_engine` and `with_macro_build`
+  set it; `NameResolver::new()` reads `STAPLE_MACRO_ENGINE` (`interp` or
+  `compiled`), else the interpreter, so a whole test run can switch. A backend
+  installed with `with_macro_backend` still takes precedence, so the CLI's
+  commands keep one backend across their phases. With the compiled engine and
+  none installed, the resolver starts one for its own resolution. The language
+  server asks for the interpreter explicitly until task 13.
+- **The server for the compiler's tests.** A `staple-macro-server` binary in
+  `staple-compiler` runs the same server code. `MacroBuildConfig::for_embedding`
+  finds it through `STAPLE_MACRO_SERVER`, or beside the running executable or
+  in its parent directory, where Cargo puts it next to the test executables.
+- **One cache per compiler build, under `target/`.** Each test executable has
+  different bytes, so the CLI's identity would rebuild the standard library's
+  package library once per executable. Embedded use takes a hash of the
+  compiler's sources (`staple-compiler`, `staple-syntax`, `staple-project`,
+  `Cargo.lock`), computed by a build script, so every test executable shares
+  one library until the sources change. The cache is
+  `target/<profile>/staple-macro-cache` (or `STAPLE_MACRO_CACHE`). Threads of
+  one process build each library once: a lock per library name and fingerprint
+  makes the others wait and then find it in the cache.
+- **The suite with the compiled engine.** 1.13 times the interpreter's time
+  cold and 0.89 times warm, inside the 2× limit; see Measurements. The cold
+  run's extra time is closure libraries, mostly in `tests/compiler.rs` (about
+  360 s) and `tests/modules.rs` (about 100 s): many tests declare their own
+  macros, and each closure is its own library.
+- **16 tests fail under the compiled engine, all in `tests/compiler.rs`.** None
+  is a fault of the move:
+  - 7 assert that the interpreter rejects an input compiled code accepts, the
+    inputs task 4's Findings list (`Ident<String>`, `Syntax` and
+    `Parenthesized<(Expr, Expr)>` as `parse_quote` contexts, a visibility where
+    an expression goes, `Show.show` with two integer impls, a bare `Sequence`
+    splice);
+  - 5 assert the interpreter's wording where both reject (an invalid quotation
+    result, a bare list splice in type position, an empty `Separated` with a
+    trailing separator, a visibility on a destructuring `let`);
+  - 1 asserts the interpreter's step limit, where compiled code reports the
+    10 s limit;
+  - 3 load an edited standard library file from memory
+    (`intrinsic_registration_checks_names_and_loaded_modules`,
+    `recursive_constructor_stdlib_contract_and_validation`,
+    `validates_the_standard_library_string_representation`). A package's
+    fingerprint hashes its files on disk, so the cached standard library
+    library is used for the edited program: `when`'s closure no longer
+    resolves, and the expected error comes out wrapped in "while preparing
+    package `std`" and repeated. An edited source the disk doesn't have, such
+    as a language server's unsaved buffer, has the same problem.
+
+  Task 12 has to settle these before the tests default to compiled code.
 
 ### To record
 

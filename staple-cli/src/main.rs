@@ -1,12 +1,10 @@
 use std::ffi::OsString;
 use std::process::{ExitCode, ExitStatus};
 
-mod cache;
 mod compile;
 mod expand;
 mod fmt;
 mod lsp;
-mod macro_backend;
 mod macro_server;
 mod package;
 

@@ -3,13 +3,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use staple_compiler::macro_runtime::client::{LibraryHandle, MacroClient};
-use staple_compiler::macro_runtime::intrinsics;
-use staple_compiler::macro_runtime::canonical::canonical_items;
-use staple_compiler::macro_runtime::manifest::{LibraryManifest, build_manifest, stable_entry_key};
-use staple_compiler::macro_runtime::quote::CallContext;
-use staple_compiler::macro_runtime::instance_symbol;
-use staple_compiler::{
+use crate::macro_runtime::client::{LibraryHandle, MacroClient};
+use crate::macro_runtime::intrinsics;
+use crate::macro_runtime::canonical::canonical_items;
+use crate::macro_runtime::manifest::{LibraryManifest, build_manifest, stable_entry_key};
+use crate::macro_runtime::quote::CallContext;
+use crate::macro_runtime::instance_symbol;
+use crate::{
     ClosureLibraryRequest, CodeGenerator, CompiledCall, EmissionUnit, IrOptimization, LibrarySpec, Lowerer,
     MacroBackend, MacroEffectEntry, NameResolver, PackageLibraryBuild, Program, TypeChecker,
     prepare_package_library,
@@ -17,8 +17,8 @@ use staple_compiler::{
 use staple_project::{ActiveFeatures, FeatureSelection, PackageGraph, PackageId};
 use staple_syntax::{Diagnostic, Span, Syntax, SyntaxId};
 
-use crate::cache::{self, Destination, Placement};
-use crate::compile;
+use super::MacroBuildConfig;
+use super::cache::{self, Destination, Placement};
 
 /// The IR pipeline for package libraries and their macro-mode objects, which
 /// are built once per fingerprint. Task 11 measured no call-time difference
@@ -33,23 +33,6 @@ const PACKAGE_OPTIMIZATION: IrOptimization = IrOptimization::O0;
 /// a macro's closure. `O1` made their codegen 25–35% slower and calls no
 /// faster.
 const CLOSURE_OPTIMIZATION: IrOptimization = IrOptimization::O0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MacroEngine {
-    #[default]
-    Interp,
-    Compiled,
-}
-
-pub fn parse_macro_engine(value: &str) -> Result<MacroEngine, String> {
-    match value {
-        "interp" => Ok(MacroEngine::Interp),
-        "compiled" => Ok(MacroEngine::Compiled),
-        _ => Err(format!(
-            "unknown macro engine `{value}`; expected `interp` or `compiled`"
-        )),
-    }
-}
 
 /// What every backend of one compiler invocation built, shared with the
 /// backends that expand a dependency package.
@@ -84,7 +67,8 @@ type SharedPackages = Arc<Mutex<PreparedPackages>>;
 /// Macro libraries run in the compiler's own process tree, so they are always
 /// built for the host, with the host's C compiler, whatever `--target`,
 /// `--linker`, `-L` and `-l` say about the program being built.
-pub struct CliMacroBackend {
+pub struct CompiledMacroBackend {
+    config: MacroBuildConfig,
     client: MacroClient,
     entries: HashMap<SyntaxId, (LibraryHandle, String)>,
     temp_dir: PathBuf,
@@ -102,17 +86,18 @@ pub struct CliMacroBackend {
     dependency_build: bool,
 }
 
-impl CliMacroBackend {
-    pub fn new() -> Result<Self, String> {
-        Self::with_shared(Arc::default(), Arc::default(), true)
+impl CompiledMacroBackend {
+    pub fn new(config: MacroBuildConfig) -> Result<Self, String> {
+        Self::with_shared(config, Arc::default(), Arc::default(), true)
     }
 
     fn with_shared(
+        config: MacroBuildConfig,
         stats: SharedStats,
         packages: SharedPackages,
         report_stats: bool,
     ) -> Result<Self, String> {
-        let client = MacroClient::new()?;
+        let client = MacroClient::with_binary(config.server.clone());
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -128,6 +113,7 @@ impl CliMacroBackend {
             )
         })?;
         Ok(Self {
+            config,
             client,
             entries: HashMap::new(),
             temp_dir,
@@ -143,8 +129,13 @@ impl CliMacroBackend {
 
     /// A backend for expanding one dependency package, sharing the invocation's
     /// stats and prepared objects with the backend that started it.
-    fn for_dependency(stats: SharedStats, packages: SharedPackages) -> Result<Self, String> {
-        Self::with_shared(stats, packages, false)
+    fn for_dependency(&self) -> Result<Self, String> {
+        Self::with_shared(
+            self.config.clone(),
+            self.stats.clone(),
+            self.packages.clone(),
+            false,
+        )
     }
 
     /// Loads the package library at `library_path` against `program` and
@@ -185,8 +176,18 @@ impl CliMacroBackend {
         }
         let fingerprint = self.package_fingerprint(program, package)?;
         let triple = cache::target_triple(None);
-        let placement = macro_placement(program, package, &triple, write_own_directory);
-        let extension = compile::shared_library_extension();
+        let placement = macro_placement(
+            program,
+            package,
+            &triple,
+            write_own_directory,
+            self.config.cache.as_deref(),
+        );
+        let extension = super::shared_library_extension();
+        // Another thread building the same library finishes first; this one
+        // then finds it in the cache.
+        let lock = super::build_lock(&format!("{name}-{fingerprint}"));
+        let _building = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut bad_cache = false;
         if let Some((library_path, object_path)) =
             find_cached_library(&placement.read, &name, fingerprint, extension)
@@ -259,7 +260,7 @@ impl CliMacroBackend {
             .get(&package)
             .map(|features| features.iter().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
-        let mut loader = staple_compiler::ProgramLoader::new()
+        let mut loader = crate::ProgramLoader::new()
             .with_package_graph(
                 staple_project::load_package_graph(&info.manifest)
                     .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?,
@@ -286,10 +287,10 @@ impl CliMacroBackend {
                     ),
                 )]
             })?;
-        let nested = Self::for_dependency(self.stats.clone(), self.packages.clone()).map_err(
-            |message| vec![Diagnostic::new(Span::Compiler, message)],
-        )?;
-        staple_compiler::with_macro_backend(Box::new(nested), true, || {
+        let nested = self
+            .for_dependency()
+            .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
+        crate::with_macro_backend(Box::new(nested), true, || {
             prepare_package_library(dependency_program, dependency_package)
         })
     }
@@ -350,7 +351,7 @@ impl CliMacroBackend {
                         path,
                         None,
                     )
-                    .map_err(compile::format_diagnostics)
+                    .map_err(super::format_diagnostics)
             },
         )
         .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
@@ -409,7 +410,7 @@ impl CliMacroBackend {
             fingerprint,
             extension,
             &mut |path| {
-                compile::link_host_shared_library(&objects, path)?;
+                super::link_host_shared_library(&objects, path)?;
                 manifest.write_beside(path)
             },
         )
@@ -477,7 +478,7 @@ impl CliMacroBackend {
         {
             return Ok(fingerprint);
         }
-        let fingerprints = package_macro_fingerprints(graph, program.active_features())
+        let fingerprints = package_macro_fingerprints(graph, program.active_features(), self.config.identity)
             .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
         let mut registry = self.packages.lock().expect("macro package registry");
         for (id, fingerprint) in &fingerprints {
@@ -498,14 +499,12 @@ impl CliMacroBackend {
         generator: &CodeGenerator<'_>,
         placement: &Placement,
     ) -> Result<PathBuf, Vec<Diagnostic>> {
-        let identity = cache::compiler_identity()
-            .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
         let triple = cache::target_triple(None);
-        let fingerprint = cache::runtime_fingerprint(identity, &triple);
+        let fingerprint = cache::runtime_fingerprint(self.config.identity, &triple);
         cache::ensure_object(placement, "runtime", fingerprint, &mut |path| {
             generator
                 .emit_runtime_object(path, None)
-                .map_err(compile::format_diagnostics)
+                .map_err(super::format_diagnostics)
         })
         .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])
     }
@@ -525,7 +524,7 @@ impl CliMacroBackend {
         let fingerprint = self.package_fingerprint(program, package)?;
         let triple = cache::target_triple(None);
         let own = package_macro_directory(program, graph, package, &triple);
-        let extension = compile::shared_library_extension();
+        let extension = super::shared_library_extension();
         let (library, object) = {
             let registry = self.packages.lock().expect("macro package registry");
             let library = registry.libraries.get(&name).cloned();
@@ -611,7 +610,7 @@ impl CliMacroBackend {
     }
 }
 
-impl Drop for CliMacroBackend {
+impl Drop for CompiledMacroBackend {
     fn drop(&mut self) {
         self.client.shutdown();
         let _ = std::fs::remove_dir_all(&self.temp_dir);
@@ -659,12 +658,12 @@ impl Drop for CliMacroBackend {
     }
 }
 
-impl MacroBackend for CliMacroBackend {
+impl MacroBackend for CompiledMacroBackend {
     fn begin(&mut self, program: &Program) -> Result<(), Vec<Diagnostic>> {
         self.prepare_dependencies(program)
     }
 
-    fn available(&self, _module: staple_compiler::ModuleId, declaration: SyntaxId) -> bool {
+    fn available(&self, _module: crate::ModuleId, declaration: SyntaxId) -> bool {
         self.entries.contains_key(&declaration)
     }
 
@@ -708,7 +707,7 @@ impl MacroBackend for CliMacroBackend {
 
         let package = request.program.package_of(manifest_entries_module(&entry_meta));
         let triple = cache::target_triple(None);
-        let extension = compile::shared_library_extension();
+        let extension = super::shared_library_extension();
         let lib_name = closure_artifact_name(request.program, &entry_meta);
         let dep_fingerprints = if let (Some(pkg), Some(graph)) =
             (package, request.program.package_graph())
@@ -734,11 +733,18 @@ impl MacroBackend for CliMacroBackend {
             &dep_fingerprints,
             &triple,
             CLOSURE_OPTIMIZATION.name(),
-        )
-        .map_err(internal)?;
-        let placement =
-            closure_placement(request.program, package, &triple, self.dependency_build);
+            self.config.identity,
+        );
+        let placement = closure_placement(
+            request.program,
+            package,
+            &triple,
+            self.dependency_build,
+            self.config.cache.as_deref(),
+        );
 
+        let lock = super::build_lock(&format!("{lib_name}-{fingerprint}"));
+        let _building = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut bad_cache = false;
         if let Some(cached_path) =
             find_cached_closure_library(&placement.read, &lib_name, fingerprint, extension)
@@ -823,7 +829,7 @@ impl MacroBackend for CliMacroBackend {
         if self.packages_prepared {
             if let Some(pkg) = package {
                 objects.extend(self.dependency_objects(request.program, pkg)?);
-                let rt_placement = macro_placement(request.program, pkg, &triple, false);
+                let rt_placement = macro_placement(request.program, pkg, &triple, false, self.config.cache.as_deref());
                 objects.push(self.runtime_object(&generator, &rt_placement)?);
             }
         }
@@ -844,7 +850,7 @@ impl MacroBackend for CliMacroBackend {
             fingerprint,
             extension,
             &mut |temporary_dylib| {
-                compile::link_host_shared_library(&objects, temporary_dylib)?;
+                super::link_host_shared_library(&objects, temporary_dylib)?;
                 manifest.write_beside(temporary_dylib)
             },
         )
@@ -932,11 +938,12 @@ fn dependency_order(graph: &PackageGraph, root: Option<PackageId>) -> Vec<Packag
 fn package_macro_fingerprints(
     graph: &PackageGraph,
     active: &ActiveFeatures,
+    identity: cache::Fingerprint,
 ) -> Result<HashMap<PackageId, cache::Fingerprint>, String> {
     let order = dependency_order(graph, None);
     let packages = order
         .iter()
-        .map(|id| staple_compiler::LoweredPackage {
+        .map(|id| crate::LoweredPackage {
             id: *id,
             name: graph.package(*id).name.clone(),
             is_root: *id == graph.root,
@@ -949,7 +956,6 @@ fn package_macro_fingerprints(
                 .collect(),
         })
         .collect::<Vec<_>>();
-    let identity = cache::compiler_identity()?;
     let triple = cache::target_triple(None);
     cache::package_macro_fingerprints(
         graph,
@@ -1010,12 +1016,13 @@ fn macro_placement(
     package: PackageId,
     triple: &str,
     write_own_directory: bool,
+    cache: Option<&Path>,
 ) -> Placement {
     let Some(graph) = program.package_graph() else {
         return Placement::default();
     };
     let own = package_macro_directory(program, graph, package, triple);
-    let user = cache::user_cache_root().map(|root| root.join("macros"));
+    let user = cache.map(Path::to_path_buf);
     let mut placement = Placement::default();
     placement.read.push(own.clone());
     if let Some(user) = &user {
@@ -1062,8 +1069,8 @@ fn find_cached_library(
 }
 
 fn manifest_entries_module(
-    entry_meta: &[(staple_compiler::ModuleId, SyntaxId, String, String, Span)],
-) -> staple_compiler::ModuleId {
+    entry_meta: &[(crate::ModuleId, SyntaxId, String, String, Span)],
+) -> crate::ModuleId {
     entry_meta[0].0
 }
 
@@ -1086,7 +1093,7 @@ fn sanitize_artifact_component(text: &str) -> String {
 /// stay distinct.
 fn closure_artifact_name(
     program: &Program,
-    entry_meta: &[(staple_compiler::ModuleId, SyntaxId, String, String, Span)],
+    entry_meta: &[(crate::ModuleId, SyntaxId, String, String, Span)],
 ) -> String {
     let (module, declaration, entry_name, macro_name, _) = &entry_meta[0];
     let key = stable_entry_key(program, *module, *declaration).unwrap_or_else(|| {
@@ -1114,14 +1121,20 @@ fn closure_placement(
     package: Option<PackageId>,
     triple: &str,
     dependency_build: bool,
+    cache: Option<&Path>,
 ) -> Placement {
     let is_root = package.is_some() && program.package_of(program.entry()) == package;
     if let Some(package) = package {
-        return macro_placement(program, package, triple, is_root && !dependency_build);
+        return macro_placement(
+            program,
+            package,
+            triple,
+            is_root && !dependency_build,
+            cache,
+        );
     }
-    let user = cache::user_cache_root().map(|root| root.join("macros"));
     let mut placement = Placement::default();
-    if let Some(user) = user {
+    if let Some(user) = cache.map(Path::to_path_buf) {
         placement.read.push(user.clone());
         placement.write.push(Destination {
             directory: user,
@@ -1153,12 +1166,12 @@ fn find_cached_closure_library(
 fn closure_library_fingerprint(
     program: &Program,
     check_program: &Program,
-    entry_meta: &[(staple_compiler::ModuleId, SyntaxId, String, String, Span)],
+    entry_meta: &[(crate::ModuleId, SyntaxId, String, String, Span)],
     dependency_fingerprints: &[(String, cache::Fingerprint)],
     triple: &str,
     opt_level: &str,
-) -> Result<cache::Fingerprint, String> {
-    let identity = cache::compiler_identity()?;
+    identity: cache::Fingerprint,
+) -> cache::Fingerprint {
     let mut hasher = cache::Hasher::new();
     hasher.write_str("closure-library");
     hasher.write_str(opt_level);
@@ -1203,7 +1216,7 @@ fn closure_library_fingerprint(
         hasher.write_str(&canonical_items(check_program, &module.syntax.items));
     }
 
-    Ok(hasher.finish())
+    hasher.finish()
 }
 
 #[cfg(test)]
@@ -1212,7 +1225,7 @@ mod tests {
 
     #[test]
     fn each_overload_has_its_own_closure_library_name() {
-        let program = staple_compiler::ProgramLoader::new()
+        let program = crate::ProgramLoader::new()
             .load_source(
                 "macro m: Expr -> Expr = x => x\nmacro m: Type -> Type = x => x\n",
                 Path::new("."),

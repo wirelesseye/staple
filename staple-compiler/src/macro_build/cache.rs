@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use staple_compiler::LoweredPackage;
+use crate::LoweredPackage;
 use staple_project::{ActiveFeatures, PackageGraph, PackageId};
 
 const FNV_OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
@@ -69,6 +69,17 @@ impl Hasher {
 pub fn compiler_identity() -> Result<Fingerprint, String> {
     static IDENTITY: OnceLock<Result<Fingerprint, String>> = OnceLock::new();
     IDENTITY.get_or_init(compute_compiler_identity).clone()
+}
+
+/// The identity of the compiler's sources, hashed when it was built: the
+/// same for every executable built from them. Programs that embed the
+/// compiler, such as its tests, use it instead of [`compiler_identity`], so
+/// they share cached macro libraries.
+pub fn source_identity() -> Fingerprint {
+    let mut hasher = Hasher::new();
+    hasher.write_str(env!("CARGO_PKG_VERSION"));
+    hasher.write_str(env!("STAPLE_COMPILER_SOURCE_HASH"));
+    hasher.finish()
 }
 
 fn compute_compiler_identity() -> Result<Fingerprint, String> {

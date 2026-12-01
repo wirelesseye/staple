@@ -12,7 +12,8 @@ use staple_project::{ActiveFeatures, PackageGraph};
 use staple_syntax::{Diagnostic, format_source};
 
 use crate::Outcome;
-use crate::cache::{self, Destination, Placement};
+use staple_compiler::macro_build::cache::{self, Destination, Placement};
+use staple_compiler::macro_build::{run_linker, shared_library_extension};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EmitKind {
@@ -61,7 +62,7 @@ struct Options {
     /// What a `--emit dylib` library exposes and binds.
     library: LibrarySpec,
     /// Which macro execution engine to use.
-    macro_engine: crate::macro_backend::MacroEngine,
+    macro_engine: staple_compiler::MacroEngine,
     /// Hidden: `expand` prints the expanded tree as `canonical::tree_dump`
     /// writes it, for comparing the macro engines.
     tree_dump: bool,
@@ -158,8 +159,7 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>) -> Result<Outcome, Str
     let active_features = program.active_features().clone();
     // A library package's macro-mode form needs the expanded program again;
     // it is kept only for the mode that prebuilds it.
-    let prebuild_macro_library = options.macro_engine
-        == crate::macro_backend::MacroEngine::Compiled
+    let prebuild_macro_library = options.macro_engine == staple_compiler::MacroEngine::Compiled
         && options.emit == EmitKind::Packages
         && options.mode == Mode::Compile;
     let macro_program = prebuild_macro_library.then(|| program.clone());
@@ -621,7 +621,7 @@ fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> Result<Option
         format_check: false,
         incremental: std::env::var_os("STAPLE_INCREMENTAL").is_none_or(|value| value != "0"),
         library: LibrarySpec::default(),
-        macro_engine: crate::macro_backend::MacroEngine::Interp,
+        macro_engine: staple_compiler::MacroEngine::Interp,
         tree_dump: false,
     };
     let mut positional_only = false;
@@ -739,7 +739,7 @@ fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> Result<Option
             continue;
         }
         if !positional_only && argument == "--macro-engine" {
-            options.macro_engine = crate::macro_backend::parse_macro_engine(&utf8_value(
+            options.macro_engine = staple_compiler::macro_build::parse_macro_engine(&utf8_value(
                 next_value(&mut arguments, "--macro-engine")?,
                 "--macro-engine",
             )?)?;
@@ -767,7 +767,7 @@ fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> Result<Option
         } else if !positional_only && let Some(value) = text.strip_prefix("--features=") {
             add_features(&mut options.features, value)?;
         } else if !positional_only && let Some(value) = text.strip_prefix("--macro-engine=") {
-            options.macro_engine = crate::macro_backend::parse_macro_engine(value)?;
+            options.macro_engine = staple_compiler::macro_build::parse_macro_engine(value)?;
         } else if !positional_only && text.starts_with("-L") && text.len() > 2 {
             options.library_paths.push(PathBuf::from(&text[2..]));
         } else if !positional_only && text.starts_with("-l") && text.len() > 2 {
@@ -1021,9 +1021,10 @@ fn run_with_macro_engine<T>(
     f: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     match options.macro_engine {
-        crate::macro_backend::MacroEngine::Interp => f(),
-        crate::macro_backend::MacroEngine::Compiled => {
-            let backend = crate::macro_backend::CliMacroBackend::new()?;
+        staple_compiler::MacroEngine::Interp => f(),
+        staple_compiler::MacroEngine::Compiled => {
+            let config = staple_compiler::macro_build::MacroBuildConfig::for_current_executable()?;
+            let backend = staple_compiler::macro_build::CompiledMacroBackend::new(config)?;
             staple_compiler::with_macro_backend(Box::new(backend), true, f)
         }
     }
@@ -1120,35 +1121,6 @@ fn link_executable(objects: &[PathBuf], output: &Path, options: &Options) -> Res
     run_linker(&mut command)
 }
 
-pub(crate) fn shared_library_extension() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "dylib"
-    } else if cfg!(windows) {
-        "dll"
-    } else {
-        "so"
-    }
-}
-
-/// Links objects into a shared library for the host, with the host's C
-/// compiler (`CC`, or `cc`). Macro libraries are loaded by the compiler, so
-/// they never follow the program's target or linker options.
-pub(crate) fn link_host_shared_library(objects: &[PathBuf], output: &Path) -> Result<(), String> {
-    let linker = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
-    let mut command = Command::new(&linker);
-    command.args(objects).arg("-o").arg(output);
-    let host = cache::target_triple(None);
-    if host.split('-').any(|component| component == "linux") {
-        command.arg("-lm");
-    }
-    if host.contains("apple") {
-        command.args(["-dynamiclib", "-undefined", "dynamic_lookup"]);
-    } else {
-        command.arg("-shared");
-    }
-    run_linker(&mut command)
-}
-
 /// Links objects into a shared library. Host intrinsics stay undefined or are
 /// hidden-bound when the library was emitted with `--library-host-symbol`.
 fn link_shared_library(objects: &[PathBuf], output: &Path, options: &Options) -> Result<(), String> {
@@ -1159,26 +1131,6 @@ fn link_shared_library(objects: &[PathBuf], output: &Path, options: &Options) ->
         command.arg("-shared");
     }
     run_linker(&mut command)
-}
-
-fn run_linker(command: &mut Command) -> Result<(), String> {
-    let linker = command.get_program().to_owned();
-    let result = command.output().map_err(|error| {
-        format!(
-            "could not run linker `{}`: {error}",
-            linker.to_string_lossy()
-        )
-    })?;
-    if result.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    Err(format!(
-        "linker `{}` failed{}{}",
-        linker.to_string_lossy(),
-        if stderr.is_empty() { "" } else { ":\n" },
-        stderr.trim_end()
-    ))
 }
 
 pub(crate) fn format_diagnostics(diagnostics: Vec<Diagnostic>) -> String {

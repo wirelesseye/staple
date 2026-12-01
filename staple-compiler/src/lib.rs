@@ -19,6 +19,7 @@ mod codegen;
 mod coroutine_lower;
 mod expansion_render;
 mod lower;
+pub mod macro_build;
 mod macro_expand;
 pub mod macro_runtime;
 mod ownership;
@@ -34,6 +35,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 pub use codegen::*;
 pub use expansion_render::render_expanded_module;
 pub use lower::*;
+pub use macro_build::MacroEngine;
 pub use macro_expand::compiled_call::{
     ClosureLibraryRequest, CompiledCall, MacroBackend, PackageLibraryBuild, PackageLibraryMacro,
     prebuild_package_library, with_macro_backend,

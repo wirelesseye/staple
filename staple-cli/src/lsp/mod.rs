@@ -682,8 +682,9 @@ impl Server {
                             add_load_diagnostic(&mut grouped, error, uri, &text);
                         }
                     }
-                    let (resolved, diagnostics) =
-                        NameResolver::new().resolve_program_recovering(program);
+                    let (resolved, diagnostics) = NameResolver::new()
+                        .with_macro_engine(staple_compiler::MacroEngine::Interp)
+                        .resolve_program_recovering(program);
                     let resolution_failed = loading_failed || !diagnostics.is_empty();
                     if !loading_failed {
                         add_compiler_diagnostics(&mut grouped, diagnostics, uri, &text);

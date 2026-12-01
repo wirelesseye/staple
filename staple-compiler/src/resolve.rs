@@ -1893,11 +1893,37 @@ pub struct NameResolver {
     pre_expanded: Option<usize>,
     /// Whether the syntax data types are checked as ordinary types.
     ordinary_syntax_types: bool,
+    /// The engine that runs macro calls when no backend is installed.
+    macro_engine: crate::MacroEngine,
+    /// Where the compiled engine builds, when this resolver starts it.
+    macro_build: Option<crate::macro_build::MacroBuildConfig>,
 }
 
 impl NameResolver {
+    /// A resolver whose macro engine is `STAPLE_MACRO_ENGINE`, else the
+    /// interpreter.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            macro_engine: crate::MacroEngine::from_environment(),
+            ..Self::default()
+        }
+    }
+
+    /// Runs macro calls with `engine`. A backend installed with
+    /// [`with_macro_backend`](crate::with_macro_backend) takes precedence;
+    /// otherwise [`MacroEngine::Compiled`](crate::MacroEngine::Compiled)
+    /// starts a backend for this resolution, configured by
+    /// [`Self::with_macro_build`] or else
+    /// [`MacroBuildConfig::for_embedding`](crate::macro_build::MacroBuildConfig::for_embedding).
+    pub fn with_macro_engine(mut self, engine: crate::MacroEngine) -> Self {
+        self.macro_engine = engine;
+        self
+    }
+
+    /// Where the compiled engine finds its server and caches its libraries.
+    pub fn with_macro_build(mut self, config: crate::macro_build::MacroBuildConfig) -> Self {
+        self.macro_build = Some(config);
+        self
     }
 
     /// A resolver for a program that macro expansion has already run over.
@@ -1937,15 +1963,17 @@ impl NameResolver {
         let fallback = program.clone();
         // The program is what it was, so retrying must not expand it again.
         let pre_expanded = self.pre_expanded;
-        let resolved = self
-            .resolve_on_thread(program, true)
-            .or_else(|_| {
-                Self {
-                    pre_expanded,
-                    ..Self::new()
-                }
-                .resolve_on_thread(fallback, false)
-            });
+        let macro_engine = self.macro_engine;
+        let macro_build = self.macro_build.clone();
+        let resolved = self.resolve_on_thread(program, true).or_else(|_| {
+            Self {
+                pre_expanded,
+                macro_engine,
+                macro_build,
+                ..Self::default()
+            }
+            .resolve_on_thread(fallback, false)
+        });
         match resolved {
             Ok(Ok((resolved, diagnostics))) => (Some(resolved), diagnostics),
             Ok(Err(diagnostics)) => (None, diagnostics),
@@ -1959,11 +1987,36 @@ impl NameResolver {
         recovering: bool,
     ) -> std::thread::Result<Result<(ResolvedModule, Vec<Diagnostic>), Vec<Diagnostic>>> {
         let backend = crate::macro_expand::compiled_call::take_backend();
+        // With no backend installed, the compiled engine starts one for this
+        // resolution alone. A program whose macros are expanded needs none.
+        let own_backend = if backend.is_none()
+            && self.macro_engine == crate::MacroEngine::Compiled
+            && self.pre_expanded.is_none()
+        {
+            let config = match self.macro_build.clone() {
+                Some(config) => Ok(config),
+                None => crate::macro_build::MacroBuildConfig::for_embedding(),
+            };
+            match config.and_then(crate::macro_build::CompiledMacroBackend::new) {
+                Ok(backend) => Some(backend),
+                Err(message) => {
+                    crate::macro_expand::compiled_call::restore_backend(backend);
+                    return Ok(Err(vec![Diagnostic::new(Span::Compiler, message)]));
+                }
+            }
+        } else {
+            None
+        };
         let joined = std::thread::Builder::new()
             .stack_size(256 * 1024 * 1024)
             .spawn(move || {
                 crate::macro_expand::compiled_call::restore_backend(backend);
-                let result = self.resolve_program_inner(program, recovering);
+                let result = match own_backend {
+                    Some(own) => crate::with_macro_backend(Box::new(own), true, || {
+                        self.resolve_program_inner(program, recovering)
+                    }),
+                    None => self.resolve_program_inner(program, recovering),
+                };
                 let backend = crate::macro_expand::compiled_call::take_backend();
                 (result, backend)
             })
