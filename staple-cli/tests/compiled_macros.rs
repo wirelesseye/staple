@@ -1401,3 +1401,151 @@ pub def main = () => {
         assert!(passed, "{engine} rejected TypeParameters before wrap: {stderr}");
     }
 }
+
+/// A package with one macro, `bump`, whose code holds `version`. The quote's
+/// text is filled in from a template, so only a change outside it builds a new
+/// library.
+fn write_bump_package(root: &Path, version: u32) -> PathBuf {
+    write_package(
+        root,
+        "pruning",
+        &format!(
+            "\
+use std.syntax.*
+use std.clone.Clone
+
+macro bump: Expr -> Expr = value => {{
+    let version: I32 = {version}
+    let cloned = Clone.clone value
+    parse_quote {{ ($cloned) + 1 }}
+}}
+
+pub def main = () => bump 1
+"
+        ),
+    )
+}
+
+/// The `bump` closure libraries in a package's own macro directory, without
+/// their manifests or any temporaries.
+fn bump_libraries(package: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(triples) = fs::read_dir(package.join("target/staple")) else {
+        return found;
+    };
+    for triple in triples.flatten() {
+        let Ok(entries) = fs::read_dir(triple.path().join("macros")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("closure-bump-") && !name.ends_with(".manifest") {
+                found.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Makes the file at `path` look unused for more than a day.
+fn age(path: &Path) {
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(past))
+        .unwrap();
+}
+
+fn check_package(package: &Path, cache: &Path) -> String {
+    let output = staple_cmd(package, cache)
+        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .arg(repo_root().join("stdlib"))
+        .output()
+        .unwrap();
+    let stats = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "check failed: {stats}");
+    stats
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn two_processes_build_and_load_the_same_package_at_once() {
+    let temp = TempDir::new("concurrent-builds");
+    let cache = temp.0.join("cache");
+    let package = write_bump_package(&temp.0, 1);
+    // Both processes start before either has a library to load.
+    let spawn = || {
+        staple_cmd(&package, &cache)
+            .args(["check", "--macro-engine=compiled", "--stdlib"])
+            .arg(repo_root().join("stdlib"))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let children = [spawn(), spawn()];
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "check failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let libraries = bump_libraries(&package);
+    assert_eq!(
+        libraries.len(),
+        1,
+        "one library for both builds: {libraries:?}"
+    );
+    assert!(libraries[0].with_extension("manifest").is_file());
+    // No temporaries are left behind.
+    let directory = libraries[0].parent().unwrap();
+    let leftovers = fs::read_dir(directory)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with('.'))
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    assert!(leftovers.is_empty(), "temporaries left: {leftovers:?}");
+    // A third build loads it without building.
+    let stats = check_package(&package, &cache);
+    assert!(closure_libraries(&stats).is_empty(), "{stats}");
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn pruning_keeps_libraries_used_in_the_last_day() {
+    let temp = TempDir::new("pruning");
+    let cache = temp.0.join("cache");
+    let package = write_bump_package(&temp.0, 1);
+    check_package(&package, &cache);
+    let [first] = <[PathBuf; 1]>::try_from(bump_libraries(&package)).unwrap();
+
+    // A library another process loaded survives this one's prune, even after
+    // a day without a build of it.
+    age(&first);
+    let stats = check_package(&package, &cache);
+    assert!(
+        closure_libraries(&stats).is_empty(),
+        "loaded from the cache: {stats}"
+    );
+    write_bump_package(&temp.0, 2);
+    check_package(&package, &cache);
+    let libraries = bump_libraries(&package);
+    assert_eq!(libraries.len(), 2, "{libraries:?}");
+    assert!(first.is_file(), "a recently loaded library was pruned");
+    let second = libraries.into_iter().find(|path| *path != first).unwrap();
+
+    // A stale library unused for more than a day is removed with its manifest;
+    // the one built just now stays.
+    age(&first);
+    write_bump_package(&temp.0, 3);
+    check_package(&package, &cache);
+    assert!(!first.exists(), "a stale library was kept");
+    assert!(!first.with_extension("manifest").exists());
+    assert!(second.is_file(), "a library built just now was pruned");
+    assert_eq!(bump_libraries(&package).len(), 2);
+}

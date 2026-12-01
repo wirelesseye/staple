@@ -406,6 +406,7 @@ pub fn ensure_library(
     for directory in &placement.read {
         let path = directory.join(&file);
         if path.is_file() && path.with_extension("manifest").is_file() {
+            mark_used(&path);
             return Ok(path);
         }
     }
@@ -455,13 +456,46 @@ pub fn ensure_library(
     Err(last_error)
 }
 
-/// Removes `<name>-<fingerprint>.<extension>` files other than `keep`, and
-/// their `.manifest` sidecars.
+/// How long an artifact another process may be using is kept: a build prunes
+/// only artifacts neither current nor used for this long.
+pub const RECENT_USE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Records that the artifact at `path` was used, by setting its modification
+/// time to now, so pruning keeps it for [`RECENT_USE`]. Loading a shared
+/// library marks it; an object found for a build is left as it is, so its time
+/// still says when it was built. A failure only makes the artifact look older,
+/// so it is ignored.
+pub fn mark_used(path: &Path) {
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+}
+
+/// Whether the file at `path` was written or used within [`RECENT_USE`]. A
+/// file whose time can't be read counts as recent, so it is kept.
+fn recently_used(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .map_or(true, |modified| {
+            modified
+                .elapsed()
+                .map_or(true, |elapsed| elapsed < RECENT_USE)
+        })
+}
+
+/// Removes `<name>-<fingerprint>.<extension>` files other than `keep` that
+/// weren't used within [`RECENT_USE`], and their `.manifest` sidecars. Another
+/// process may still be loading an older fingerprint, so pruning uses no locks:
+/// it leaves anything recent alone.
 fn prune_stale(directory: &Path, name: &str, keep: &str, extension: &str) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
     for entry in entries.flatten() {
+        if recently_used(&entry.path()) {
+            continue;
+        }
         let file = entry.file_name();
         let Some(file) = file.to_str() else { continue };
         let is_artifact = file
@@ -715,7 +749,9 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(emitted.get(), 1);
 
-        // A new fingerprint replaces the pruned object and leaves no temporaries.
+        // A new fingerprint replaces the object once it is no longer used,
+        // and leaves no temporaries.
+        age(&first);
         let third = ensure_object(&placement, "pkg", Fingerprint(2), &mut emit).unwrap();
         assert_eq!(emitted.get(), 2);
         assert!(!first.exists());
@@ -743,7 +779,9 @@ mod tests {
             std::fs::write(path, "library").map_err(|error| error.to_string())?;
             std::fs::write(manifest, "manifest").map_err(|error| error.to_string())
         };
-        ensure_library(&placement, "pkg", Fingerprint(1), "so", &mut emit).unwrap();
+        let first = ensure_library(&placement, "pkg", Fingerprint(1), "so", &mut emit).unwrap();
+        age(&first);
+        age(&first.with_extension("manifest"));
         let path = ensure_library(&placement, "pkg", Fingerprint(2), "so", &mut emit).unwrap();
         // Each build's manifest has a name of its own, so concurrent builds
         // can't write or rename each other's.
@@ -755,6 +793,89 @@ mod tests {
             .collect::<Vec<_>>();
         names.sort();
         assert_eq!(names, vec![path.with_extension("manifest"), path]);
+    }
+
+    /// Makes the file at `path` look unused for longer than [`RECENT_USE`].
+    fn age(path: &Path) {
+        let past = SystemTime::now() - RECENT_USE - std::time::Duration::from_secs(60 * 60);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(past))
+            .unwrap();
+    }
+
+    fn library_placement(scratch: &Scratch) -> Placement {
+        Placement {
+            read: vec![scratch.0.join("cache")],
+            write: vec![Destination {
+                directory: scratch.0.join("cache"),
+                prune: true,
+            }],
+        }
+    }
+
+    fn write_library(path: &Path) -> Result<(), String> {
+        std::fs::write(path, "library").map_err(|error| error.to_string())?;
+        std::fs::write(path.with_extension("manifest"), "manifest")
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_recently_used_library_survives_another_builds_prune() {
+        let scratch = Scratch::new();
+        let placement = library_placement(&scratch);
+        let old =
+            ensure_library(&placement, "pkg", Fingerprint(1), "so", &mut write_library).unwrap();
+        let new =
+            ensure_library(&placement, "pkg", Fingerprint(2), "so", &mut write_library).unwrap();
+        assert!(old.is_file() && old.with_extension("manifest").is_file());
+        assert!(new.is_file());
+    }
+
+    #[test]
+    fn a_stale_library_older_than_the_limit_is_removed() {
+        let scratch = Scratch::new();
+        let placement = library_placement(&scratch);
+        let old =
+            ensure_library(&placement, "pkg", Fingerprint(1), "so", &mut write_library).unwrap();
+        age(&old);
+        age(&old.with_extension("manifest"));
+        let new =
+            ensure_library(&placement, "pkg", Fingerprint(2), "so", &mut write_library).unwrap();
+        assert!(!old.exists());
+        assert!(!old.with_extension("manifest").exists());
+        assert!(new.is_file() && new.with_extension("manifest").is_file());
+    }
+
+    #[test]
+    fn loading_a_library_marks_it_used() {
+        let scratch = Scratch::new();
+        let placement = library_placement(&scratch);
+        let old =
+            ensure_library(&placement, "pkg", Fingerprint(1), "so", &mut write_library).unwrap();
+        age(&old);
+        let mut unused = |_: &Path| -> Result<(), String> { panic!("the library is cached") };
+        let loaded = ensure_library(&placement, "pkg", Fingerprint(1), "so", &mut unused).unwrap();
+        assert_eq!(loaded, old);
+        assert!(recently_used(&old));
+        ensure_library(&placement, "pkg", Fingerprint(2), "so", &mut write_library).unwrap();
+        assert!(old.is_file());
+    }
+
+    #[test]
+    fn a_manifest_waiting_for_its_library_is_not_pruned() {
+        // Another build renames its manifest into place before its library.
+        let scratch = Scratch::new();
+        let placement = library_placement(&scratch);
+        let pending = scratch.0.join(format!(
+            "cache/{}",
+            artifact_name("pkg", Fingerprint(1), "manifest")
+        ));
+        std::fs::create_dir_all(scratch.0.join("cache")).unwrap();
+        std::fs::write(&pending, "manifest").unwrap();
+        ensure_library(&placement, "pkg", Fingerprint(2), "so", &mut write_library).unwrap();
+        assert!(pending.is_file());
     }
 
     #[test]

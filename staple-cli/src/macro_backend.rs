@@ -1037,6 +1037,7 @@ fn macro_placement(
 }
 
 /// A cached package library and its macro-mode object, when both are present.
+/// Finding them marks both as used, so another build's pruning keeps them.
 fn find_cached_library(
     read: &[PathBuf],
     name: &str,
@@ -1052,6 +1053,8 @@ fn find_cached_library(
             && library_path.with_extension("manifest").is_file()
             && object_path.is_file()
         {
+            cache::mark_used(&library_path);
+            cache::mark_used(&object_path);
             return Some((library_path, object_path));
         }
     }
@@ -1128,6 +1131,8 @@ fn closure_placement(
     placement
 }
 
+/// A cached closure library, when it and its manifest are present. Finding it
+/// marks it as used, so another build's pruning keeps it.
 fn find_cached_closure_library(
     read: &[PathBuf],
     name: &str,
@@ -1138,6 +1143,7 @@ fn find_cached_closure_library(
     for directory in read {
         let library_path = directory.join(&library);
         if library_path.is_file() && library_path.with_extension("manifest").is_file() {
+            cache::mark_used(&library_path);
             return Some(library_path);
         }
     }

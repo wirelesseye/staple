@@ -11,7 +11,8 @@
 #     changed since REF (default HEAD, so the uncommitted changes);
 #   - the engine comparison on the inputs whose name matches REGEX, if given.
 # full, at the end of a task: all of the above, the closure check always, and
-# the engine comparison on every input (the standard library one at a time).
+# the engine comparison on every input (the standard library reported
+# separately).
 #
 # The tests run alongside the comparisons, which use a copy of the release
 # binary. The engine comparison reads the integration tests' sources from
@@ -115,7 +116,7 @@ comparisons() {
     fi
 
     if [ "$tier" = full ]; then
-        python3 scripts/compare-engines.py --staple "$binary" --only '^stdlib/' --jobs 1 \
+        python3 scripts/compare-engines.py --staple "$binary" --only '^stdlib/' \
             --out "$out/engines-stdlib" > "$out/engines-stdlib.log" 2>&1 || true
         python3 scripts/compare-engines.py --staple "$binary" --test-sources "$sources" \
             --only '^(?!stdlib/)' --out "$out/engines" > "$out/engines.log" 2>&1 || true
@@ -124,13 +125,8 @@ comparisons() {
                 || echo "$log: no result, see $log.log" >> "$out/comparisons.summary"
         done
     elif [ -n "$only" ]; then
-        # Standard library inputs share one closure-library cache, so they run
-        # one at a time, as in the full tier.
-        jobs=
-        case "$only" in *stdlib*) jobs="--jobs 1" ;; esac
-        # shellcheck disable=SC2086
         python3 scripts/compare-engines.py --staple "$binary" --test-sources "$sources" \
-            --only "$only" $jobs --out "$out/engines" > "$out/engines.log" 2>&1 || true
+            --only "$only" --out "$out/engines" > "$out/engines.log" 2>&1 || true
         grep '^DIFF\|^Engines:\|could not be run' "$out/engines.log" >> "$out/comparisons.summary" \
             || echo "engines: no result, see engines.log" >> "$out/comparisons.summary"
     else
