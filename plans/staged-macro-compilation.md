@@ -676,6 +676,12 @@ What Phase 4 leaves for this phase:
 - Rewrite argument matching to produce `ArgTree` directly. Phase 3 builds the
   tree from the interpreter's match values (`record_call` in
   `macro_expand/compiled_call.rs`).
+  Identify the matched overload by its index within the macro's overload set,
+  not by its declaration. Multi-branch functions (`plans/multi-branch-functions.md`)
+  later replace overloaded macros with one `macro` whose overloads are `|`
+  branches; with an index, that changes the syntax and the data model, not the
+  matcher or the compiled entries. Keep template-ness, closures and compiled
+  entries per overload for the same reason.
 - Remove the closure check's `ordinary_syntax_types` gates and recursive
   stand-ins, which keep the syntax types compile-time only in normal builds.
 - Spec: replace the "Compile-time evaluation supports ..." paragraph and the
