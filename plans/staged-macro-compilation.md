@@ -204,6 +204,102 @@ running the compiler, not `--target`. The same is true of Rust proc-macros.
 Macros produce syntax, not target constants, so this is documented rather than
 worked around.
 
+### 9. Compile-time evaluation without the interpreter
+
+The interpreter does more than run macros: it also folds every `const`
+initializer during expansion (`expand_block_item_contents` calls
+`eval_expression`, then `value_to_expression` writes the result back as a
+literal). Deleting the evaluator removes that, and a way to evaluate any
+expression at compile time is wanted later. Both should take the same path.
+
+**Proposal:** a compile-time expression runs like a macro the compiler writes.
+
+- **A generated macro and `Lift`.** For a compile-time expression `e`, the
+  compiler generates a macro entry whose body is `Lift.lift (e)`, compiles it in
+  a closure library and runs it on the macro server. `Lift` is a `std.syntax`
+  trait, `lift: Self -> Expr`, that writes a value as the syntax of a literal.
+  The server already returns syntax, so the host never needs to understand the
+  value's type. Which types can be compile-time values is decided by which types
+  implement `Lift`, not by a list in the compiler. The first implementations
+  cover what `const` folds today: the integer types (with their suffix), `F32`
+  and `F64` (a literal, or `from_bits` when no finite literal spells the
+  value), `String`, and products of those (a derive). Sums and `List` can be
+  added later in Staple.
+- **Which types may implement `Lift`.** A type whose value is entirely its
+  contents: no identity, no address, no drop side effects, nothing that comes
+  from the host process.
+  - Yes: the integer types, `Bool`, `Char`, `F32` and `F64`, `String`, and
+    products and sums of liftable types (`Option`, `Result`, tuples) through a
+    derive that requires every field to be `Lift`. `USize` and `ISize` are
+    range-checked against the target's width (below). A wrapper with a
+    private constructor can be lifted by an impl in its own module, whose
+    constructor call resolves there by definition hygiene. `List<T>` and other
+    collections can be, when `T` is.
+  - No: `Unique`, `Shared`, `Gc`, `Buffer` and raw pointers (their addresses
+    are the host process's, and a resource can't be duplicated by writing
+    syntax), any type with a `Drop` impl (a copy written as syntax would run
+    its drop more than once), functions and closures (their code is in the
+    host's library), and the syntax types, which exist only at compile time.
+  - The rule is checked on `Lift` impls, not by a list in the compiler: the
+    derive requires `Lift` fields, and an impl for a type with a `Drop` impl, a
+    resource or a pointer is an error.
+- **The lifted expression keeps its type.** Each use is type-checked again,
+  so `Lift` writes the constant's type as an ascription (`T :: ...`), so the
+  literal can't take a different type from where it's used. The exception is
+  an untyped integer that took the default type (below), which is written
+  without one.
+- **Each use is a new value.** A use of a constant is the lifted expression,
+  so a `String` or a `List` is built again at every use, as a string literal is
+  today. Placing large constants in static data is a later optimization.
+- **`const` is the named form.** `const x = e` is the compile-time expression
+  `e` bound to `x`, and a use of `x` is the lifted literal, as now. Only `const`
+  is built in this plan.
+- **Future work: an inline form.** An expression evaluated in place (syntax not
+  settled, e.g. `comptime e`) is the same thing without a name, and takes the
+  same path. It is not a task of this plan. Compared with `const c = e`,
+  `let c = comptime e` is an ordinary run-time binding initialized with a
+  literal: it isn't hoisted, its value is stored once (so a non-copy value can
+  be moved only once), it may be `mut` or destructured, and other compile-time
+  code can't read it, since it is run-time state. Compile-time code builds on
+  `const`, not on such a `let`. Whether the inline form may use type
+  parameters, by running once per instantiation after specialization, is open.
+- **Closures and stages.** A compile-time expression is an item with a closure,
+  under Decision 1. A `const` that its own closure needs, a self-referential
+  `const` among them, is a cycle error. That replaces the reference's rule that
+  unbounded recursion is "rejected": the server's timeout and stack limit
+  (Decision 6) stop an initializer that never finishes.
+- **No run-time captures.** `e` may only use items, not local bindings or
+  parameters around it. `const` takes no compile-time parameters, so type
+  parameters don't arise.
+- **Types.** `e` is type-checked as ordinary code, with its annotation if it has
+  one. An untyped integer computes at the default integer type. Today it
+  computes exactly (`i128`) and the literal takes its type from where the
+  constant is used. The literal is still written without a suffix when the type
+  came from the default, so that part stays, but a value outside the default
+  type's range is now an error.
+- **Overflow.** Run-time `+`, `-` and `*` wrap. `const` folding promises that an
+  out-of-range result is an error. Compile-time libraries are built with
+  arithmetic that traps on overflow, reported as a diagnostic at the
+  expression. This applies only to compile-time-expression libraries, not to
+  macro libraries.
+- **Target layout.** This is the exception to Decision 8: a constant is a target
+  value, not syntax. A closure that reaches a layout query (`MemLayout`,
+  pointer width) is an error. A `USize` or `ISize` result is range-checked
+  against the target's width when it is lifted.
+- **Floats.** The reference promises the same NaN bits on any compiler host
+  (the positive quiet NaN for an operation on non-NaN operands). Host hardware
+  differs: x86 produces a negative quiet NaN. Either `Lift` canonicalizes every
+  NaN it writes, which loses the payload propagation the reference also
+  promises, or the promise is narrowed. Phase 6 decides.
+- **Effects.** Decision 7 applies unchanged.
+- **Cost.** A `const` whose initializer is already a literal, or a reference to
+  one, needs no build. The other compile-time expressions of a module are
+  compiled into one library, one entry each, cached by fingerprint like macro
+  libraries.
+
+The reference's `const` section changes with this: types, overflow, recursion
+and NaN bits. Phase 6 confirms or changes each point.
+
 ## Phases
 
 Each phase leaves `main` working, and the interpreter stays the default until
@@ -544,6 +640,25 @@ What Phase 4 leaves for this phase:
   share `macro_expand::type_parameter_arguments`; keep it when the evaluator
   goes.
 
+- **Template instantiation without the evaluator.** `instantiate_template`
+  (`macro_expand/templates.rs`) binds the arguments as `Value`s and evaluates
+  the quotation with `eval_expression`, which only reaches its quote branch and
+  `fill_quote`. Make it call `fill_quote` directly with the matched syntax of
+  each parameter (the `ArgTree` below), keeping `parse_quote`'s contextual
+  parse. Every template expands token for token the same
+  (`compare-expansion.py`).
+- **Compile-time evaluation (Decision 9).** Add `Lift` and its
+  implementations, generate one entry per `const` initializer, build a module's
+  initializers into one library, skip the build for literal initializers, and
+  replace the `eval_expression` call in `expand_block_item_contents` with a
+  server call. Add the trap-on-overflow build mode for these libraries and the
+  target-width check for `USize` and `ISize`. Every `const` in the standard
+  library, the examples and the test corpus folds to the same literal under
+  both paths, with the differences Decision 9 accepts listed. Update the
+  reference's `const` section.
+- Both land before the evaluator is removed, so each can be compared against
+  the interpreter.
+
 - Remove `Value`, `ProductValue`, `SequenceValue`, `CompileType` and its
   helpers, compile-time trait dispatch (`macro_expand/traits.rs`), the
   evaluation half of `MacroExpander`, the step budget and the
@@ -606,3 +721,6 @@ What Phase 4 leaves for this phase:
    `Hash` and `Debug` impls stay hand-written until closures stop over-reaching.
    Phase 5 considered leaving out generated impls optimistically, and dropped
    it.
+6. The inline compile-time expression (Decision 9, future work): its syntax,
+   and whether it may use type parameters by running once per instantiation
+   after specialization.
