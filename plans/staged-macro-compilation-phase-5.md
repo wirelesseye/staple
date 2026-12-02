@@ -527,9 +527,32 @@ an invalid `Ident`'s error, which task 5's Findings record as intended.
   and why, and record it. Many tests may share one macro, and a library is
   cached by its closure.
 
+### 11a. Closure-library build time
+
+Added after task 12's check found a closure library still takes 2.77 s, over
+Decision 6's 2 s (the user's decision: work on it before switching).
+
+- Each library type-checks about 850 to 1,150 standard library items, mostly
+  numeric `Convert`, `TryConvert` and `Parse` implementations that the closure
+  scan, which has no types, can't prune. There is no checked interface of the
+  standard library to check against instead, so reduce the work that scales
+  with those items:
+  - The fingerprint (0.40 s) hashes the whole check program. Hash only the
+    closure items of the program's own packages; a dependency's items are
+    covered by its own fingerprint.
+  - Ownership (0.22 s) and effects (0.23 s) check standard library bodies that
+    passed both when their package was built. Skip them for prebuilt
+    dependency packages if lowering doesn't need their results; find out
+    first, and drop this step if it does.
+  - Lowering's snapshot of the typed program (0.27 s) covers the whole check
+    program. Snapshot only what the entry functions reach.
+- Record each step's time with `STAPLE_MACRO_STATS`, on the scratch input task
+  9 used. If the library is still over 2 s, record why and ask the user before
+  task 12 switches the default.
+
 ### 12. Switch the default
 
-- Check Decision 6's targets, and that tasks 1 to 11 are done. If a target isn't
+- Check Decision 6's targets, and that tasks 1 to 11a are done. If a target isn't
   met, stop and ask the user (Decision 6).
 - Make `compiled` the default for every command, for `NameResolver` and for the
   compiler's tests. Keep `--macro-engine=interp` hidden (Decision 10).
@@ -636,6 +659,7 @@ Update this section as you work (see "Rules for the implementor").
 | 9. Closure-library build cost | done | `393998a7` | Lowering seeds only module initializers and the macro library's entry functions (`Lowerer::with_entry_roots`), not every non-generic function: lower 1.70 → 0.62 s, codegen 0.52 → 0.45 s, one cold closure library about 4.1 → 2.8 s. **Not under the 2 s target** (the user's decision: recorded, moved on): the type check (1.2 s) repeats the standard library's on about 1,500 shared closure items in every library; caching it needs ids stable across check programs, and skipping non-generic dependency bodies saved only 0.12 s and broke mutation inference; fingerprint 0.4 s. Full tier: workspace 2389 passed, 0 failed; macro-library tests 27 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2043/2060 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
 | 10. Pruning and concurrent builds | done | `3744371c` | A build's prune skips any artifact modified in the last 24 hours (`cache::RECENT_USE`), and loading a macro library or closure library from the cache sets its modification time (`cache::mark_used`), so a library one process loaded survives another's prune; no lock files. Ordinary build objects aren't marked on use but get the same rule. Tests: 4 new cache unit tests (a recently used library survives, a stale one is removed, loading marks use, a manifest waiting for its library survives) and 2 new compiled-macro tests (two processes building and loading one package at once; pruning keeps a library used in the last day and removes it once stale). Full tier: workspace 2393 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 44/45 in parallel (one 10 s `when` timeout under load, `stdlib/hash.sta`; 45/45 on three reruns), the rest 2043/2060 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. `verify.sh` no longer runs the standard library one at a time. See Findings. |
 | 11. The backend in the compiler | done | `c56c3ad4` | The backend, its cache, the host linker and the server client are in `staple_compiler::macro_build` (`CompiledMacroBackend`, `MacroBuildConfig`); the CLI passes `MacroBuildConfig::for_current_executable()`, and `NameResolver` has an engine (`with_macro_engine`, default from `STAPLE_MACRO_ENGINE`) and builds its own backend for the compiled engine. The compiler's tests reach a `staple-macro-server` binary and share `target/<profile>/staple-macro-cache`, keyed by a hash of the compiler's sources; a per-process lock builds each library once across test threads. Tests: 3 new compiled-engine tests (`tests/compiled_engine.rs`). The compiler's suite under the compiled engine: 1.13× the interpreter cold, 0.89× warm, inside the 2× limit; 16 tests fail under it (classified in Findings; task 12 settles them). Full tier: workspace 2395 passed, 1 failed (`awaiting_a_spawned_task_delivers_its_completed_value`: two test threads got the same temporary object name, which has only microsecond resolution on macOS; passes alone, code untouched here); macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2062 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. **Temporary names** (`13601bd4`, at the user's request): a temporary object or executable's name adds a per-process sequence number after the clock, and a new test makes 512 at once on 8 threads. Quick tier (`^(stdlib|examples)/`): workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 216/232 as before; engines 60/60; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
+| 11a. Closure-library build time | not started | | |
 | 12. Switch the default | not started | | |
 | 13. The language server | not started | | |
 | 14. The `O1` fault | not started | | |
