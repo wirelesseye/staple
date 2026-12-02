@@ -579,6 +579,31 @@ edit's time goes before task 13 changes the macro path.
   (for example, checking the whole standard library again on every edit), ask
   the user whether to fix it before task 13. Otherwise go on to task 13.
 
+### 12b. Language server: contained fixes
+
+The user chose to fix the costs task 12a found that don't depend on the macro
+engine before task 13. This task takes the ones that need no design change.
+
+- Make storing results linear in the file's size: compute the text change once
+  per edit instead of once per reference, and find token positions with a
+  line index instead of scanning from the start of the file.
+- Make the completion index's per-pipe checker cheap: don't clone the checker's
+  state for each pipe expression.
+- Cut the copies of the resolved and typed program kept for the next edit, and
+  the recovery clone in `resolve_program_recovering`, where they aren't needed.
+- Debounce analysis: an edit followed by another within a short delay is not
+  analyzed; requests are answered from the last analysis meanwhile, and a
+  request that needs the current text waits for it.
+- Behavior stays the same: the language server's tests pass unchanged, except
+  ones that assume one analysis per edit.
+- Measure again with task 12a's method and record the results.
+
+### 12c. Language server: the checked standard library
+
+Every edit type-checks the standard library again (about 730 ms). Design how
+analysis reuses the standard library's checked state between edits, and ask
+the user before implementing it.
+
 ### 13. The language server
 
 - Implement Decision 9:
@@ -681,6 +706,8 @@ Update this section as you work (see "Rules for the implementor").
 | 11a. Closure-library build time | done | `1e103e24` | A cold closure library 2.77 → 1.86 s, under Decision 6's 2 s: the fingerprint hashes only items outside the packages whose fingerprints it includes (0.40 → 0.00 s); the library emits only its own package, or the modules outside every package, and links the other packages' macro-mode objects (codegen 0.45 → 0.10 s); `Lowerer::with_linked_packages` declares those packages' non-generic functions instead of lowering them (lower 0.64 → 0.47 s). Ownership and effects not skipped (lowering needs ownership facts for the bodies it lowers); the snapshot not narrowed. An in-memory edit of a dependency's or the standard library's file is now missed by closure libraries too. Full tier: workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2062 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
 | 12. Switch the default | done | `2c899651` | Decision 6's targets met (B1–B3 7%, 10%, 4% over the interpreter; a cold closure library 1.86 s). Compiled code is the default for every command, `NameResolver` and the compiler's tests; `--macro-engine=interp` stays hidden. Package fingerprints hash in-memory edits (`Program::edited_sources`), settling tasks 11's and 11a's note; a failed package library is reported once, prefixed with the package; a command that builds the standard library's macros prints one line saying so. The 16 tests that failed under compiled code now expect it. The CLI's tests use the embedding server, the language server's tests its interpreter resolver, and the incremental tests count macro libraries. `compare-expansion.py` and `check-macro-closures.py` run with compiled code (`--macro-engine interp` for the interpreter) and build the standard library's macros once before their parallel runs; the closure check sets `STAPLE_CHECK_MACRO_CLOSURES` only for the interpreter. New expansion baseline: a compiled capture at this commit (the old one kept as `expansion-base-3534a88f`). Full tier: workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; engines: the standard library 45/45, the rest 2045/2061 with 16 differences (one input and its difference fewer: the removed duplicate test part); ``could not be run as compiled code``: 0 inputs. Rerun after the script fixes, from an empty macro cache: expansion against `3534a88f` 216/232, the same 16 as task 11; closure check clean (232 inputs). See Findings. |
 | 12a. Language server profile | done | `dcd45a52` | One edit's analysis takes 1.5 s for a 3-line file and 1.8–3.4 s for larger ones (`macros.sta` 10.1 s, of which 8.5 s is the interpreter checking user macros before their first run). Every edit analyzes the whole program again, standard library included: the type check about 730 ms, the standard library's macro expansion about 270 ms, loading 110 ms, and copies kept for the next edit about 150 ms. Analysis runs on the message thread once per edit, with no debounce. Engine-independent hotspots: the type check, the completion index's per-pipe checker (`std/string.sta` 1.8 s), and quadratic result storing (`std/syntax.sta` 1.6 s). Hover and completion requests take under 3 ms. Profile patch and driver in `plans/lsp-profile/`. See Measurements and Findings. |
+| 12b. Language server: contained fixes | in progress | | |
+| 12c. Language server: the checked standard library | not started | | |
 | 13. The language server | not started | | |
 | 14. The `O1` fault | not started | | |
 | 15. Language reference | not started | | |
