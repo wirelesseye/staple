@@ -198,7 +198,16 @@ pub fn package_fingerprints(
     identity: Fingerprint,
     triple: &str,
 ) -> Result<HashMap<PackageId, Fingerprint>, String> {
-    package_fingerprints_with("package", None, graph, active, packages, identity, triple)
+    package_fingerprints_with(
+        "package",
+        None,
+        graph,
+        active,
+        packages,
+        identity,
+        triple,
+        &[],
+    )
 }
 
 /// Macro-mode fingerprints for every package of `packages` (ordered
@@ -212,6 +221,29 @@ pub fn package_macro_fingerprints(
     triple: &str,
     opt_level: &str,
 ) -> Result<HashMap<PackageId, Fingerprint>, String> {
+    package_macro_fingerprints_with_sources(
+        graph,
+        active,
+        packages,
+        identity,
+        triple,
+        opt_level,
+        &[],
+    )
+}
+
+/// Like [`package_macro_fingerprints`], with `edited` giving the text of
+/// files a program loaded from memory instead of from disk; that text is
+/// hashed in place of the file's.
+pub fn package_macro_fingerprints_with_sources(
+    graph: &PackageGraph,
+    active: &ActiveFeatures,
+    packages: &[LoweredPackage],
+    identity: Fingerprint,
+    triple: &str,
+    opt_level: &str,
+    edited: &[(PathBuf, String)],
+) -> Result<HashMap<PackageId, Fingerprint>, String> {
     package_fingerprints_with(
         "macro-mode",
         Some(opt_level),
@@ -220,9 +252,11 @@ pub fn package_macro_fingerprints(
         packages,
         identity,
         triple,
+        edited,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn package_fingerprints_with(
     tag: &str,
     opt_level: Option<&str>,
@@ -231,7 +265,12 @@ fn package_fingerprints_with(
     packages: &[LoweredPackage],
     identity: Fingerprint,
     triple: &str,
+    edited: &[(PathBuf, String)],
 ) -> Result<HashMap<PackageId, Fingerprint>, String> {
+    let edited = edited
+        .iter()
+        .map(|(path, text)| (std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()), text))
+        .collect::<HashMap<_, _>>();
     let mut fingerprints = HashMap::new();
     for lowered in packages {
         let package = graph.package(lowered.id);
@@ -262,8 +301,15 @@ fn package_fingerprints_with(
         files.sort();
         hasher.write(&(files.len() as u64).to_le_bytes());
         for (relative, path) in &files {
-            let contents = std::fs::read(path)
-                .map_err(|error| format!("could not read `{}`: {error}", path.display()))?;
+            let edit = (!edited.is_empty())
+                .then(|| std::fs::canonicalize(path).ok())
+                .flatten()
+                .and_then(|path| edited.get(&path));
+            let contents = match edit {
+                Some(text) => text.as_bytes().to_vec(),
+                None => std::fs::read(path)
+                    .map_err(|error| format!("could not read `{}`: {error}", path.display()))?,
+            };
             hasher.write_str(relative);
             hasher.write_framed(&contents);
         }
@@ -1097,5 +1143,25 @@ mod tests {
         let app_changed = fingerprints();
         assert_eq!(dep_changed[&PackageId(0)], app_changed[&PackageId(0)]);
         assert_ne!(dep_changed[&PackageId(1)], app_changed[&PackageId(1)]);
+
+        // A file loaded from memory is hashed by that text, not the disk's.
+        let with_edits = |edited: &[(PathBuf, String)]| {
+            package_macro_fingerprints_with_sources(
+                &graph,
+                &base_features,
+                &lowered,
+                Fingerprint(1),
+                "aarch64-apple-darwin",
+                "default",
+                edited,
+            )
+            .unwrap()
+        };
+        let dep_source = scratch.0.join("dep/src/lib.sta");
+        let unchanged = with_edits(&[(dep_source.clone(), "pub def x = 2\n".to_owned())]);
+        assert_eq!(app_changed, unchanged);
+        let edited = with_edits(&[(dep_source, "pub def x = 3\n".to_owned())]);
+        assert_ne!(app_changed[&PackageId(0)], edited[&PackageId(0)]);
+        assert_ne!(app_changed[&PackageId(1)], edited[&PackageId(1)]);
     }
 }

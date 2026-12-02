@@ -366,7 +366,7 @@ fn active_call_tail_for_slots(tail: &str, slots: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use staple_compiler::{NameResolver, ProgramLoader, TypeChecker};
+    use staple_compiler::{ProgramLoader, TypeChecker};
     use std::path::PathBuf;
 
     #[test]
@@ -439,7 +439,7 @@ mod tests {
                     .load_source_at(&path, &source)
                     .unwrap();
                 let typed = TypeChecker::new()
-                    .check(NameResolver::new().resolve_program(program).unwrap())
+                    .check(crate::lsp::resolver().resolve_program(program).unwrap())
                     .unwrap();
                 let surface = staple_syntax::parse(&source).unwrap();
                 let entries = super::super::hover::entries_at_path(&path, &surface, &typed);
@@ -468,7 +468,7 @@ mod tests {
             .load_source_at(&path, source)
             .unwrap();
         let typed = TypeChecker::new()
-            .check(NameResolver::new().resolve_program(program).unwrap())
+            .check(crate::lsp::resolver().resolve_program(program).unwrap())
             .unwrap();
         let surface = staple_syntax::parse(source).unwrap();
         let surface = super::super::rebased_surface(typed.resolved(), &path, &surface, source)
@@ -497,7 +497,7 @@ mod tests {
             .load_source_at(&path, source)
             .unwrap();
         let typed = TypeChecker::new()
-            .check(NameResolver::new().resolve_program(program).unwrap())
+            .check(crate::lsp::resolver().resolve_program(program).unwrap())
             .unwrap();
         let surface = staple_syntax::parse(source).unwrap();
         let surface = super::super::rebased_surface(typed.resolved(), &path, &surface, source)

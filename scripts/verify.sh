@@ -20,7 +20,9 @@
 # staple-compiler/tests is newer than the last dump, or with
 # --refresh-sources. The expansion baseline is target/verify/expansion-base
 # (override with STAPLE_EXPANSION_BASE), a `compare-expansion.py capture` of
-# the commit the comparison is made against.
+# the commit the comparison is made against. Captures and the closure check
+# use the binary's default engine, compiled code; their `--macro-engine interp`
+# runs them with the interpreter instead.
 #
 # Results go to target/verify/<tier>; summary.txt holds one line per check.
 set -eu

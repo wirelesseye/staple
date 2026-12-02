@@ -682,9 +682,7 @@ impl Server {
                             add_load_diagnostic(&mut grouped, error, uri, &text);
                         }
                     }
-                    let (resolved, diagnostics) = NameResolver::new()
-                        .with_macro_engine(staple_compiler::MacroEngine::Interp)
-                        .resolve_program_recovering(program);
+                    let (resolved, diagnostics) = resolver().resolve_program_recovering(program);
                     let resolution_failed = loading_failed || !diagnostics.is_empty();
                     if !loading_failed {
                         add_compiler_diagnostics(&mut grouped, diagnostics, uri, &text);
@@ -1464,6 +1462,12 @@ fn source_for(uri: &Uri, entry_uri: &Uri, entry_text: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The resolver the language server analyzes with. It runs macros with the
+/// interpreter until the server builds them as compiled code.
+fn resolver() -> NameResolver {
+    NameResolver::new().with_macro_engine(staple_compiler::MacroEngine::Interp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1491,7 +1495,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let surface = staple_syntax::parse(source).unwrap();
         let analysis_path = typed
@@ -1578,7 +1582,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let surface = staple_syntax::parse(source).unwrap();
         let analysis_path = typed
@@ -1788,7 +1792,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let diagnostics = NameResolver::new().resolve_program(program).unwrap_err();
+        let diagnostics = resolver().resolve_program(program).unwrap_err();
         let diagnostic = diagnostics
             .into_iter()
             .find(|diagnostic| diagnostic.message.contains("missing"))

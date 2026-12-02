@@ -39,15 +39,32 @@ impl Drop for Scratch {
     }
 }
 
+/// The macro library cache every test shares.
+fn macro_cache() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("incremental-macro-cache")
+}
+
+/// The line `staple` prints when it builds the standard library's macros.
+const MACRO_NOTICE: &str =
+    "staple: building the standard library's macros; later builds reuse them\n";
+
+/// Runs `staple`. Macro libraries go to one cache that every test shares, apart
+/// from the objects the tests count, and the line saying that the standard
+/// library's macros are being built is removed from standard error, since
+/// whether it appears depends on which test built them first.
 fn staple(scratch: &Scratch, stdlib: &Path, directory: &Path, arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_staple"))
+    let mut output = Command::new(env!("CARGO_BIN_EXE_staple"))
         .args(arguments)
         .current_dir(directory)
         .env("STAPLE_STDLIB", stdlib)
         .env("XDG_CACHE_HOME", scratch.cache())
+        .env("STAPLE_MACRO_CACHE", macro_cache())
         .env_remove("STAPLE_INCREMENTAL")
         .output()
-        .unwrap()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).replace(MACRO_NOTICE, "");
+    output.stderr = stderr.into_bytes();
+    output
 }
 
 fn succeeded(output: &Output) {
@@ -76,6 +93,21 @@ fn objects(directory: &Path) -> Objects {
         }
     }
     found
+}
+
+/// The objects that aren't macro libraries. Loading a macro library marks it as
+/// used by setting its modification time, so only these show what was rebuilt.
+fn built(objects: Objects) -> Objects {
+    objects
+        .into_iter()
+        .filter(|(path, _)| {
+            !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("-macro-")
+        })
+        .collect()
 }
 
 fn names(objects: &Objects) -> Vec<String> {
@@ -137,6 +169,7 @@ fn the_environment_variable_selects_the_whole_program_build() {
         .args(["run", file.to_str().unwrap()])
         .env("STAPLE_STDLIB", &stdlib)
         .env("XDG_CACHE_HOME", scratch.cache())
+        .env("STAPLE_MACRO_CACHE", macro_cache())
         .env("STAPLE_INCREMENTAL", "0")
         .output()
         .unwrap();
@@ -206,8 +239,14 @@ fn building_the_stdlib_installs_its_objects_and_later_builds_use_them() {
     assert!(output.stdout.is_empty() && output.stderr.is_empty());
     let installed = objects(&stdlib.join("target"));
     let installed_names = names(&installed);
-    assert_eq!(installed_names.len(), 2, "{installed_names:?}");
-    assert!(installed_names.iter().any(|name| name.starts_with("std-")));
+    // The objects, and the library of the standard library's macros.
+    assert_eq!(installed_names.len(), 3, "{installed_names:?}");
+    assert!(installed_names.iter().any(|name| name.starts_with("std-macro-")));
+    assert!(
+        installed_names
+            .iter()
+            .any(|name| name.starts_with("std-") && !name.starts_with("std-macro-"))
+    );
     assert!(
         installed_names
             .iter()
@@ -224,7 +263,7 @@ fn building_the_stdlib_installs_its_objects_and_later_builds_use_them() {
     succeeded(&run);
     assert_eq!(String::from_utf8_lossy(&run.stdout), "Hello, world!\n");
     assert!(objects(&scratch.cache()).is_empty());
-    assert_eq!(objects(&stdlib.join("target")), installed);
+    assert_eq!(built(objects(&stdlib.join("target"))), built(installed));
 }
 
 #[test]
@@ -263,14 +302,19 @@ fn library_builds_cache_their_own_and_their_dependencies_objects() {
     let own = names(&objects(&util_target));
     assert_eq!(leaf.len(), 1, "{leaf:?}");
     assert!(leaf[0].starts_with("leaf-"));
-    assert_eq!(own.len(), 2, "{own:?}");
-    assert!(own.iter().any(|name| name.starts_with("util-")));
+    // The objects, and the library of the package's macros.
+    assert_eq!(own.len(), 3, "{own:?}");
+    assert!(own.iter().any(|name| name.starts_with("util-macro-")));
+    assert!(
+        own.iter()
+            .any(|name| name.starts_with("util-") && !name.starts_with("util-macro-"))
+    );
     assert!(own.iter().any(|name| name.starts_with("runtime-")));
 
     tick();
-    let before = (objects(&leaf_target), objects(&util_target));
+    let before = (built(objects(&leaf_target)), built(objects(&util_target)));
     succeeded(&staple(&scratch, &stdlib, &util, &["build"]));
-    assert_eq!((objects(&leaf_target), objects(&util_target)), before);
+    assert_eq!((built(objects(&leaf_target)), built(objects(&util_target))), before);
 
     // Editing the dependency rebuilds it and its dependent, not the runtime.
     scratch.write(
@@ -278,7 +322,7 @@ fn library_builds_cache_their_own_and_their_dependencies_objects() {
         "pub mod\n\npub def answer = () => 41\n",
     );
     succeeded(&staple(&scratch, &stdlib, &util, &["build"]));
-    let after = (objects(&leaf_target), objects(&util_target));
+    let after = (built(objects(&leaf_target)), built(objects(&util_target)));
     assert_ne!(names(&after.0), names(&before.0));
     let added = names(&after.1)
         .into_iter()

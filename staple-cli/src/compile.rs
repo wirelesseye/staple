@@ -164,7 +164,9 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>) -> Result<Outcome, Str
         && options.emit == EmitKind::Packages
         && options.mode == Mode::Compile;
     let macro_program = prebuild_macro_library.then(|| program.clone());
-    let module = run_with_macro_engine(&options, || compile_program(program))?;
+    let module = run_with_macro_engine(&options, || {
+        compile_program(program, options.macro_engine)
+    })?;
     if options.mode == Mode::Check {
         return Ok(Outcome::Completed(None));
     }
@@ -512,7 +514,10 @@ fn emit_dependency_object(
         if let Some(root) = standard_library_root(packages) {
             loader = loader.with_standard_library_root(root);
         }
-        let module = compile_program(loader.load_package_graph()?)?;
+        let program = loader.load_package_graph()?;
+        let module = run_with_macro_engine(options, || {
+            compile_program(program, options.macro_engine)
+        })?;
         let lowered = Lowerer::new().lower(&module).map_err(format_diagnostics)?;
         let root = lowered
             .packages()
@@ -622,7 +627,7 @@ fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> Result<Option
         format_check: false,
         incremental: std::env::var_os("STAPLE_INCREMENTAL").is_none_or(|value| value != "0"),
         library: LibrarySpec::default(),
-        macro_engine: staple_compiler::MacroEngine::Interp,
+        macro_engine: staple_compiler::MacroEngine::Compiled,
         tree_dump: false,
     };
     let mut positional_only = false;
@@ -1014,7 +1019,7 @@ fn compile(source: &str) -> Result<TypedModule, String> {
     let program = ProgramLoader::new()
         .with_standard_library_root(workspace_root.join("stdlib"))
         .load_source(source, workspace_root)?;
-    compile_program(program)
+    compile_program(program, staple_compiler::MacroEngine::from_environment())
 }
 
 fn run_with_macro_engine<T>(
@@ -1024,15 +1029,25 @@ fn run_with_macro_engine<T>(
     match options.macro_engine {
         staple_compiler::MacroEngine::Interp => f(),
         staple_compiler::MacroEngine::Compiled => {
-            let config = staple_compiler::macro_build::MacroBuildConfig::for_current_executable()?;
+            // A test executable cannot serve macros, so the CLI's own tests use
+            // the server the compiler's tests use.
+            let config = if cfg!(test) {
+                staple_compiler::macro_build::MacroBuildConfig::for_embedding()?
+            } else {
+                staple_compiler::macro_build::MacroBuildConfig::for_current_executable()?
+            };
             let backend = staple_compiler::macro_build::CompiledMacroBackend::new(config)?;
             staple_compiler::with_macro_backend(Box::new(backend), true, f)
         }
     }
 }
 
-fn compile_program(program: Program) -> Result<TypedModule, String> {
+fn compile_program(
+    program: Program,
+    engine: staple_compiler::MacroEngine,
+) -> Result<TypedModule, String> {
     let module = NameResolver::new()
+        .with_macro_engine(engine)
         .resolve_program(program)
         .map_err(format_diagnostics)?;
     TypeChecker::new().check(module).map_err(format_diagnostics)

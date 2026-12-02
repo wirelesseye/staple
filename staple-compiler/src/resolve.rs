@@ -1900,8 +1900,8 @@ pub struct NameResolver {
 }
 
 impl NameResolver {
-    /// A resolver whose macro engine is `STAPLE_MACRO_ENGINE`, else the
-    /// interpreter.
+    /// A resolver whose macro engine is `STAPLE_MACRO_ENGINE`, else compiled
+    /// code.
     pub fn new() -> Self {
         Self {
             macro_engine: crate::MacroEngine::from_environment(),

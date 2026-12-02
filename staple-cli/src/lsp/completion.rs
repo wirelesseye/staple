@@ -1806,7 +1806,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let index = index(&module, &typed);
@@ -1848,7 +1848,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let items = index(&module, &typed).items(source.len());
@@ -1876,7 +1876,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let items = index(&module, &typed).items(source.rfind("count").unwrap());
@@ -1901,7 +1901,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let items = index(&module, &typed).items(source.rfind("value").unwrap());
@@ -1930,7 +1930,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let index = index(&module, &typed);
@@ -1958,7 +1958,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let items = index(&module, &typed).named_qualifier_items("Visit", 0);
@@ -1984,7 +1984,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let items = index(&module, &typed).items(source.len());
@@ -2027,7 +2027,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let items = index(&module, &typed).items(source.len());
@@ -2068,7 +2068,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let receiver_end = source.rfind("numbers").unwrap() + "numbers".len();
@@ -2103,7 +2103,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let index = index(&module, &typed);
@@ -2131,7 +2131,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let index = index(&module, &typed);
@@ -2180,7 +2180,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let items = index(&module, &typed).items(source.rfind("answer").unwrap());
@@ -2222,7 +2222,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let index = index(&module, &typed);
@@ -2397,7 +2397,7 @@ mod tests {
             )
             .load_package_graph_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let index = index(&module, &typed);
@@ -2450,7 +2450,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let items = index(&module, &typed).items(source.len());
@@ -2483,7 +2483,7 @@ mod tests {
             .load_source_at(&path, &source)
             .unwrap();
         let typed = TypeChecker::new()
-            .check(NameResolver::new().resolve_program(program).unwrap())
+            .check(crate::lsp::resolver().resolve_program(program).unwrap())
             .unwrap();
         let module = parse(&source).unwrap();
         let completion = index(&module, &typed);
@@ -2514,7 +2514,7 @@ mod tests {
             .load_source_at(&path, source)
             .unwrap();
         let typed = TypeChecker::new()
-            .check(NameResolver::new().resolve_program(program).unwrap())
+            .check(crate::lsp::resolver().resolve_program(program).unwrap())
             .unwrap();
         let module = parse(source).unwrap();
         let index = index(&module, &typed);
@@ -2562,7 +2562,7 @@ mod tests {
             .load_source_at(&path, source)
             .unwrap();
         let typed = TypeChecker::new()
-            .check(NameResolver::new().resolve_program(program).unwrap())
+            .check(crate::lsp::resolver().resolve_program(program).unwrap())
             .unwrap();
         let module = parse(source).unwrap();
         let index = index(&module, &typed);
@@ -2603,7 +2603,7 @@ mod tests {
             .load_source_at(&path, source)
             .unwrap();
         let typed = TypeChecker::new()
-            .check(NameResolver::new().resolve_program(program).unwrap())
+            .check(crate::lsp::resolver().resolve_program(program).unwrap())
             .unwrap();
         let module = parse(source).unwrap();
         let index = index(&module, &typed);
@@ -2635,7 +2635,7 @@ mod tests {
             )
             .load_source_at(&path, source)
             .unwrap();
-        let resolved = NameResolver::new().resolve_program(program).unwrap();
+        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(source).unwrap();
         let items = index(&module, &typed).items(source.rfind("@traced").unwrap() + 1);

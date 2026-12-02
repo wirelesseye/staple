@@ -78,6 +78,9 @@ pub struct CompiledMacroBackend {
     packages: SharedPackages,
     /// Package names whose package libraries this backend loaded or built.
     prepared_packages: HashSet<String>,
+    /// Package names whose package libraries failed to build. Each macro
+    /// that needs one fails without reporting its errors again.
+    failed_packages: HashSet<String>,
     /// Whether the pre-expansion phase ran, so closure libraries can rely on
     /// their dependencies' macro-mode objects.
     packages_prepared: bool,
@@ -122,6 +125,7 @@ impl CompiledMacroBackend {
             report_stats,
             packages,
             prepared_packages: HashSet::new(),
+            failed_packages: HashSet::new(),
             packages_prepared: false,
             dependency_build: !report_stats,
         })
@@ -174,6 +178,9 @@ impl CompiledMacroBackend {
         if self.prepared_packages.contains(&name) {
             return Ok(());
         }
+        if self.failed_packages.contains(&name) {
+            return Err(Vec::new());
+        }
         let fingerprint = self.package_fingerprint(program, package)?;
         let triple = cache::target_triple(None);
         let placement = macro_placement(
@@ -213,16 +220,32 @@ impl CompiledMacroBackend {
             let _ = std::fs::remove_file(&object_path);
         }
 
+        let standard_library = program
+            .standard_library_syntax()
+            .and_then(|module| program.package_of(module));
+        if self.config.announce_standard_library && standard_library == Some(package) {
+            eprintln!("staple: building the standard library's macros; later builds reuse them");
+        }
         let started = Instant::now();
-        let build = self.build_package(program, graph, package).map_err(|mut diagnostics| {
-            for diagnostic in &mut diagnostics {
-                diagnostic.message = format!(
-                    "while preparing package `{}`: {}",
-                    name, diagnostic.message
-                );
+        let build = match self.build_package(program, graph, package) {
+            Ok(build) => build,
+            Err(diagnostics) => {
+                // Every macro whose code reaches a broken item reports it, so
+                // the same diagnostic can come back once per macro.
+                let mut unique = Vec::<Diagnostic>::new();
+                for mut diagnostic in diagnostics {
+                    diagnostic.message = format!(
+                        "while preparing package `{}`: {}",
+                        name, diagnostic.message
+                    );
+                    if !unique.contains(&diagnostic) {
+                        unique.push(diagnostic);
+                    }
+                }
+                self.failed_packages.insert(name);
+                return Err(unique);
             }
-            diagnostics
-        })?;
+        };
         let build_placement = if bad_cache {
             Placement {
                 read: Vec::new(),
@@ -491,8 +514,13 @@ impl CompiledMacroBackend {
         {
             return Ok(fingerprint);
         }
-        let fingerprints = package_macro_fingerprints(graph, program.active_features(), self.config.identity)
-            .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
+        let fingerprints = package_macro_fingerprints(
+            graph,
+            program.active_features(),
+            self.config.identity,
+            program.edited_sources(),
+        )
+        .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
         let mut registry = self.packages.lock().expect("macro package registry");
         for (id, fingerprint) in &fingerprints {
             registry
@@ -997,6 +1025,7 @@ fn package_macro_fingerprints(
     graph: &PackageGraph,
     active: &ActiveFeatures,
     identity: cache::Fingerprint,
+    edited: &[(PathBuf, String)],
 ) -> Result<HashMap<PackageId, cache::Fingerprint>, String> {
     let order = dependency_order(graph, None);
     let packages = order
@@ -1015,13 +1044,14 @@ fn package_macro_fingerprints(
         })
         .collect::<Vec<_>>();
     let triple = cache::target_triple(None);
-    cache::package_macro_fingerprints(
+    cache::package_macro_fingerprints_with_sources(
         graph,
         active,
         &packages,
         identity,
         &triple,
         PACKAGE_OPTIMIZATION.name(),
+        edited,
     )
 }
 

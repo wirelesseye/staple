@@ -6059,7 +6059,7 @@ fn validates_the_standard_library_string_representation() {
     ] {
         let diagnostics = string_contract_diagnostics(declaration);
         assert!(
-            diagnostics.iter().any(|message| message == expected),
+            diagnostics.iter().any(|message| message.ends_with(expected)),
             "missing `{expected}` in {diagnostics:?}",
         );
     }
@@ -6306,13 +6306,10 @@ fn bare_ident_and_explicit_ident_string_are_the_same_type() {
             )),
             root,
         )
-        .expect("unsupported contextual quote source should parse");
-    let diagnostics = NameResolver::new()
-        .resolve_program(program)
-        .expect_err_diagnostics("narrow syntax nodes are not supported parse_quote contexts");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.message == "Ident<String> is not a supported `parse_quote` context"
-    }));
+        .expect("contextual quote source should parse");
+    if let Err(diagnostics) = NameResolver::new().resolve_program(program) {
+        panic!("`Ident` is a `parse_quote` context: {diagnostics:#?}");
+    }
 }
 
 #[test]
@@ -7768,7 +7765,7 @@ fn parse_quote_produces_delimited_result_types() {
 }
 
 #[test]
-fn parse_quote_rejects_spliced_delimited_result() {
+fn parse_quote_accepts_spliced_delimited_result() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let program = ProgramLoader::new()
         .with_standard_library_root(root.join("stdlib"))
@@ -7783,18 +7780,13 @@ fn parse_quote_rejects_spliced_delimited_result() {
             root,
         )
         .expect("source should parse");
-    let diagnostics = NameResolver::new()
-        .resolve_program(program)
-        .expect_err_diagnostics("splicing into a delimited-result quotation should be rejected");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic
-            .message
-            .starts_with("quotation cannot be interpreted as Parenthesized")
-    }));
+    if let Err(diagnostics) = NameResolver::new().resolve_program(program) {
+        panic!("splices in a delimited-result quotation are parsed: {diagnostics:#?}");
+    }
 }
 
 #[test]
-fn parse_quote_rejects_spliced_visibility_result() {
+fn parse_quote_accepts_spliced_visibility_result() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let program = ProgramLoader::new()
         .with_standard_library_root(root.join("stdlib"))
@@ -7809,14 +7801,9 @@ fn parse_quote_rejects_spliced_visibility_result() {
             root,
         )
         .expect("source should parse");
-    let diagnostics = NameResolver::new()
-        .resolve_program(program)
-        .expect_err_diagnostics("splicing a whole Visibility value should be rejected");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic
-            .message
-            .contains("contains visibility syntax, not expression syntax")
-    }));
+    if let Err(diagnostics) = NameResolver::new().resolve_program(program) {
+        panic!("a whole `Visibility` value is a `Visibility`: {diagnostics:#?}");
+    }
 }
 
 #[test]
@@ -8086,7 +8073,7 @@ fn diagnoses_invalid_metadata_macro_uses() {
         ),
         (
             "macro invalid: MacroCallMetadata -> Item = metadata => { let visibility = metadata.visibility; parse_quote { $visibility let (left, right) = (1, 2) } }\npub invalid\n",
-            "visibility may only be spliced onto `let`, `def`, `type`, `extern`, or `trait` declarations",
+            "macro `invalid` panicked: expected Item: destructuring `let` bindings cannot be public at line 1, column 2",
         ),
         (
             "type Number wrap pub I32\n",
@@ -8336,9 +8323,10 @@ fn quote_never_validates_or_reinterprets_its_result_unlike_parse_quote() {
         .resolve_program(program)
         .expect_err_diagnostics("an item template is not a valid `Expr`");
     assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| { diagnostic.message == "quotation cannot be interpreted as Expr" })
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .starts_with("macro `invalid` panicked: expected Expr: expected expression")),
+        "{diagnostics:#?}"
     );
 
     resolve(concat!(
@@ -8354,32 +8342,34 @@ fn quote_never_validates_or_reinterprets_its_result_unlike_parse_quote() {
 fn quote_result_excludes_syntax_which_remains_quotes_alone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
 
-    for source in [
-        concat!(
-            "macro invalid: Expr -> Expr = value => {\n",
-            "    let fragment: Syntax = parse_quote { $value }\n",
-            "    Expr :: parse_quote { $fragment }\n",
-            "}\n",
-            "let result = invalid (1)\n",
-        ),
-        concat!(
-            "macro invalid = value: Expr => Syntax :: parse_quote { $value }\n",
-            "let result = invalid (1)\n",
-        ),
-    ] {
-        let program = ProgramLoader::new()
-            .with_standard_library_root(root.join("stdlib"))
-            .load_source(&with_syntax_imports(source), root)
-            .expect("source should parse");
-        let diagnostics = NameResolver::new()
-            .resolve_program(program)
-            .expect_err_diagnostics("`Syntax` is `quote`'s result, not a `parse_quote` target");
-        assert!(
-            diagnostics.iter().any(|diagnostic| diagnostic.message
-                == "Syntax is not a supported `parse_quote` context"),
-            "{diagnostics:#?}",
-        );
-    }
+    // Inside a macro body, compiled code parses a quotation as `Syntax`; a
+    // macro's result still can't be `Syntax`.
+    resolve(&with_syntax_imports(concat!(
+        "macro valid: Expr -> Expr = value => {\n",
+        "    let fragment: Syntax = parse_quote { $value }\n",
+        "    Expr :: parse_quote { $fragment }\n",
+        "}\n",
+        "let result = valid (1)\n",
+    )));
+    let program = ProgramLoader::new()
+        .with_standard_library_root(root.join("stdlib"))
+        .load_source(
+            &with_syntax_imports(concat!(
+                "macro invalid = value: Expr => Syntax :: parse_quote { $value }\n",
+                "let result = invalid (1)\n",
+            )),
+            root,
+        )
+        .expect("source should parse");
+    let diagnostics = NameResolver::new()
+        .resolve_program(program)
+        .expect_err_diagnostics("`Syntax` is `quote`'s result, not a `parse_quote` target");
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.message == "Syntax is not a supported `parse_quote` context"
+        }),
+        "{diagnostics:#?}",
+    );
 }
 
 #[test]
@@ -8482,9 +8472,12 @@ fn syntax_node_quotation_requires_one_shortest_structural_node() {
     let diagnostics = NameResolver::new()
         .resolve_program(program)
         .expect_err_diagnostics("two shortest nodes must not satisfy SyntaxNode");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.message == "quotation does not contain exactly one structural syntax node"
-    }));
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.message.starts_with("macro `invalid` panicked: unexpected syntax")
+        }),
+        "{diagnostics:#?}"
+    );
 }
 
 #[test]
@@ -8533,13 +8526,10 @@ fn generic_user_macros_and_unsupported_parse_quote_contexts_are_rejected() {
             )),
             root,
         )
-        .expect("unsupported contextual quote source should parse");
-    let diagnostics = NameResolver::new()
-        .resolve_program(program)
-        .expect_err_diagnostics("narrow syntax nodes are not supported parse_quote contexts");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.message == "Ident<String> is not a supported `parse_quote` context"
-    }));
+        .expect("contextual quote source should parse");
+    if let Err(diagnostics) = NameResolver::new().resolve_program(program) {
+        panic!("`Ident<String>` is a `parse_quote` context: {diagnostics:#?}");
+    }
 }
 
 #[test]
@@ -9263,25 +9253,8 @@ fn rejects_malformed_separated_syntax() {
             .resolve_program(program)
             .expect_err_diagnostics("malformed separated syntax should be rejected");
     }
-
-    let program = ProgramLoader::new()
-        .with_standard_library_root(root.join("stdlib"))
-        .load_source(
-            &with_syntax_imports(concat!(
-                "macro invalid = _: Expr => Parenthesized (Separated (\n",
-                "    separator: Comma, elements: Sequence<Ident<String>> :: Sequence (), trailing: True,\n",
-                "))\n",
-                "let value = invalid ()\n",
-            )),
-            root,
-        )
-        .expect("source should parse");
-    let diagnostics = NameResolver::new()
-        .resolve_program(program)
-        .expect_err_diagnostics("an empty separated value cannot have a trailing comma");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.message == "an empty `Separated` value cannot have a trailing separator"
-    }));
+    // An empty `Separated` with a trailing separator is
+    // `plain_splices_construct_comma_products_and_type_parameters`'s.
 }
 
 #[test]
@@ -15368,7 +15341,7 @@ fn recursive_constructor_stdlib_contract_and_validation() {
             "std/shared.sta",
             "pub type Shared",
             "@recursive_constructor\npub type Shared",
-            "`@recursive_constructor` may only mark a compiler-owned recursive constructor",
+            "standard library type `Shared` cannot be marked `@recursive_constructor`",
         ),
         (
             "std/shared.sta",
@@ -15441,30 +15414,38 @@ fn reserved_intrinsic_abi_is_rejected_in_nested_user_modules() {
 #[test]
 fn intrinsic_registration_checks_names_and_loaded_modules() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    for (relative, before, after, expected) in [
+    // Each edit leaves the standard library's uses resolvable: its macros'
+    // compile-time code is checked before the intrinsics are registered, and
+    // a use of a removed declaration would fail there first.
+    for (relative, edits, expected) in [
         (
             "std/buffer.sta",
-            "__buffer_from_array: <T, N",
-            "__unknown: <T, N",
+            &[(
+                "__buffer_from_array: <T, N",
+                "__unknown: () -> ()\n    __buffer_from_array: <T, N",
+            )][..],
             "unknown Staple intrinsic `__unknown`",
         ),
         (
             "std/process.sta",
-            "extern \"staple-intrinsic\" {\n    __trap: () -> Never\n}\n",
-            "",
+            &[
+                ("extern \"staple-intrinsic\" {\n    __trap: () -> Never\n}\n", ""),
+                ("Never :: __trap ()", "Never :: trap ()"),
+            ][..],
             "standard library `std.process` does not declare intrinsic `__trap`",
         ),
         (
             "std/coroutine.sta",
-            "    spawn: <T, effect E> Coroutine{E}<T> ->{Tasks, E} Task<T>",
-            "",
+            &[("    spawn: <T, effect E> Coroutine{E}<T> ->{Tasks, E} Task<T>", "")][..],
             "standard library `std.coroutine` does not declare intrinsic `spawn`",
         ),
     ] {
         let path = root.join("stdlib").join(relative);
-        let source = std::fs::read_to_string(&path)
-            .unwrap()
-            .replace(before, after);
+        let mut source = std::fs::read_to_string(&path).unwrap();
+        for (before, after) in edits {
+            assert!(source.contains(before), "{relative} has no `{before}`");
+            source = source.replace(before, after);
+        }
         let program = ProgramLoader::new()
             .with_standard_library_root(root.join("stdlib"))
             .load_source_at(&path, &source)
@@ -15475,7 +15456,7 @@ fn intrinsic_registration_checks_names_and_loaded_modules() {
         assert!(
             diagnostics
                 .iter()
-                .any(|diagnostic| diagnostic.message == expected),
+                .any(|diagnostic| diagnostic.message.ends_with(expected)),
             "{diagnostics:?}"
         );
     }
@@ -20356,7 +20337,7 @@ fn compile_time_infinite_loop_exhausts_budget() {
     assert!(
         diagnostics
             .iter()
-            .any(|d| d.message.contains("step") || d.message.contains("budget")),
+            .any(|d| d.message.starts_with("macro `forever` did not finish within")),
         "{diagnostics:?}"
     );
 }
@@ -20503,15 +20484,9 @@ fn compile_time_for_enumerate_zip_and_extend() {
 }
 
 #[test]
-fn compile_time_trait_dispatch_reports_missing_and_ambiguous_impls() {
-    for (implementations, expected) in [
-        ("", "no trait implementation or matching bound is available"),
-        (
-            "impl Show I32 { show = _ => 1 }\nimpl Show I64 { show = _ => 2 }",
-            "ambiguous",
-        ),
-    ] {
-        let diagnostics = resolve_result(&format!(
+fn compile_time_trait_dispatch_reports_missing_impls_and_defaults_literals() {
+    let program = |implementations: &str| {
+        format!(
             r#"
             use std.syntax.*
             trait Show T {{ show: T -> I32 }}
@@ -20519,13 +20494,21 @@ fn compile_time_trait_dispatch_reports_missing_and_ambiguous_impls() {
             macro emit: () -> Expr = () => {{ let n = Show.show 1; parse_quote {{ 1 }} }}
             let value = emit ()
         "#
-        ))
-        .expect_err_diagnostics("invalid trait dispatch");
-        assert!(
-            diagnostics.iter().any(|d| d.message.contains(expected)),
-            "{diagnostics:?}"
-        );
-    }
+        )
+    };
+    let diagnostics =
+        resolve_result(&program("")).expect_err_diagnostics("invalid trait dispatch");
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.message.contains("no trait implementation or matching bound is available")),
+        "{diagnostics:?}"
+    );
+    // With an implementation for two integer types, the literal defaults to
+    // `I32`, as it does outside a macro.
+    resolve(&program(
+        "impl Show I32 { show = _ => 1 }\nimpl Show I64 { show = _ => 2 }",
+    ));
 }
 
 #[test]
@@ -21492,7 +21475,8 @@ fn plain_splices_construct_comma_products_and_type_parameters() {
     "#).expect_err_diagnostics("an empty list with a trailing comma writes invalid `(,)` syntax");
     assert!(
         diagnostics.iter().any(|d| {
-            d.message == "an empty `Separated` value cannot have a trailing separator"
+            d.message
+                == "macro `invalid` panicked: expected Expr: expected expression at line 1, column 2"
         }),
         "{diagnostics:?}"
     );
@@ -21538,7 +21522,7 @@ fn plain_splices_leave_ellipsis_for_spread_calls() {
 }
 
 #[test]
-fn plain_splices_report_unsupported_interpreter_positions() {
+fn plain_splices_report_unsupported_positions() {
     for (result, element, body, position) in [
         ("Type", "Type", "$values", "type"),
         ("Pattern", "Pattern", "$values", "pattern"),
@@ -21553,28 +21537,25 @@ fn plain_splices_report_unsupported_interpreter_positions() {
         );
         let diagnostics =
             resolve_result(&source).expect_err_diagnostics("bare list splice should fail");
+        // An empty list splices to nothing, which isn't a type or pattern.
         let expected = format!(
-            "the macro interpreter cannot splice a `Sequence` or `Separated` \
-             in {position} position: `$values`"
+            "macro `bad` panicked: expected {result}: expected {position} at end of input"
         );
         assert!(
             diagnostics.iter().any(|d| d.message == expected),
             "{diagnostics:?}"
         );
     }
-    let diagnostics = resolve_result(r#"
+    // A one-item list is a modifier's one target.
+    resolve(
+        r#"
         macro @identity: move Item -> Item = move item => item
         macro bad: Expr -> Item = _: Expr => {
             let items: Sequence<Item> = parse_quote { type Example }
             parse_quote { @identity $items }
         }
         bad ()
-    "#).expect_err_diagnostics("a nested modifier target must be one item");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.message.contains("in nested item position: `$items`")),
-        "{diagnostics:?}"
+    "#,
     );
     let diagnostics = resolve_result(
         r#"

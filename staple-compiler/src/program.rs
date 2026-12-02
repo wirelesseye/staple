@@ -170,9 +170,17 @@ pub struct Program {
     next_syntax_id: usize,
     /// Imports a recovering loader could not resolve and left unbound.
     import_errors: Vec<LoadDiagnostic>,
+    /// Files loaded from in-memory text instead of from disk, with that text.
+    edited_sources: Vec<(PathBuf, String)>,
 }
 
 impl Program {
+    /// Files loaded from in-memory text instead of from disk, with that text.
+    /// A cache keyed by files on disk has to hash these in their place.
+    pub fn edited_sources(&self) -> &[(PathBuf, String)] {
+        &self.edited_sources
+    }
+
     /// Imports a [`ProgramLoader::recovering_imports`] loader left unbound.
     pub fn import_errors(&self) -> &[LoadDiagnostic] {
         &self.import_errors
@@ -227,6 +235,7 @@ impl Program {
             initialization_order: vec![ModuleId(0)],
             next_syntax_id,
             import_errors: Vec::new(),
+            edited_sources: Vec::new(),
         };
         program.collect_single_submodules(ModuleId(0));
         program.resolve_single_inline_imports();
@@ -1118,6 +1127,7 @@ pub struct ProgramLoader {
     standard_library_io: Option<ModuleId>,
     /// Collects unresolvable imports instead of failing on the first one.
     import_errors: Option<Vec<LoadDiagnostic>>,
+    edited_sources: Vec<(PathBuf, String)>,
 }
 
 /// With `STAPLE_SOURCE_DUMP` set to a directory, writes each source loaded from
@@ -1464,6 +1474,7 @@ impl ProgramLoader {
         self.module_root = Some(module_root.clone());
         self.ensure_standard_library_dependency()?;
         let edited = self.insert_source(source_path.clone(), source)?;
+        self.edited_sources.push((source_path.clone(), source.to_owned()));
         if let Some(configured_root) = self.package_root_path.clone() {
             let root_name = configured_root.file_name().ok_or_else(|| {
                 LoadDiagnostic::source(path, None, "package root path has no file name")
@@ -2485,6 +2496,7 @@ impl ProgramLoader {
             initialization_order,
             next_syntax_id: self.next_syntax_id,
             import_errors: self.import_errors.unwrap_or_default(),
+            edited_sources: self.edited_sources,
         };
         let mut next_syntax_id = program.next_syntax_id;
         program.group_companions(&mut next_syntax_id);

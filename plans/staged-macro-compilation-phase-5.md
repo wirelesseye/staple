@@ -660,7 +660,7 @@ Update this section as you work (see "Rules for the implementor").
 | 10. Pruning and concurrent builds | done | `3744371c` | A build's prune skips any artifact modified in the last 24 hours (`cache::RECENT_USE`), and loading a macro library or closure library from the cache sets its modification time (`cache::mark_used`), so a library one process loaded survives another's prune; no lock files. Ordinary build objects aren't marked on use but get the same rule. Tests: 4 new cache unit tests (a recently used library survives, a stale one is removed, loading marks use, a manifest waiting for its library survives) and 2 new compiled-macro tests (two processes building and loading one package at once; pruning keeps a library used in the last day and removes it once stale). Full tier: workspace 2393 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 44/45 in parallel (one 10 s `when` timeout under load, `stdlib/hash.sta`; 45/45 on three reruns), the rest 2043/2060 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. `verify.sh` no longer runs the standard library one at a time. See Findings. |
 | 11. The backend in the compiler | done | `c56c3ad4` | The backend, its cache, the host linker and the server client are in `staple_compiler::macro_build` (`CompiledMacroBackend`, `MacroBuildConfig`); the CLI passes `MacroBuildConfig::for_current_executable()`, and `NameResolver` has an engine (`with_macro_engine`, default from `STAPLE_MACRO_ENGINE`) and builds its own backend for the compiled engine. The compiler's tests reach a `staple-macro-server` binary and share `target/<profile>/staple-macro-cache`, keyed by a hash of the compiler's sources; a per-process lock builds each library once across test threads. Tests: 3 new compiled-engine tests (`tests/compiled_engine.rs`). The compiler's suite under the compiled engine: 1.13× the interpreter cold, 0.89× warm, inside the 2× limit; 16 tests fail under it (classified in Findings; task 12 settles them). Full tier: workspace 2395 passed, 1 failed (`awaiting_a_spawned_task_delivers_its_completed_value`: two test threads got the same temporary object name, which has only microsecond resolution on macOS; passes alone, code untouched here); macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2062 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. **Temporary names** (`13601bd4`, at the user's request): a temporary object or executable's name adds a per-process sequence number after the clock, and a new test makes 512 at once on 8 threads. Quick tier (`^(stdlib|examples)/`): workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 216/232 as before; engines 60/60; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
 | 11a. Closure-library build time | done | `1e103e24` | A cold closure library 2.77 → 1.86 s, under Decision 6's 2 s: the fingerprint hashes only items outside the packages whose fingerprints it includes (0.40 → 0.00 s); the library emits only its own package, or the modules outside every package, and links the other packages' macro-mode objects (codegen 0.45 → 0.10 s); `Lowerer::with_linked_packages` declares those packages' non-generic functions instead of lowering them (lower 0.64 → 0.47 s). Ownership and effects not skipped (lowering needs ownership facts for the bodies it lowers); the snapshot not narrowed. An in-memory edit of a dependency's or the standard library's file is now missed by closure libraries too. Full tier: workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2062 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
-| 12. Switch the default | not started | | |
+| 12. Switch the default | done | | Decision 6's targets met (B1–B3 7%, 10%, 4% over the interpreter; a cold closure library 1.86 s). Compiled code is the default for every command, `NameResolver` and the compiler's tests; `--macro-engine=interp` stays hidden. Package fingerprints hash in-memory edits (`Program::edited_sources`), settling tasks 11's and 11a's note; a failed package library is reported once, prefixed with the package; a command that builds the standard library's macros prints one line saying so. The 16 tests that failed under compiled code now expect it. The CLI's tests use the embedding server, the language server's tests its interpreter resolver, and the incremental tests count macro libraries. `compare-expansion.py` and `check-macro-closures.py` run with compiled code (`--macro-engine interp` for the interpreter) and build the standard library's macros once before their parallel runs; the closure check sets `STAPLE_CHECK_MACRO_CLOSURES` only for the interpreter. New expansion baseline: a compiled capture at this commit (the old one kept as `expansion-base-3534a88f`). Full tier: workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; engines: the standard library 45/45, the rest 2045/2061 with 16 differences (one input and its difference fewer: the removed duplicate test part); ``could not be run as compiled code``: 0 inputs. Rerun after the script fixes, from an empty macro cache: expansion against `3534a88f` 216/232, the same 16 as task 11; closure check clean (232 inputs). See Findings. |
 | 13. The language server | not started | | |
 | 14. The `O1` fault | not started | | |
 | 15. Language reference | not started | | |
@@ -1483,6 +1483,81 @@ interpreter B1–B3 0.368, 0.386 and 0.848 s; compiled 0.392, 0.424 and
   fingerprints, which hash their files on disk. So an in-memory edit of one of
   those files is now missed by closure libraries too, as task 11 found for
   package libraries; task 12 settles both.
+
+### Task 12
+
+- **Decision 6's targets were met** before the switch: B1 to B3 7%, 10% and 4%
+  over the interpreter (limit 25%), a cold closure library 1.86 s (limit 2 s).
+- **Compiled code is the default.** `MacroEngine`'s default is `Compiled`, so
+  every command, `NameResolver::new()` and the compiler's tests use it;
+  `STAPLE_MACRO_ENGINE=interp` and the hidden `--macro-engine=interp` select
+  the interpreter. `staple package` forwards the interpreter to the commands
+  it runs instead of compiled code.
+- **Commands kept the engine they were given.** The CLI's resolvers were
+  `NameResolver::new()`, which would now read the environment and start a
+  backend of their own, so `--macro-engine=interp` stopped reaching them; they
+  take the command's engine. Building a dependency's object
+  (`emit_dependency_object`) used the environment's engine with no backend
+  installed; it now installs one like the other commands.
+- **The CLI's own tests use the embedding server.** A test executable can't
+  serve macros, so under `cfg(test)` the CLI's commands take
+  `MacroBuildConfig::for_embedding()`. The language server's tests resolve
+  through the server's own resolver (`lsp::resolver`, the interpreter until
+  task 13); with a compiled resolver each, they ran out of processes.
+- **The standard library's notice.** A command that builds the standard
+  library's macros because no cache has them prints `staple: building the
+  standard library's macros; later builds reuse them` once (Decision 6).
+  Embedded use doesn't print it. A cold build takes about 58 s alone (about
+  80 s with the test suite running); the install script prebuilds it.
+- **In-memory edits reach package fingerprints.** `Program` keeps the sources
+  it loaded from memory (`edited_sources`), and package fingerprints hash
+  those instead of the files on disk. This settles task 11's and task 11a's
+  note: an edited standard library file builds its own package library.
+- **A failed package library is reported once.** The errors of a package
+  whose library fails to build are prefixed `while preparing package `NAME`:
+  `, the package isn't tried again in the same backend, and exact duplicates
+  are dropped (each macro of the nested build that needed it repeated them).
+- **The 16 tests that failed under compiled code now expect it** (Decision
+  5):
+  - the 7 inputs compiled code accepts now resolve;
+  - the 5 shared rejections expect compiled code's wording (`macro `NAME`
+    panicked: expected ...`);
+  - the infinite loop expects `did not finish within`;
+  - the 3 standard-library edits pass with the fingerprint change. Two
+    diagnostics change: removing an intrinsic's declaration reports an
+    unknown name, and the `@recursive_constructor` case that marked a
+    non-compiler-owned type now reports the standard library type check,
+    since the standard library's macros are built, and their checks run,
+    before the whole-program check that gave the old message.
+  - `rejects_malformed_separated_syntax` lost its second part, the same input
+    as the comma-products test.
+- **Incremental builds install macro libraries.** `staple build` of a package
+  puts the package's macro library beside its objects, and loading a library
+  sets its modification time (task 10). The incremental tests count it and
+  compare only the build objects' times; they share one macro cache under
+  `target/tmp` (`STAPLE_MACRO_CACHE`, which `for_current_executable` now
+  honours too) and drop the notice from standard error.
+- **The scripts.** `compare-expansion.py capture` and `check-macro-closures.py`
+  take `--macro-engine compiled|interp`, default the binary's (compiled), and
+  build the standard library's macros once before their parallel runs; without
+  that, every run built them at once and `stdlib/rand.sta` passed the 120 s
+  limit.
+- **The closure check under compiled code.** `STAPLE_CHECK_MACRO_CLOSURES` is
+  the interpreter's check: with compiled code it checked macro bodies without
+  expanding them, and reported `macro `if` must be invoked` and `unknown name
+  `else`` in `derive_eq` for 187 inputs. Compiled code checks every macro of
+  a package when it builds the package's library, so the script sets the
+  variable only under `--macro-engine interp`.
+- **The new baseline.** `target/verify/expansion-base` is now a capture with
+  compiled code at this task's commit; the old one, captured with the
+  interpreter at `3534a88f`, is `target/verify/expansion-base-3534a88f`.
+  `compare-expansion.py capture --macro-engine interp` captures with the
+  interpreter until Phase 6.
+- **`expand` leaves an `if` in a trait method's default body unexpanded in the
+  standard library's own files**, with either engine (`std/syntax.sta`,
+  `Parse.parse_all`); the same default in a user's trait expands. The
+  standard library still builds and checks. The file is one of the 16 known
+  baseline differences; not investigated further here.
 
 ### To record
 

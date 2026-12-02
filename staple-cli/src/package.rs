@@ -139,7 +139,7 @@ fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> Result<Option
         all_features: false,
         no_default_features: false,
         incremental: true,
-        macro_engine: staple_compiler::MacroEngine::Interp,
+        macro_engine: staple_compiler::MacroEngine::Compiled,
     };
 
     if mode == Mode::New {
@@ -478,8 +478,8 @@ fn compiler_argv(package: &Package, options: &Options, output: Option<&Path>) ->
     if !options.incremental {
         arguments.push("--no-incremental".into());
     }
-    if options.macro_engine == staple_compiler::MacroEngine::Compiled {
-        arguments.push("--macro-engine=compiled".into());
+    if options.macro_engine == staple_compiler::MacroEngine::Interp {
+        arguments.push("--macro-engine=interp".into());
     }
     if let Some(target) = &options.target {
         arguments.push("--target".into());

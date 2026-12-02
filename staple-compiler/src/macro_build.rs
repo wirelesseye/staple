@@ -22,13 +22,13 @@ pub use backend::CompiledMacroBackend;
 /// Which engine runs macro calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MacroEngine {
-    #[default]
     Interp,
+    #[default]
     Compiled,
 }
 
 impl MacroEngine {
-    /// `STAPLE_MACRO_ENGINE` (`interp` or `compiled`), else the interpreter.
+    /// `STAPLE_MACRO_ENGINE` (`interp` or `compiled`), else compiled code.
     /// An unknown value is ignored.
     pub fn from_environment() -> Self {
         std::env::var("STAPLE_MACRO_ENGINE")
@@ -58,12 +58,15 @@ pub struct MacroBuildConfig {
     /// The shared cache for macro libraries, if any. A package's own libraries
     /// also go to its `target` directory.
     pub cache: Option<PathBuf>,
+    /// Whether to print a line when the standard library's macros are built
+    /// because no cache had them.
+    pub announce_standard_library: bool,
 }
 
 impl MacroBuildConfig {
     /// The configuration of the running `staple` executable: it is its own
-    /// server, its identity is a hash of its bytes, and it shares the user
-    /// cache.
+    /// server, its identity is a hash of its bytes, and its cache is
+    /// `STAPLE_MACRO_CACHE`, else the user cache.
     pub fn for_current_executable() -> Result<Self, String> {
         let server = std::env::current_exe().map_err(|error| {
             format!("internal error: could not locate `staple` binary: {error}")
@@ -71,7 +74,11 @@ impl MacroBuildConfig {
         Ok(Self {
             server,
             identity: cache::compiler_identity()?,
-            cache: cache::user_cache_root().map(|root| root.join("macros")),
+            cache: std::env::var_os("STAPLE_MACRO_CACHE")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| cache::user_cache_root().map(|root| root.join("macros"))),
+            announce_standard_library: true,
         })
     }
 
@@ -99,6 +106,7 @@ impl MacroBuildConfig {
                 identity,
                 cache: explicit_cache
                     .or_else(|| cache::user_cache_root().map(|root| root.join("macros"))),
+                announce_standard_library: false,
             });
         }
         let current = std::env::current_exe().map_err(|error| {
@@ -126,6 +134,7 @@ impl MacroBuildConfig {
             server,
             identity,
             cache,
+            announce_standard_library: false,
         })
     }
 }
