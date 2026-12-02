@@ -432,22 +432,35 @@ impl CompiledMacroBackend {
         program: &Program,
         package: PackageId,
     ) -> Result<Vec<PathBuf>, Vec<Diagnostic>> {
+        self.package_objects(program, Some(package))
+    }
+
+    /// The macro-mode objects of `package`'s dependencies, or of every
+    /// package for a program outside any package.
+    fn package_objects(
+        &self,
+        program: &Program,
+        package: Option<PackageId>,
+    ) -> Result<Vec<PathBuf>, Vec<Diagnostic>> {
         let Some(graph) = program.package_graph() else {
             return Ok(Vec::new());
         };
         let registry = self.packages.lock().expect("macro package registry");
         let mut objects = Vec::new();
-        for dependency in dependency_order(graph, Some(package)) {
-            if dependency == package {
+        for dependency in dependency_order(graph, package) {
+            if Some(dependency) == package {
                 continue;
             }
             let name = &graph.package(dependency).name;
             let object = registry.objects.get(name).cloned().ok_or_else(|| {
+                let user = package.map_or_else(
+                    || "the program".to_owned(),
+                    |package| format!("package `{}`", graph.package(package).name),
+                );
                 vec![Diagnostic::new(
                     Span::Compiler,
                     format!(
-                        "internal error: package `{}` needs `{name}`'s macro-mode object, which was not built",
-                        graph.package(package).name
+                        "internal error: {user} needs `{name}`'s macro-mode object, which was not built"
                     ),
                 )]
             })?;
@@ -709,28 +722,37 @@ impl MacroBackend for CompiledMacroBackend {
         let triple = cache::target_triple(None);
         let extension = super::shared_library_extension();
         let lib_name = closure_artifact_name(request.program, &entry_meta);
-        let dep_fingerprints = if let (Some(pkg), Some(graph)) =
-            (package, request.program.package_graph())
-        {
-            let mut deps = Vec::new();
-            for dep in dependency_order(graph, Some(pkg)) {
-                if dep == pkg {
-                    continue;
-                }
-                deps.push((
+        // The packages whose fingerprints stand in for their items: a
+        // package's dependencies, and the standard library for itself and for
+        // a program outside any package.
+        let mut covered_roots = Vec::new();
+        let mut dep_fingerprints = Vec::new();
+        if let Some(graph) = request.program.package_graph() {
+            let standard_library = request
+                .program
+                .standard_library_syntax()
+                .and_then(|module| request.program.package_of(module));
+            let covering = match package {
+                Some(pkg) => dependency_order(graph, Some(pkg))
+                    .into_iter()
+                    .filter(|dep| *dep != pkg || Some(pkg) == standard_library)
+                    .collect(),
+                None => standard_library.into_iter().collect::<Vec<_>>(),
+            };
+            for dep in covering {
+                dep_fingerprints.push((
                     graph.package(dep).name.clone(),
                     self.package_fingerprint(request.program, dep)?,
                 ));
+                covered_roots.push(graph.package(dep).source_root().to_path_buf());
             }
-            deps
-        } else {
-            Vec::new()
-        };
+        }
         let fingerprint = closure_library_fingerprint(
             request.program,
             &request.check_program,
             &entry_meta,
             &dep_fingerprints,
+            &covered_roots,
             &triple,
             CLOSURE_OPTIMIZATION.name(),
             self.config.identity,
@@ -773,9 +795,31 @@ impl MacroBackend for CompiledMacroBackend {
         step("resolve");
         let typed = TypeChecker::new().check(resolved)?;
         step("typecheck");
-        let lowered = Lowerer::new()
-            .with_entry_roots(entry_meta.iter().map(|(_, _, entry_name, _, _)| entry_name.as_str()))
-            .lower(&typed)?;
+        // Once the packages' objects are built, the library owns only its own
+        // package, or the modules outside every package, and links the rest.
+        let linked_graph = request
+            .program
+            .package_graph()
+            .filter(|_| self.packages_prepared);
+        let mut lowerer = Lowerer::new().with_entry_roots(
+            entry_meta
+                .iter()
+                .map(|(_, _, entry_name, _, _)| entry_name.as_str()),
+        );
+        let check_graph = typed.resolved().program().package_graph();
+        if let (Some(graph), Some(check_graph)) = (linked_graph, check_graph) {
+            let linked = dependency_order(graph, package)
+                .into_iter()
+                .filter(|dependency| Some(*dependency) != package)
+                .map(|dependency| graph.package(dependency).name.as_str())
+                .collect::<HashSet<_>>();
+            lowerer = lowerer.with_linked_packages(
+                (0..check_graph.packages.len())
+                    .map(PackageId)
+                    .filter(|id| linked.contains(check_graph.package(*id).name.as_str())),
+            );
+        }
+        let lowered = lowerer.lower(&typed)?;
         step("lower");
 
         let mut entry_symbols = Vec::with_capacity(entry_meta.len());
@@ -816,22 +860,36 @@ impl MacroBackend for CompiledMacroBackend {
         };
         let context = inkwell::context::Context::create();
         let generator = CodeGenerator::new(&context);
-        let unit = if self.packages_prepared && package.is_some() {
-            EmissionUnit::packages([package.expect("a package")]).with_library(spec)
-        } else {
-            EmissionUnit::whole_program().with_library(spec)
+        let unit = match (linked_graph, package) {
+            (Some(_), Some(pkg)) => EmissionUnit::packages([pkg]),
+            (Some(_), None) => EmissionUnit::packages([]).with_unpackaged(true),
+            (None, _) => EmissionUnit::whole_program(),
         }
+        .with_library(spec)
         .with_optimization(CLOSURE_OPTIMIZATION);
         generator.emit_unit_object(&lowered, &unit, &obj_path, None)?;
         step("codegen");
 
         let mut objects = vec![obj_path];
-        if self.packages_prepared {
-            if let Some(pkg) = package {
-                objects.extend(self.dependency_objects(request.program, pkg)?);
-                let rt_placement = macro_placement(request.program, pkg, &triple, false, self.config.cache.as_deref());
-                objects.push(self.runtime_object(&generator, &rt_placement)?);
-            }
+        if let Some(graph) = linked_graph {
+            let runtime_package = match package {
+                Some(pkg) => {
+                    objects.extend(self.dependency_objects(request.program, pkg)?);
+                    pkg
+                }
+                None => {
+                    objects.extend(self.package_objects(request.program, None)?);
+                    graph.root
+                }
+            };
+            let rt_placement = macro_placement(
+                request.program,
+                runtime_package,
+                &triple,
+                false,
+                self.config.cache.as_deref(),
+            );
+            objects.push(self.runtime_object(&generator, &rt_placement)?);
         }
         step("runtime");
         let manifest = build_manifest(request.program, &manifest_entries, &request.templates)
@@ -1168,6 +1226,7 @@ fn closure_library_fingerprint(
     check_program: &Program,
     entry_meta: &[(crate::ModuleId, SyntaxId, String, String, Span)],
     dependency_fingerprints: &[(String, cache::Fingerprint)],
+    covered_roots: &[PathBuf],
     triple: &str,
     opt_level: &str,
     identity: cache::Fingerprint,
@@ -1205,8 +1264,13 @@ fn closure_library_fingerprint(
         hasher.write_str(macro_name);
     }
 
+    // Items under a package in `covered_roots` are covered by its fingerprint,
+    // which hashes its sources: which of them the closure holds follows from
+    // those sources and the items hashed here.
     for module in check_program.modules() {
-        if module.syntax.items.is_empty() {
+        if module.syntax.items.is_empty()
+            || covered_roots.iter().any(|root| module.path.starts_with(root))
+        {
             continue;
         }
         let mod_name = check_program

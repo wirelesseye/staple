@@ -659,7 +659,7 @@ Update this section as you work (see "Rules for the implementor").
 | 9. Closure-library build cost | done | `393998a7` | Lowering seeds only module initializers and the macro library's entry functions (`Lowerer::with_entry_roots`), not every non-generic function: lower 1.70 → 0.62 s, codegen 0.52 → 0.45 s, one cold closure library about 4.1 → 2.8 s. **Not under the 2 s target** (the user's decision: recorded, moved on): the type check (1.2 s) repeats the standard library's on about 1,500 shared closure items in every library; caching it needs ids stable across check programs, and skipping non-generic dependency bodies saved only 0.12 s and broke mutation inference; fingerprint 0.4 s. Full tier: workspace 2389 passed, 0 failed; macro-library tests 27 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2043/2060 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
 | 10. Pruning and concurrent builds | done | `3744371c` | A build's prune skips any artifact modified in the last 24 hours (`cache::RECENT_USE`), and loading a macro library or closure library from the cache sets its modification time (`cache::mark_used`), so a library one process loaded survives another's prune; no lock files. Ordinary build objects aren't marked on use but get the same rule. Tests: 4 new cache unit tests (a recently used library survives, a stale one is removed, loading marks use, a manifest waiting for its library survives) and 2 new compiled-macro tests (two processes building and loading one package at once; pruning keeps a library used in the last day and removes it once stale). Full tier: workspace 2393 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 44/45 in parallel (one 10 s `when` timeout under load, `stdlib/hash.sta`; 45/45 on three reruns), the rest 2043/2060 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. `verify.sh` no longer runs the standard library one at a time. See Findings. |
 | 11. The backend in the compiler | done | `c56c3ad4` | The backend, its cache, the host linker and the server client are in `staple_compiler::macro_build` (`CompiledMacroBackend`, `MacroBuildConfig`); the CLI passes `MacroBuildConfig::for_current_executable()`, and `NameResolver` has an engine (`with_macro_engine`, default from `STAPLE_MACRO_ENGINE`) and builds its own backend for the compiled engine. The compiler's tests reach a `staple-macro-server` binary and share `target/<profile>/staple-macro-cache`, keyed by a hash of the compiler's sources; a per-process lock builds each library once across test threads. Tests: 3 new compiled-engine tests (`tests/compiled_engine.rs`). The compiler's suite under the compiled engine: 1.13× the interpreter cold, 0.89× warm, inside the 2× limit; 16 tests fail under it (classified in Findings; task 12 settles them). Full tier: workspace 2395 passed, 1 failed (`awaiting_a_spawned_task_delivers_its_completed_value`: two test threads got the same temporary object name, which has only microsecond resolution on macOS; passes alone, code untouched here); macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2062 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. **Temporary names** (`13601bd4`, at the user's request): a temporary object or executable's name adds a per-process sequence number after the clock, and a new test makes 512 at once on 8 threads. Quick tier (`^(stdlib|examples)/`): workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 216/232 as before; engines 60/60; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
-| 11a. Closure-library build time | not started | | |
+| 11a. Closure-library build time | done | | A cold closure library 2.77 → 1.86 s, under Decision 6's 2 s: the fingerprint hashes only items outside the packages whose fingerprints it includes (0.40 → 0.00 s); the library emits only its own package, or the modules outside every package, and links the other packages' macro-mode objects (codegen 0.45 → 0.10 s); `Lowerer::with_linked_packages` declares those packages' non-generic functions instead of lowering them (lower 0.64 → 0.47 s). Ownership and effects not skipped (lowering needs ownership facts for the bodies it lowers); the snapshot not narrowed. An in-memory edit of a dependency's or the standard library's file is now missed by closure libraries too. Full tier: workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2062 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
 | 12. Switch the default | not started | | |
 | 13. The language server | not started | | |
 | 14. The `O1` fault | not started | | |
@@ -805,6 +805,30 @@ once; "warm" reruns it. Seconds:
 
 The unit tests expand no user macros and still differ by about 15% between
 runs, so the machine's load moved the figures by about that much.
+
+### Task 11a: closure-library build time
+
+Task 9's scratch input (`STAPLE_MACRO_STATS=1 staple expand
+--macro-engine=compiled`, a fresh random literal per run), macOS on an Apple
+M2. Before is `2cf87c71`; after is this task's commit. Seconds, typical of
+several runs:
+
+| Step | Before | Fingerprint skip | Linked objects | After |
+|---|---|---|---|---|
+| program | 0.07 | 0.07 | 0.07 | 0.07 |
+| fingerprint | 0.40 | 0.00 | 0.00 | 0.00 |
+| resolve | 0.03 | 0.03 | 0.03 | 0.03 |
+| typecheck | 1.24 | 1.25 | 1.25 | 1.23–1.26 |
+| lower | 0.62 | 0.63 | 0.64 | 0.47 |
+| codegen | 0.45 | 0.45 | 0.10 | 0.10 |
+| link | 0.03 | 0.03 | 0.04 | 0.04 |
+| total | 2.77 | 2.42 | 2.05 | 1.86 |
+
+The same macro in a package (`staple new`, `--manifest-path`): about 1.9 s.
+
+Task 12's check, before this task (warm, best of 5, `bench-expansion.py`):
+interpreter B1–B3 0.368, 0.386 and 0.848 s; compiled 0.392, 0.424 and
+0.884 s, 7%, 10% and 4% over.
 
 ## Findings
 
@@ -1420,6 +1444,45 @@ runs, so the machine's load moved the figures by about that much.
     as a language server's unsaved buffer, has the same problem.
 
   Task 12 has to settle these before the tests default to compiled code.
+
+### Task 11a
+
+- **A cold closure library takes 1.86 s, under Decision 6's 2 s** (2.77 s
+  before); see Measurements. Three changes:
+  - **The fingerprint skips covered packages.** A closure library's
+    fingerprint hashed every item of the check program. It now hashes only
+    the items outside the packages whose own fingerprints it includes: a
+    package's dependencies, and the standard library for itself and for a
+    program outside any package (a lone file's module has no package, and its
+    graph's only package is the standard library). 0.40 → 0.00 s.
+  - **It links the packages' objects.** A closure library emitted the whole
+    program, standard library included. It now emits only its own package, or
+    the modules outside every package, and links the other packages'
+    macro-mode objects, which their package libraries already built. Codegen
+    0.45 → 0.10 s.
+  - **It lowers only its own package.** `Lowerer::with_linked_packages` names
+    the packages linked instead of lowered: their non-generic functions are
+    declared, not lowered, like `with_prebuilt_dependencies` does for every
+    package but the root. Lower 0.64 → 0.47 s.
+- **Ownership and effects weren't skipped.** Lowering reads ownership facts
+  (moves, unique values, borrowed captures) for every body it lowers, and
+  effects feed the types. Now that linked packages' non-generic bodies aren't
+  lowered, their checks could be skipped too; not done, since the target was
+  met.
+- **Lowering's snapshot wasn't narrowed.** Snapshotting only what the entry
+  functions reach touches every later lowering pass; lowering only the owned
+  package got most of the same saving.
+- **The standard library's own macros gain less.** Their libraries own the
+  standard library's package, so they still lower and emit it (lower about
+  0.64 s, codegen 0.45 s); they are built once per compiler and cached.
+- **The type check is now two thirds of a build** (about 1.23 s), for the
+  reason task 9 found: no checked interface of the standard library to check
+  against.
+- **Edited dependency sources.** A closure library's fingerprint no longer
+  hashes the standard library's or a dependency's items, only those packages'
+  fingerprints, which hash their files on disk. So an in-memory edit of one of
+  those files is now missed by closure libraries too, as task 11 found for
+  package libraries; task 12 settles both.
 
 ### To record
 

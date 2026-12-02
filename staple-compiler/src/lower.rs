@@ -3432,6 +3432,9 @@ pub(crate) struct LoweredProgram {
     /// Whether every package but the root links a prebuilt object, so its
     /// exported functions need only their signatures.
     prebuilt_dependencies: bool,
+    /// The packages linked from prebuilt objects, when named explicitly. See
+    /// [`Lowerer::with_linked_packages`].
+    linked_packages: Option<Vec<staple_project::PackageId>>,
     /// The mangled names of the only concrete functions to seed as roots,
     /// when set. See [`Lowerer::with_entry_roots`].
     pub(crate) entry_roots: Option<Vec<String>>,
@@ -16462,6 +16465,8 @@ pub struct Lowerer {
     /// Lower only the root package's functions in full. See
     /// [`Lowerer::with_prebuilt_dependencies`].
     prebuilt_dependencies: bool,
+    /// Link these packages. See [`Lowerer::with_linked_packages`].
+    linked_packages: Option<Vec<staple_project::PackageId>>,
     /// Seed only these functions. See [`Lowerer::with_entry_roots`].
     entry_roots: Option<Vec<String>>,
 }
@@ -16472,6 +16477,7 @@ impl Lowerer {
             dictionary_pass_generic_calls: false,
             dictionary_pass_effect_rows: false,
             prebuilt_dependencies: false,
+            linked_packages: None,
             entry_roots: None,
         }
     }
@@ -16499,6 +16505,17 @@ impl Lowerer {
         self
     }
 
+    /// Like [`Self::with_prebuilt_dependencies`], for the named packages
+    /// instead of every package but the root: a macro library owns one
+    /// package, or the modules outside every package, and links the rest.
+    pub fn with_linked_packages(
+        mut self,
+        packages: impl IntoIterator<Item = staple_project::PackageId>,
+    ) -> Self {
+        self.linked_packages = Some(packages.into_iter().collect());
+        self
+    }
+
     /// Enables the effect-row differential option used by the differential
     /// tests.
     #[doc(hidden)]
@@ -16520,6 +16537,7 @@ impl Lowerer {
         program.dictionary_pass_generic_calls = self.dictionary_pass_generic_calls;
         program.dictionary_pass_effect_rows = self.dictionary_pass_effect_rows;
         program.prebuilt_dependencies = self.prebuilt_dependencies;
+        program.linked_packages = self.linked_packages.clone();
         program.entry_roots = self.entry_roots.clone();
         let mut diagnostics = validate_checked_module(module);
         if diagnostics.is_empty() {

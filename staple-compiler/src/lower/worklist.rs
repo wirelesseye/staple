@@ -2392,15 +2392,16 @@ impl LoweredProgram {
     /// module-level, non-generic templates with a declared name, the same
     /// functions the emitter exports from a package unit.
     pub(super) fn record_prebuilt_templates(&mut self) {
-        if !self.prebuilt_dependencies {
-            return;
-        }
-        self.prebuilt_packages = self
-            .packages
-            .iter()
-            .filter(|package| !package.is_root)
-            .map(|package| package.id)
-            .collect();
+        self.prebuilt_packages = match &self.linked_packages {
+            Some(packages) => packages.iter().copied().collect(),
+            None if self.prebuilt_dependencies => self
+                .packages
+                .iter()
+                .filter(|package| !package.is_root)
+                .map(|package| package.id)
+                .collect(),
+            None => return,
+        };
         let names = self.declared_function_names(&self.reserved_symbol_names());
         self.prebuilt_templates = self
             .functions
