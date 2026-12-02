@@ -1,0 +1,188 @@
+diff --git a/staple-cli/src/lsp/mod.rs b/staple-cli/src/lsp/mod.rs
+index 46a5c02a..dbdba52c 100644
+--- a/staple-cli/src/lsp/mod.rs
++++ b/staple-cli/src/lsp/mod.rs
+@@ -623,7 +623,9 @@ impl Server {
+         // A buffer that does not parse is analyzed with the regions that keep
+         // it from parsing blanked out. Blanking keeps every offset, so results
+         // for `analysis_text` apply to `text` as they are.
++        let mut profile = Profile::new();
+         let recovered = staple_syntax::parse_recovering(&text);
++        profile.mark("parse");
+         let analysis_text = recovered.source;
+         let parse_error = recovered.error;
+         let parsed = recovered.module;
+@@ -665,10 +667,12 @@ impl Server {
+             if use_package_graph && let Some(config) = &config {
+                 loader = loader.with_package_graph(config.clone());
+             }
++            profile.mark("config");
+             let loaded = match use_package_graph {
+                 true => loader.load_package_graph_source_at(&path, &analysis_text),
+                 false => loader.load_source_at(&path, &analysis_text),
+             };
++            profile.mark("load");
+             match loaded {
+                 Err(error) if parse_error.is_none() => {
+                     add_load_diagnostic(&mut grouped, error, uri, &text)
+@@ -682,7 +686,9 @@ impl Server {
+                             add_load_diagnostic(&mut grouped, error, uri, &text);
+                         }
+                     }
++                    profile.mark("import_errors");
+                     let (resolved, diagnostics) = resolver().resolve_program_recovering(program);
++                    profile.mark("resolve");
+                     let resolution_failed = loading_failed || !diagnostics.is_empty();
+                     if !loading_failed {
+                         add_compiler_diagnostics(&mut grouped, diagnostics, uri, &text);
+@@ -693,14 +699,18 @@ impl Server {
+                         rebased_module =
+                             rebased_surface(&resolved, &definition_path, module, &analysis_text);
+                         let surface = rebased_module.as_ref().unwrap_or(module);
++                        profile.mark("rebase");
+                         definition_entries = Some(definition::entries_at_path(
+                             &definition_path,
+                             surface,
+                             &resolved,
+                             None,
+                         ));
++                        profile.mark("definitions_resolved");
+                         resolved_for_tokens = Some(resolved.clone());
++                        profile.mark("clone_resolved");
+                         let (typed, diagnostics) = TypeChecker::new().check_recovering(resolved);
++                        profile.mark("check");
+                         analysis_has_errors |= !diagnostics.is_empty();
+                         if !resolution_failed {
+                             add_compiler_diagnostics(&mut grouped, diagnostics, uri, &text);
+@@ -713,11 +723,14 @@ impl Server {
+                                 typed.resolved(),
+                                 Some(&typed),
+                             );
++                            profile.mark("definitions");
+                             definition_entries = Some(index.definitions);
+                             reference_entries = index.references;
+                             hover_entries =
+                                 hover::entries_at_path(&definition_path, surface, &typed);
++                            profile.mark("hover");
+                             let completion_index = crate::lsp::completion::index(surface, &typed);
++                            profile.mark("completion");
+                             typed_for_tokens = Some(typed);
+                             document_completion = Some(completion_index);
+                             analyzed = true;
+@@ -727,6 +740,7 @@ impl Server {
+             }
+         }
+ 
++        profile.mark("between");
+         let mut current_semantic = semantic::entries_at_path(
+             &text,
+             &definition_path,
+@@ -734,6 +748,7 @@ impl Server {
+             resolved_for_tokens.as_ref(),
+             typed_for_tokens.as_ref(),
+         );
++        profile.mark("semantic");
+         let document = self.documents.get_mut(uri).unwrap();
+         // Never mix IDs from a recovered program with those of the kept program.
+         if (!analysis_has_errors || document.last_typed.is_none())
+@@ -746,6 +761,7 @@ impl Server {
+                 references: reference_entries,
+             });
+         }
++        profile.mark("keep_typed");
+         document.reference_entries = document.last_typed.as_ref().map_or_else(Vec::new, |kept| {
+             kept.references
+                 .iter()
+@@ -807,6 +823,7 @@ impl Server {
+             document.hover_entries.clear();
+         }
+ 
++        profile.mark("store");
+         let old = self.published_by_root.remove(uri).unwrap_or_default();
+         let new = grouped.keys().cloned().collect::<HashSet<_>>();
+         for stale in old.difference(&new) {
+@@ -817,6 +834,12 @@ impl Server {
+             self.publish(diagnostic_uri, diagnostics, diagnostic_version)?;
+         }
+         self.published_by_root.insert(uri.clone(), new);
++        profile.mark("publish");
++        profile.finish();
++        drop(resolved_for_tokens);
++        drop(typed_for_tokens);
++        profile.mark("drop");
++        profile.finish();
+         Ok(())
+     }
+ 
+@@ -1464,6 +1487,39 @@ fn source_for(uri: &Uri, entry_uri: &Uri, entry_text: &str) -> String {
+ 
+ /// The resolver the language server analyzes with. It runs macros with the
+ /// interpreter until the server builds them as compiled code.
++struct Profile {
++    enabled: bool,
++    last: std::time::Instant,
++    phases: Vec<(&'static str, f64)>,
++}
++
++impl Profile {
++    fn new() -> Self {
++        Self {
++            enabled: std::env::var_os("STAPLE_LSP_PROFILE").is_some(),
++            last: std::time::Instant::now(),
++            phases: Vec::new(),
++        }
++    }
++
++    fn mark(&mut self, label: &'static str) {
++        let now = std::time::Instant::now();
++        self.phases.push((label, (now - self.last).as_secs_f64() * 1000.0));
++        self.last = now;
++    }
++
++    fn finish(&mut self) {
++        if self.enabled {
++            for (label, ms) in self.phases.drain(..) {
++                eprintln!("PROFILE {label} {ms:.3}");
++            }
++            eprintln!("PROFILE end 0");
++        }
++        self.phases.clear();
++        self.last = std::time::Instant::now();
++    }
++}
++
+ fn resolver() -> NameResolver {
+     NameResolver::new().with_macro_engine(staple_compiler::MacroEngine::Interp)
+ }
+diff --git a/staple-compiler/src/resolve.rs b/staple-compiler/src/resolve.rs
+index e964cd42..18ba15a3 100644
+--- a/staple-compiler/src/resolve.rs
++++ b/staple-compiler/src/resolve.rs
+@@ -1960,7 +1960,11 @@ impl NameResolver {
+         self,
+         program: Program,
+     ) -> (Option<ResolvedModule>, Vec<Diagnostic>) {
++        let clone_started = std::time::Instant::now();
+         let fallback = program.clone();
++        if std::env::var_os("STAPLE_LSP_PROFILE").is_some() {
++            eprintln!("PROFILE fallback_clone {:.3}", clone_started.elapsed().as_secs_f64() * 1000.0);
++        }
+         // The program is what it was, so retrying must not expand it again.
+         let pre_expanded = self.pre_expanded;
+         let macro_engine = self.macro_engine;
+@@ -2049,7 +2053,14 @@ impl NameResolver {
+                         Vec::new(),
+                     )
+                 }
+-                None => crate::macro_expand::expand_program_recovering(program, recovering)?,
++                None => {
++                    let started = std::time::Instant::now();
++                    let expanded = crate::macro_expand::expand_program_recovering(program, recovering)?;
++                    if std::env::var_os("STAPLE_LSP_PROFILE").is_some() {
++                        eprintln!("PROFILE expand {:.3}", started.elapsed().as_secs_f64() * 1000.0);
++                    }
++                    expanded
++                }
+             };
+         let mut reported = None;
+         if !expansion_diagnostics.is_empty() {

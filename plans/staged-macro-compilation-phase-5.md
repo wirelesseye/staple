@@ -680,7 +680,7 @@ Update this section as you work (see "Rules for the implementor").
 | 11. The backend in the compiler | done | `c56c3ad4` | The backend, its cache, the host linker and the server client are in `staple_compiler::macro_build` (`CompiledMacroBackend`, `MacroBuildConfig`); the CLI passes `MacroBuildConfig::for_current_executable()`, and `NameResolver` has an engine (`with_macro_engine`, default from `STAPLE_MACRO_ENGINE`) and builds its own backend for the compiled engine. The compiler's tests reach a `staple-macro-server` binary and share `target/<profile>/staple-macro-cache`, keyed by a hash of the compiler's sources; a per-process lock builds each library once across test threads. Tests: 3 new compiled-engine tests (`tests/compiled_engine.rs`). The compiler's suite under the compiled engine: 1.13× the interpreter cold, 0.89× warm, inside the 2× limit; 16 tests fail under it (classified in Findings; task 12 settles them). Full tier: workspace 2395 passed, 1 failed (`awaiting_a_spawned_task_delivers_its_completed_value`: two test threads got the same temporary object name, which has only microsecond resolution on macOS; passes alone, code untouched here); macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2062 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. **Temporary names** (`13601bd4`, at the user's request): a temporary object or executable's name adds a per-process sequence number after the clock, and a new test makes 512 at once on 8 threads. Quick tier (`^(stdlib|examples)/`): workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 216/232 as before; engines 60/60; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
 | 11a. Closure-library build time | done | `1e103e24` | A cold closure library 2.77 → 1.86 s, under Decision 6's 2 s: the fingerprint hashes only items outside the packages whose fingerprints it includes (0.40 → 0.00 s); the library emits only its own package, or the modules outside every package, and links the other packages' macro-mode objects (codegen 0.45 → 0.10 s); `Lowerer::with_linked_packages` declares those packages' non-generic functions instead of lowering them (lower 0.64 → 0.47 s). Ownership and effects not skipped (lowering needs ownership facts for the bodies it lowers); the snapshot not narrowed. An in-memory edit of a dependency's or the standard library's file is now missed by closure libraries too. Full tier: workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2062 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
 | 12. Switch the default | done | `2c899651` | Decision 6's targets met (B1–B3 7%, 10%, 4% over the interpreter; a cold closure library 1.86 s). Compiled code is the default for every command, `NameResolver` and the compiler's tests; `--macro-engine=interp` stays hidden. Package fingerprints hash in-memory edits (`Program::edited_sources`), settling tasks 11's and 11a's note; a failed package library is reported once, prefixed with the package; a command that builds the standard library's macros prints one line saying so. The 16 tests that failed under compiled code now expect it. The CLI's tests use the embedding server, the language server's tests its interpreter resolver, and the incremental tests count macro libraries. `compare-expansion.py` and `check-macro-closures.py` run with compiled code (`--macro-engine interp` for the interpreter) and build the standard library's macros once before their parallel runs; the closure check sets `STAPLE_CHECK_MACRO_CLOSURES` only for the interpreter. New expansion baseline: a compiled capture at this commit (the old one kept as `expansion-base-3534a88f`). Full tier: workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; engines: the standard library 45/45, the rest 2045/2061 with 16 differences (one input and its difference fewer: the removed duplicate test part); ``could not be run as compiled code``: 0 inputs. Rerun after the script fixes, from an empty macro cache: expansion against `3534a88f` 216/232, the same 16 as task 11; closure check clean (232 inputs). See Findings. |
-| 12a. Language server profile | in progress | | |
+| 12a. Language server profile | done | | One edit's analysis takes 1.5 s for a 3-line file and 1.8–3.4 s for larger ones (`macros.sta` 10.1 s, of which 8.5 s is the interpreter checking user macros before their first run). Every edit analyzes the whole program again, standard library included: the type check about 730 ms, the standard library's macro expansion about 270 ms, loading 110 ms, and copies kept for the next edit about 150 ms. Analysis runs on the message thread once per edit, with no debounce. Engine-independent hotspots: the type check, the completion index's per-pipe checker (`std/string.sta` 1.8 s), and quadratic result storing (`std/syntax.sta` 1.6 s). Hover and completion requests take under 3 ms. Profile patch and driver in `plans/lsp-profile/`. See Measurements and Findings. |
 | 13. The language server | not started | | |
 | 14. The `O1` fault | not started | | |
 | 15. Language reference | not started | | |
@@ -849,6 +849,35 @@ The same macro in a package (`staple new`, `--manifest-path`): about 1.9 s.
 Task 12's check, before this task (warm, best of 5, `bench-expansion.py`):
 interpreter B1–B3 0.368, 0.386 and 0.848 s; compiled 0.392, 0.424 and
 0.884 s, 7%, 10% and 4% over.
+
+### Task 12a: language server profile
+
+One edit's analysis, `staple lsp` from a release build, warm, best of 5 edits
+(each edit toggles a trailing newline), with the interpreter as the server uses
+it. The phases come from a temporary patch that prints each phase's time
+(`plans/lsp-profile/lsp-profile.patch`); `plans/lsp-profile/lsp-profile.py`
+drives the server over stdio and waits for a `semanticTokens/full` response
+after each edit. Full output: `plans/lsp-profile/profile-interp.txt`. Times in
+ms.
+
+| Phase | `hello_world.sta` (3 lines) | `macros.sta` (207) | `game_loop/main.sta` (113) | `std/string.sta` (805) | `std/syntax.sta` (3370) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Load | 112 | 114 | 105 | 111 | 88 |
+| Resolve | 378 | 8870 | 375 | 392 | 370 |
+| … of which macro expansion | 270 | 8759 | 266 | 279 | 263 |
+| … of which the recovery clone | 17 | 17 | 17 | 21 | 17 |
+| Type check | 732 | 734 | 750 | 729 | 729 |
+| Completion index | 106 | 162 | 361 | 1813 | 100 |
+| Hover and definition indexes | 23 | 25 | 36 | 50 | 35 |
+| Semantic entries | 0 | 1 | 0 | 4 | 36 |
+| Clones kept for the next edit (resolved, typed) | 112 | 110 | 120 | 117 | 105 |
+| Storing results (remapping references, encoding tokens) | 0 | 6 | 2 | 92 | 1588 |
+| Dropping the analysis | 39 | 42 | 40 | 38 | 39 |
+| **Total** | **1503** | **10066** | **1791** | **3358** | **3119** |
+
+Hover and completion requests take under 3 ms; they read the stored indexes.
+With `STAPLE_CHECK_MACRO_CLOSURES=0`, `macros.sta` takes 1558 ms (expansion
+262 ms).
 
 ## Findings
 
@@ -1578,6 +1607,35 @@ interpreter B1–B3 0.368, 0.386 and 0.848 s; compiled 0.392, 0.424 and
   `Parse.parse_all`); the same default in a user's trait expands. The
   standard library still builds and checks. The file is one of the 16 known
   baseline differences; not investigated further here.
+
+### Task 12a
+
+- **Every edit analyzes the whole program again, standard library included.**
+  A 3-line file takes 1.5 s: the type check (730 ms), macro expansion (270 ms,
+  the standard library's own macros through the interpreter), loading (110 ms),
+  the completion index (100 ms), and copies of the resolved and typed program
+  kept for the next edit (about 110 ms, plus 40 ms to drop them). Nothing
+  depends on what changed.
+- **Analysis runs on the message thread, once per `didChange`, with no
+  debounce or cancellation.** Typing queues one full analysis per keystroke,
+  and a hover waits behind them.
+- **What depends on the macro engine:** expansion (about 270 ms a file, and
+  in `macros.sta` 8.5 s more, which is the interpreter checking each user
+  macro's compile-time code before its first run). Task 13 replaces this
+  path.
+- **What doesn't depend on the engine:**
+  - the type check of the whole program, about half of every edit;
+  - the completion index for files with many pipes: for each pipe expression
+    `TypedModule::pipe_completion_checker` builds a checker, cloning its
+    state (`std/string.sta`, 1.8 s);
+  - storing results is quadratic in the file's size: `remap_reference` diffs
+    the whole old and new text again for each reference
+    (`TextChange::between`), and `semantic::encode` finds each token's line by
+    scanning from the start of the file (`std/syntax.sta`, 1.6 s);
+  - the clones and drops of the resolved and typed program (about 150 ms).
+- **Decision.** The type check that doesn't depend on the engine takes most of
+  a typical edit, so per this task the user decides whether to fix it before
+  task 13.
 
 ### To record
 
