@@ -1388,10 +1388,11 @@ fn clip(start: usize, end: usize, hole_start: usize, hole_end: usize) -> Vec<(us
 }
 
 pub fn encode(source: &str, entries: &[SemanticEntry]) -> Vec<SemanticToken> {
+    let lines = LineIndex::new(source);
     let mut absolute = Vec::new();
     for token in entries {
         for (start, end) in split_lines(source, token.start, token.end) {
-            let (line, column) = position(source, start);
+            let (line, column) = lines.position(start);
             let length = source[start..end].encode_utf16().count() as u32;
             if length > 0 {
                 absolute.push((line, column, length, token.token_type, token.modifiers));
@@ -1445,6 +1446,53 @@ fn split_lines(source: &str, mut start: usize, end: usize) -> Vec<(usize, usize)
         }
     }
     ranges
+}
+
+/// The offsets where `source`'s lines start, to find many positions in it
+/// without scanning it from the start each time. A line ends at `\r`, `\n` or
+/// `\r\n`, as [`position`] counts them.
+pub struct LineIndex<'a> {
+    source: &'a str,
+    starts: Vec<usize>,
+}
+
+impl<'a> LineIndex<'a> {
+    pub fn new(source: &'a str) -> Self {
+        let bytes = source.as_bytes();
+        let mut starts = vec![0];
+        for (offset, byte) in bytes.iter().enumerate() {
+            match byte {
+                b'\r' => starts.push(offset + 1),
+                b'\n' if offset == 0 || bytes[offset - 1] != b'\r' => starts.push(offset + 1),
+                _ => {}
+            }
+        }
+        Self { source, starts }
+    }
+
+    /// The same as [`position`]`(source, offset)`.
+    pub fn position(&self, offset: usize) -> (u32, u32) {
+        // The last line starting at or before `offset`. In the line, a
+        // character that starts before `offset` is counted, as `position`
+        // counts it.
+        let line = self
+            .starts
+            .partition_point(|start| *start <= offset)
+            .saturating_sub(1);
+        let start = self.starts[line];
+        let mut column = 0;
+        for (index, character) in self.source[start..].char_indices() {
+            if start + index >= offset {
+                break;
+            }
+            match character {
+                // The `\n` of a `\r\n`, which starts this line.
+                '\n' => column = 0,
+                _ => column += character.len_utf16() as u32,
+            }
+        }
+        (line as u32, column)
+    }
 }
 
 pub fn position(source: &str, offset: usize) -> (u32, u32) {
@@ -1585,6 +1633,17 @@ mod tests {
         assert_eq!(position("😀x\r\ny", "😀".len()), (0, 2));
         assert_eq!(position("😀x\r\ny", "😀x\r\n".len()), (1, 0));
         assert_eq!(position("x\ry", "x\r".len()), (1, 0));
+        let samples = ["", "x", "😀x\r\ny", "x\ry\n\nz\r\n\r\nw😀", "\n\r\r\n\n", "ab\r\n"];
+        for source in samples {
+            let lines = LineIndex::new(source);
+            for offset in 0..=source.len() + 1 {
+                assert_eq!(
+                    lines.position(offset),
+                    position(source, offset),
+                    "{source:?} at {offset}"
+                );
+            }
+        }
         assert_eq!(
             offset("😀x\r\ny", lsp_types::Position::new(0, 2)),
             Some("😀".len())

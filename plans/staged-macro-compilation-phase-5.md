@@ -706,7 +706,7 @@ Update this section as you work (see "Rules for the implementor").
 | 11a. Closure-library build time | done | `1e103e24` | A cold closure library 2.77 → 1.86 s, under Decision 6's 2 s: the fingerprint hashes only items outside the packages whose fingerprints it includes (0.40 → 0.00 s); the library emits only its own package, or the modules outside every package, and links the other packages' macro-mode objects (codegen 0.45 → 0.10 s); `Lowerer::with_linked_packages` declares those packages' non-generic functions instead of lowering them (lower 0.64 → 0.47 s). Ownership and effects not skipped (lowering needs ownership facts for the bodies it lowers); the snapshot not narrowed. An in-memory edit of a dependency's or the standard library's file is now missed by closure libraries too. Full tier: workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion against `3534a88f` 216/232 as before; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2062 with the same 17 differences; ``could not be run as compiled code``: 0 inputs. See Findings and Measurements. |
 | 12. Switch the default | done | `2c899651` | Decision 6's targets met (B1–B3 7%, 10%, 4% over the interpreter; a cold closure library 1.86 s). Compiled code is the default for every command, `NameResolver` and the compiler's tests; `--macro-engine=interp` stays hidden. Package fingerprints hash in-memory edits (`Program::edited_sources`), settling tasks 11's and 11a's note; a failed package library is reported once, prefixed with the package; a command that builds the standard library's macros prints one line saying so. The 16 tests that failed under compiled code now expect it. The CLI's tests use the embedding server, the language server's tests its interpreter resolver, and the incremental tests count macro libraries. `compare-expansion.py` and `check-macro-closures.py` run with compiled code (`--macro-engine interp` for the interpreter) and build the standard library's macros once before their parallel runs; the closure check sets `STAPLE_CHECK_MACRO_CLOSURES` only for the interpreter. New expansion baseline: a compiled capture at this commit (the old one kept as `expansion-base-3534a88f`). Full tier: workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; engines: the standard library 45/45, the rest 2045/2061 with 16 differences (one input and its difference fewer: the removed duplicate test part); ``could not be run as compiled code``: 0 inputs. Rerun after the script fixes, from an empty macro cache: expansion against `3534a88f` 216/232, the same 16 as task 11; closure check clean (232 inputs). See Findings. |
 | 12a. Language server profile | done | `dcd45a52` | One edit's analysis takes 1.5 s for a 3-line file and 1.8–3.4 s for larger ones (`macros.sta` 10.1 s, of which 8.5 s is the interpreter checking user macros before their first run). Every edit analyzes the whole program again, standard library included: the type check about 730 ms, the standard library's macro expansion about 270 ms, loading 110 ms, and copies kept for the next edit about 150 ms. Analysis runs on the message thread once per edit, with no debounce. Engine-independent hotspots: the type check, the completion index's per-pipe checker (`std/string.sta` 1.8 s), and quadratic result storing (`std/syntax.sta` 1.6 s). Hover and completion requests take under 3 ms. Profile patch and driver in `plans/lsp-profile/`. See Measurements and Findings. |
-| 12b. Language server: contained fixes | in progress | | |
+| 12b. Language server: contained fixes | done | | One edit's analysis now takes 1.3 s for a 3-line file and 1.4–1.6 s for larger ones (`std/syntax.sta` 3119 → 1379 ms, `std/string.sta` 3358 → 1597 ms; `macros.sta` unchanged at 9.8 s, its interpreter checks belong to task 13). Storing results is linear: the text change is computed once per edit and token positions come from a line index (`std/syntax.sta` 1588 → 1.4 ms). The completion index caches each pipe's items by owner, receiver type and bound scope (`std/string.sta` 1813 → 321 ms). The typed program is kept by reference instead of cloned, and the resolved program is only cloned when the type check fails (`check_recovering_or_return`); the program's trait implementations are shared (`Arc`). Edits are debounced (100 ms, at most 500 ms behind), and any request or other notification analyzes pending edits first. The recovery clones in `resolve_program_recovering` and the type check stay (see Findings). Language server tests: 160 passed, 1 of them new (`coalesces_quick_edits_and_analyzes_before_a_request`). Quick tier (`^(stdlib|examples)/`): workspace 2398 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 against task 12's baseline (rerun warm; the tier's own run timed out on 31 standard library inputs, see Findings); engines 60/60; ``could not be run as compiled code``: 0 inputs. See Measurements and Findings. |
 | 12c. Language server: the checked standard library | not started | | |
 | 13. The language server | not started | | |
 | 14. The `O1` fault | not started | | |
@@ -905,6 +905,28 @@ ms.
 Hover and completion requests take under 3 ms; they read the stored indexes.
 With `STAPLE_CHECK_MACRO_CLOSURES=0`, `macros.sta` takes 1558 ms (expansion
 262 ms).
+
+### Task 12b: language server after the contained fixes
+
+Task 12a's method, same files and build settings. Full output:
+`plans/lsp-profile/profile-fixes.txt`. Times in ms, best edit.
+
+| Phase | `hello_world.sta` (3 lines) | `macros.sta` (207) | `game_loop/main.sta` (113) | `std/string.sta` (805) | `std/syntax.sta` (3370) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Load | 100 | 108 | 102 | 99 | 84 |
+| Resolve | 373 | 8807 | 381 | 373 | 370 |
+| … of which macro expansion | 268 | 8700 | 272 | 269 | 265 |
+| … of which the recovery clone | 16 | 16 | 20 | 16 | 17 |
+| Type check | 716 | 709 | 731 | 702 | 713 |
+| Completion index | 86 | 91 | 136 | 321 | 80 |
+| Hover and definition indexes | 22 | 25 | 35 | 52 | 35 |
+| Semantic entries | 0 | 0 | 0 | 4 | 36 |
+| Keeping the analysis (drops the previous one) | 32 | 33 | 33 | 32 | 32 |
+| Storing results | 0 | 0 | 0 | 2 | 1 |
+| **Total** | **1329** (1503) | **9776** (10066) | **1432** (1791) | **1597** (3358) | **1379** (3119) |
+
+Task 12a's totals in parentheses. What is left is the whole-program type check
+and the standard library's expansion and loading, which task 12c takes on.
 
 ## Findings
 
@@ -1663,6 +1685,32 @@ With `STAPLE_CHECK_MACRO_CLOSURES=0`, `macros.sta` takes 1558 ms (expansion
 - **Decision.** The type check that doesn't depend on the engine takes most of
   a typical edit, so per this task the user decides whether to fix it before
   task 13.
+
+### Task 12b
+
+- **The recovery clones stay.** `resolve_program_recovering` and
+  `check_recovering_or_return` clone the program before a step that may panic,
+  so a panic still leaves a program to report from. Removing them would need
+  the steps not to panic; they cost about 16 ms each edit.
+- **Dropping the previous analysis** (about 32 ms) is what is left of keeping
+  results; it frees the old typed program.
+- **The completion index's floor** (about 80 ms in a file with few pipes) is
+  the standard library's documentation and external symbols, rebuilt every
+  edit; it belongs to task 12c.
+- **Debounce.** A `didChange` only marks its document pending. The event loop
+  analyzes pending documents after 100 ms without messages, when the oldest
+  pending edit is 500 ms old, or before handling any request or other
+  notification, so a response always reflects the current text.
+- **The quick tier timed out on 31 standard library inputs** in its expansion
+  capture (120 s each), right after the compiler was rebuilt; run again with
+  the macro cache warm, all 232 inputs match. The warm-up that builds the
+  standard library's macros before the parallel run didn't prevent it; not
+  investigated here.
+- **One run of `a_panicking_macro_reports_its_message_from_compiled_code`
+  aborted**: the macro's `__quote` found no quotation template 0, and the panic
+  came from a function that cannot unwind (`quote_end`), so the server crashed
+  instead of reporting the panic. It passed on the next two runs; the cause is
+  not known.
 
 ### To record
 

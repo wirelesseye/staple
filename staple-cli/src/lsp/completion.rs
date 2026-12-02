@@ -162,6 +162,7 @@ pub fn index(module: &Module, typed: &TypedModule) -> CompletionIndex {
         typed,
         index: CompletionIndex::default(),
         symbol_docs,
+        pipe_items: HashMap::new(),
     };
     let entry = typed.resolved().program().entry();
     collector.module(module, entry);
@@ -459,7 +460,12 @@ struct Collector<'a> {
     typed: &'a TypedModule,
     index: CompletionIndex,
     symbol_docs: HashMap<SymbolId, Vec<String>>,
+    /// The pipe completions computed so far, by module, companion type and
+    /// [`TypedModule::pipe_completion_scope`], then by receiver type.
+    pipe_items: HashMap<PipeKey, Vec<(CheckedType, Vec<CompletionItem>)>>,
 }
+
+type PipeKey = (ModuleId, Option<TypeId>, Option<FunctionId>);
 
 impl Collector<'_> {
     fn module(&mut self, module: &Module, id: ModuleId) {
@@ -513,7 +519,31 @@ impl Collector<'_> {
         }
     }
 
+    /// The completions after `receiver |>`, shared between receivers whose
+    /// completions can't differ.
     fn pipe_items(
+        &mut self,
+        owner: ModuleId,
+        receiver: &CheckedType,
+        ty: Option<TypeId>,
+        syntax: Option<SyntaxId>,
+    ) -> Vec<CompletionItem> {
+        let scope = syntax.and_then(|syntax| self.typed.pipe_completion_scope(syntax));
+        let key = (owner, ty, scope);
+        if let Some(known) = self.pipe_items.get(&key)
+            && let Some((_, items)) = known.iter().find(|(known, _)| known == receiver)
+        {
+            return items.clone();
+        }
+        let items = self.compute_pipe_items(owner, receiver, ty, syntax);
+        self.pipe_items
+            .entry(key)
+            .or_default()
+            .push((receiver.clone(), items.clone()));
+        items
+    }
+
+    fn compute_pipe_items(
         &self,
         owner: ModuleId,
         receiver: &CheckedType,

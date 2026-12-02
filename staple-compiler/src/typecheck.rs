@@ -2712,7 +2712,7 @@ pub struct TypedModule {
     trait_parameter_arguments: HashMap<TraitId, Vec<CheckedType>>,
     trait_functional_dependencies: HashMap<TraitId, Vec<CheckedFunctionalDependency>>,
     trait_dispatches: HashMap<SyntaxId, CheckedTraitDispatch>,
-    trait_implementations: Vec<CheckedTraitImplementation>,
+    trait_implementations: Arc<Vec<CheckedTraitImplementation>>,
     expression_coercions: HashMap<SyntaxId, CheckedCoercion>,
     propagations: HashMap<SyntaxId, CheckedPropagation>,
     matches: HashMap<SyntaxId, CheckedMatch>,
@@ -2967,22 +2967,26 @@ impl TypedModule {
                 (syntax, dispatch)
             })
             .collect();
-        self.trait_implementations = std::mem::take(&mut self.trait_implementations)
-            .into_iter()
-            .map(|mut implementation| {
-                implementation.arguments = implementation
-                    .arguments
-                    .into_iter()
-                    .map(CheckedType::strip_aliases)
-                    .collect();
-                implementation.bounds = implementation
-                    .bounds
-                    .into_iter()
-                    .map(strip_trait_bound_aliases)
-                    .collect();
-                implementation
-            })
-            .collect();
+        let trait_implementations =
+            Arc::unwrap_or_clone(std::mem::take(&mut self.trait_implementations));
+        self.trait_implementations = Arc::new(
+            trait_implementations
+                .into_iter()
+                .map(|mut implementation| {
+                    implementation.arguments = implementation
+                        .arguments
+                        .into_iter()
+                        .map(CheckedType::strip_aliases)
+                        .collect();
+                    implementation.bounds = implementation
+                        .bounds
+                        .into_iter()
+                        .map(strip_trait_bound_aliases)
+                        .collect();
+                    implementation
+                })
+                .collect(),
+        );
         self.expression_coercions = std::mem::take(&mut self.expression_coercions)
             .into_iter()
             .map(|(syntax, mut coercion)| {
@@ -3184,7 +3188,7 @@ impl TypedModule {
                 check(argument, "trait_dispatches");
             }
         }
-        for implementation in &self.trait_implementations {
+        for implementation in self.trait_implementations.iter() {
             for argument in &implementation.arguments {
                 check(argument, "trait_implementations");
             }
@@ -3985,6 +3989,22 @@ impl TypedModule {
             .or_else(|| self.type_of_symbol(symbol).and_then(checked_type_id))
     }
 
+    /// The innermost function around `syntax`, or none if neither it nor a
+    /// function around it has bounds. The pipe completions of an expression
+    /// depend on where it is only through those bounds, so tooling can share
+    /// them between expressions with the same scope.
+    pub fn pipe_completion_scope(&self, syntax: SyntaxId) -> Option<FunctionId> {
+        let innermost = self.resolved.expression_function_owner(syntax)?;
+        let mut owner = Some(innermost);
+        while let Some(function) = owner {
+            if !self.bounds_of_function(function).is_empty() {
+                return Some(innermost);
+            }
+            owner = self.resolved.function_parent(function);
+        }
+        None
+    }
+
     fn pipe_completion_checker(&self, syntax: Option<SyntaxId>) -> TypeChecker {
         let mut checker = TypeChecker {
             trait_method_types: self.trait_method_types.clone(),
@@ -3993,7 +4013,7 @@ impl TypedModule {
             trait_functional_dependencies: self.trait_functional_dependencies.clone(),
             trait_prerequisites: self.trait_prerequisites.clone(),
             equality_substitutions: self.equality_substitutions.clone(),
-            trait_implementations: Arc::new(self.trait_implementations.clone()),
+            trait_implementations: Arc::clone(&self.trait_implementations),
             copy_trait: self.copy_trait,
             debug_trait: self.debug_trait,
             sized_trait: self.resolved.standard_trait("Sized"),
@@ -4705,14 +4725,27 @@ impl TypeChecker {
         self,
         module: ResolvedModule,
     ) -> (Option<TypedModule>, Vec<Diagnostic>) {
+        let (checked, diagnostics) = self.check_recovering_or_return(module);
+        (checked.ok(), diagnostics)
+    }
+
+    /// [`Self::check_recovering`], returning the resolved module when no typed
+    /// module comes out, for tooling that still wants it.
+    pub fn check_recovering_or_return(
+        self,
+        module: ResolvedModule,
+    ) -> (Result<TypedModule, ResolvedModule>, Vec<Diagnostic>) {
+        // Recovery that panics takes the module with it, so the fail-fast
+        // retry needs a copy.
         let (checker, fallback) = (self.clone(), module.clone());
-        let checked = self
-            .check_on_thread(module, true)
-            .or_else(|_| checker.check_on_thread(fallback, false));
+        let checked = match self.check_on_thread(module, true) {
+            Ok(checked) => Ok(checked),
+            Err(_) => checker.check_on_thread(fallback.clone(), false),
+        };
         match checked {
-            Ok(Ok((typed, diagnostics))) => (Some(typed), diagnostics),
-            Ok(Err(diagnostics)) => (None, diagnostics),
-            Err(_) => (None, Vec::new()),
+            Ok(Ok((typed, diagnostics))) => (Ok(typed), diagnostics),
+            Ok(Err(diagnostics)) => (Err(fallback), diagnostics),
+            Err(_) => (Err(fallback), Vec::new()),
         }
     }
 
@@ -4952,7 +4985,7 @@ impl TypeChecker {
             trait_parameter_arguments: self.trait_parameter_arguments,
             trait_functional_dependencies: self.trait_functional_dependencies,
             trait_dispatches: self.trait_dispatches,
-            trait_implementations: Arc::unwrap_or_clone(self.trait_implementations),
+            trait_implementations: self.trait_implementations,
             expression_coercions: self.expression_coercions,
             propagations: self.propagations,
             matches: self.matches,

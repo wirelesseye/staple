@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use lsp_types::notification::{
@@ -243,9 +244,38 @@ fn parse_options(
     Ok(stdlib)
 }
 
+/// How long the server waits after an edit for another before analyzing.
+const ANALYSIS_DELAY: Duration = Duration::from_millis(100);
+
+/// The longest a steady stream of edits postpones analysis.
+const MAX_ANALYSIS_DELAY: Duration = Duration::from_millis(500);
+
 impl Server {
+    /// Handles messages until the client disconnects or shuts the server down.
+    /// An edit is analyzed once no message has arrived for [`ANALYSIS_DELAY`],
+    /// so a burst of typing is analyzed once, and before any request, so a
+    /// request sees the current text.
     fn event_loop(&mut self) -> Result<(), String> {
-        while let Ok(message) = self.connection.receiver.recv() {
+        let mut pending: Vec<Uri> = Vec::new();
+        let mut first_pending = Instant::now();
+        loop {
+            let message = if pending.is_empty() {
+                match self.connection.receiver.recv() {
+                    Ok(message) => message,
+                    Err(_) => return Ok(()),
+                }
+            } else {
+                let waited = first_pending.elapsed();
+                let wait = ANALYSIS_DELAY.min(MAX_ANALYSIS_DELAY.saturating_sub(waited));
+                match self.connection.receiver.recv_timeout(wait) {
+                    Ok(message) => message,
+                    Err(error) if error.is_timeout() => {
+                        self.analyze_pending(&mut pending)?;
+                        continue;
+                    }
+                    Err(_) => return Ok(()),
+                }
+            };
             match message {
                 Message::Request(request) => {
                     if self
@@ -255,13 +285,57 @@ impl Server {
                     {
                         return Ok(());
                     }
+                    self.analyze_pending(&mut pending)?;
                     self.request(request)?;
                 }
-                Message::Notification(notification) => self.notification(notification)?,
+                Message::Notification(notification)
+                    if notification.method == DidChangeTextDocument::METHOD =>
+                {
+                    if let Some(uri) = self.change(notification)? {
+                        if pending.is_empty() {
+                            first_pending = Instant::now();
+                        }
+                        if !pending.contains(&uri) {
+                            pending.push(uri);
+                        }
+                    }
+                    if first_pending.elapsed() >= MAX_ANALYSIS_DELAY {
+                        self.analyze_pending(&mut pending)?;
+                    }
+                }
+                Message::Notification(notification) => {
+                    self.analyze_pending(&mut pending)?;
+                    self.notification(notification)?;
+                }
                 Message::Response(_) => {}
             }
         }
+    }
+
+    fn analyze_pending(&mut self, pending: &mut Vec<Uri>) -> Result<(), String> {
+        for uri in std::mem::take(pending) {
+            self.analyze(&uri)?;
+        }
         Ok(())
+    }
+
+    /// Applies an edit to its document, returning the document's URI if it is
+    /// open.
+    fn change(&mut self, notification: Notification) -> Result<Option<Uri>, String> {
+        let params: DidChangeTextDocumentParams =
+            serde_json::from_value(notification.params).map_err(|error| error.to_string())?;
+        let uri = params.text_document.uri;
+        match (
+            self.documents.get_mut(&uri),
+            params.content_changes.into_iter().last(),
+        ) {
+            (Some(document), Some(change)) => {
+                document.text = change.text;
+                document.version = params.text_document.version;
+                Ok(Some(uri))
+            }
+            _ => Ok(None),
+        }
     }
 
     fn request(&mut self, request: Request) -> Result<(), String> {
@@ -569,16 +643,8 @@ impl Server {
                 self.analyze(&uri)?;
             }
             DidChangeTextDocument::METHOD => {
-                let params: DidChangeTextDocumentParams =
-                    serde_json::from_value(notification.params)
-                        .map_err(|error| error.to_string())?;
-                if let (Some(document), Some(change)) = (
-                    self.documents.get_mut(&params.text_document.uri),
-                    params.content_changes.into_iter().last(),
-                ) {
-                    document.text = change.text;
-                    document.version = params.text_document.version;
-                    self.analyze(&params.text_document.uri)?;
+                if let Some(uri) = self.change(notification)? {
+                    self.analyze(&uri)?;
                 }
             }
             DidCloseTextDocument::METHOD => {
@@ -699,12 +765,19 @@ impl Server {
                             &resolved,
                             None,
                         ));
-                        resolved_for_tokens = Some(resolved.clone());
-                        let (typed, diagnostics) = TypeChecker::new().check_recovering(resolved);
+                        let (typed, diagnostics) =
+                            TypeChecker::new().check_recovering_or_return(resolved);
                         analysis_has_errors |= !diagnostics.is_empty();
                         if !resolution_failed {
                             add_compiler_diagnostics(&mut grouped, diagnostics, uri, &text);
                         }
+                        let typed = match typed {
+                            Ok(typed) => Some(Rc::new(typed)),
+                            Err(resolved) => {
+                                resolved_for_tokens = Some(resolved);
+                                None
+                            }
+                        };
                         if let Some(typed) = typed {
                             let surface = rebased_module.as_ref().unwrap_or(module);
                             let index = definition::index_at_path(
@@ -731,8 +804,10 @@ impl Server {
             &text,
             &definition_path,
             rebased_module.as_ref().or(parsed.as_ref()),
-            resolved_for_tokens.as_ref(),
-            typed_for_tokens.as_ref(),
+            resolved_for_tokens
+                .as_ref()
+                .or(typed_for_tokens.as_ref().map(|typed| typed.resolved())),
+            typed_for_tokens.as_deref(),
         );
         let document = self.documents.get_mut(uri).unwrap();
         // Never mix IDs from a recovered program with those of the kept program.
@@ -740,16 +815,17 @@ impl Server {
             && let Some(typed) = &typed_for_tokens
         {
             document.last_typed = Some(KeptAnalysis {
-                typed: Rc::new(typed.clone()),
+                typed: Rc::clone(typed),
                 source: text.clone(),
                 path: definition_path.clone(),
                 references: reference_entries,
             });
         }
         document.reference_entries = document.last_typed.as_ref().map_or_else(Vec::new, |kept| {
+            let change = TextChange::between(&kept.source, &text);
             kept.references
                 .iter()
-                .filter_map(|entry| remap_reference(entry, kept, &text))
+                .filter_map(|entry| remap_reference(entry, kept, &text, change))
                 .collect()
         });
         if let Some(mut entries) = definition_entries {
@@ -972,13 +1048,15 @@ fn remap_hover_entries(source: &str, previous: &Analysis) -> Vec<HoverEntry> {
         .collect()
 }
 
+/// Maps a reference in `kept`'s source to `source`, which `change` turns it
+/// into.
 fn remap_reference(
     entry: &definition::ReferenceEntry,
     kept: &KeptAnalysis,
     source: &str,
+    change: TextChange,
 ) -> Option<definition::ReferenceEntry> {
-    let (start, end) =
-        TextChange::between(&kept.source, source).remap(entry.range.start, entry.range.end)?;
+    let (start, end) = change.remap(entry.range.start, entry.range.end)?;
     let range = start..end;
     if kept.source.get(entry.range.clone())? != source.get(range.clone())? {
         return None;
@@ -1052,7 +1130,8 @@ fn reference_locations(
                     range,
                     definitions: Vec::new(),
                 };
-                let mapped = remap_reference(&entry, kept, &document.text)?;
+                let change = TextChange::between(&kept.source, &document.text);
+                let mapped = remap_reference(&entry, kept, &document.text, change)?;
                 Some((mapped.path, mapped.range))
             } else {
                 Some((path, range))
@@ -2805,6 +2884,117 @@ mod tests {
                 (),
             )))
             .unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn coalesces_quick_edits_and_analyzes_before_a_request() {
+        let (server_connection, client) = Connection::memory();
+        let server = std::thread::spawn(|| {
+            initialize(&server_connection).unwrap();
+            Server {
+                connection: server_connection,
+                documents: HashMap::new(),
+                published_by_root: HashMap::new(),
+                stdlib: Some(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .parent()
+                        .unwrap()
+                        .join("stdlib"),
+                ),
+            }
+            .event_loop()
+            .unwrap();
+        });
+        let send = |message| client.sender.send(message).unwrap();
+        send(Message::Request(Request {
+            id: 1.into(),
+            method: Initialize::METHOD.to_owned(),
+            params: serde_json::to_value(InitializeParams::default()).unwrap(),
+        }));
+        assert!(matches!(recv(&client), Message::Response(_)));
+        send(Message::Notification(Notification::new(
+            Initialized::METHOD.to_owned(),
+            InitializedParams {},
+        )));
+
+        let uri: Uri = "file:///tmp/staple-lsp-coalesce-test.sta".parse().unwrap();
+        let change = |version: i32, text: &str| {
+            Message::Notification(Notification::new(
+                DidChangeTextDocument::METHOD.to_owned(),
+                DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier::new(uri.clone(), version),
+                    content_changes: vec![TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: text.to_owned(),
+                    }],
+                },
+            ))
+        };
+        let tokens = |id: i32| {
+            Message::Request(Request {
+                id: id.into(),
+                method: SemanticTokensFullRequest::METHOD.to_owned(),
+                params: serde_json::to_value(SemanticTokensParams {
+                    text_document: TextDocumentIdentifier::new(uri.clone()),
+                    work_done_progress_params: WorkDoneProgressParams::default(),
+                    partial_result_params: PartialResultParams::default(),
+                })
+                .unwrap(),
+            })
+        };
+        let valid = "def answer = () => 1\n";
+        let broken = "def broken = \"unterminated";
+        send(Message::Notification(Notification::new(
+            DidOpenTextDocument::METHOD.to_owned(),
+            DidOpenTextDocumentParams {
+                text_document: TextDocumentItem::new(
+                    uri.clone(),
+                    "staple".to_owned(),
+                    1,
+                    valid.to_owned(),
+                ),
+            },
+        )));
+
+        // A broken edit replaced at once is never analyzed: the request
+        // analyzes the newest text first, which has no diagnostics.
+        send(change(2, broken));
+        send(change(3, valid));
+        send(tokens(2));
+        loop {
+            match recv(&client) {
+                Message::Response(response) if response.id == 2.into() => break,
+                Message::Notification(notification) => {
+                    let published: PublishDiagnosticsParams =
+                        serde_json::from_value(notification.params).unwrap();
+                    assert!(published.diagnostics.is_empty(), "{published:?}");
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+
+        // An edit with no request after it is analyzed once the edits stop.
+        send(change(4, broken));
+        let Message::Notification(notification) = recv(&client) else {
+            panic!("expected diagnostics")
+        };
+        let published: PublishDiagnosticsParams =
+            serde_json::from_value(notification.params).unwrap();
+        assert_eq!(published.version, Some(4));
+        assert!(!published.diagnostics.is_empty());
+
+        send(Message::Request(Request {
+            id: 3.into(),
+            method: Shutdown::METHOD.to_owned(),
+            params: serde_json::Value::Null,
+        }));
+        assert!(matches!(recv(&client), Message::Response(response) if response.id == 3.into()));
+        send(Message::Notification(Notification::new(
+            Exit::METHOD.to_owned(),
+            (),
+        )));
         server.join().unwrap();
     }
 
