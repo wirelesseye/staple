@@ -691,6 +691,53 @@ What Phase 4 leaves for this phase:
 - Expected size: most of the ~19k lines go away. Phase 3 and 4 code replaces
   part of it.
 
+## Future work
+
+Not tasks of this plan.
+
+### User `Parse` types as macro parameters
+
+Macro parameters and `Parse` read the same types with two grammars. The
+matcher splits arguments into atoms, gives each slot one atom, backs a
+top-level `Sequence` off until the rest matches, and ranks overloads by atoms
+consumed. `Parse` is greedy and backtracks only through explicit forks. So a
+slot `(Expr; Expr)` matches `a b`, while `Parse.parse.<(Expr; Expr)>` on `a b`
+fails. Today user `Parse` types can't be parameters, which keeps the
+difference confined, but signature matching stays in the expander after Phase
+6, so the two grammars stay apart unless this changes.
+
+**Proposal: one atom per parameter, parsed with `parse_all`.** A slot of a
+user type `T` takes one atom, as every slot does now, and runs
+`Parse.parse_all.<T>` on it. A parse failure means the overload doesn't match.
+
+- The matcher decides boundaries and `Parse` decides contents. A slot of a user
+  type still counts as one atom, so overload ranking is unchanged, and `Parse`'s
+  greed is bounded by the atom. A product in a slot is a list of slots, not a
+  `Parse` product, which is why `(Expr; Expr)` matches `a b`.
+- Compound input is parenthesized, as for `Type` (`inspect_type (Result I32
+  Error)`). A type that wants a group's contents writes `Parenthesized<T>`.
+- User types inside delimiters, the most useful case for small DSLs:
+  `body: Braced<Separated<KeyValue, Comma>>`. The delimiter bounds the parse,
+  and the contents are read to the end.
+- **Staging.** Matching a call now runs user code, so the `Parse` impl's
+  closure is needed before the macro can be matched, not only run, and a
+  `Parse` impl that uses the macro it parses for is a cycle (Decision 1).
+- **Speed.** Built-in shapes match on the host. A user-type slot costs a server
+  call for each overload that tries it.
+- **Diagnostics.** Keep each candidate's parse error, so that when one
+  overload was close, "no overload matched" can say why it failed.
+- **Purity.** Overload selection must be deterministic, so `Parse` impls
+  can't have effects; Decision 7 covers that.
+- It fits the Phase 6 rewrite of argument matching to produce `ArgTree`
+  directly: a user-type slot is one more node, whose value comes from compiled
+  `Parse` on its atom.
+
+Rejected: a greedy slot that parses from the remaining argument stream. The
+matcher couldn't count atoms before running user code, so overload ranking
+breaks; a greedy slot swallows later slots' arguments, and a top-level
+`Sequence` can't back off into it; where leftover arguments start, which are
+applied as an ordinary call, would depend on user parsing code.
+
 ## Risks
 
 - **Build time for user macros.** Every new or edited user macro costs a full
