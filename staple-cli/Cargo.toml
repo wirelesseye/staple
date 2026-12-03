@@ -12,6 +12,7 @@ staple-compiler = { path = "../staple-compiler" }
 staple-project = { path = "../staple-project" }
 staple-syntax = { path = "../staple-syntax" }
 inkwell = { version = "0.10.0", features = ["llvm21-1"] }
+crossbeam-channel = "0.5"
 lsp-server = "0.10"
 lsp-types = "0.97"
 mimalloc = { version = "0.1", default-features = false }

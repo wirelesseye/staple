@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub use backend::CompiledMacroBackend;
+pub use backend::{CompiledMacroBackend, LibraryRecord, is_pending_library};
 
 /// Which engine runs macro calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -47,6 +47,12 @@ pub struct MacroClient {
     /// Where captured macro output goes, standard error by default.
     output: Box<dyn Write + Send>,
     timings: ClientTimings,
+    /// How many libraries a server may load before it is restarted, if
+    /// limited. A server never unloads a library, so a long-lived client
+    /// bounds what it keeps loaded this way.
+    load_limit: Option<usize>,
+    /// Libraries the running server has loaded.
+    loads_since_start: usize,
 }
 
 /// How long the client spent starting servers and loading libraries.
@@ -78,7 +84,21 @@ impl MacroClient {
             libraries: Vec::new(),
             output: Box::new(std::io::stderr()),
             timings: ClientTimings::default(),
+            load_limit: None,
+            loads_since_start: 0,
         }
+    }
+
+    /// Restarts the server before a load once it has loaded `limit`
+    /// libraries. The libraries a later call needs are loaded again.
+    pub fn set_load_limit(&mut self, limit: Option<usize>) {
+        self.load_limit = limit;
+    }
+
+    /// Forgets every registered library, so their handles are no longer
+    /// valid. The server keeps running with what it has loaded.
+    pub fn clear_libraries(&mut self) {
+        self.libraries.clear();
     }
 
     /// How long server starts and library loads have taken so far.
@@ -465,6 +485,7 @@ mod unix {
                 let server = RunningServer::spawn(&self.server_binary, self.timeout)?;
                 self.timings.starts.push(started.elapsed());
                 self.process = Some(server);
+                self.loads_since_start = 0;
                 self.forget_server_handles();
             }
             Ok(self.process.as_mut().expect("server just started"))
@@ -560,6 +581,12 @@ mod unix {
                 templates: registered.templates.clone(),
             };
             let timeout = DEFAULT_TIMEOUT.max(self.timeout);
+            if self
+                .load_limit
+                .is_some_and(|limit| self.loads_since_start >= limit)
+            {
+                self.shutdown();
+            }
             // A server start belongs to its own timing, not the load's.
             self.ensure_server()?;
             let started = std::time::Instant::now();
@@ -567,6 +594,7 @@ mod unix {
             self.timings.loads.push(started.elapsed());
             match reply {
                 Message::Loaded { library: handle } => {
+                    self.loads_since_start += 1;
                     self.libraries[library.0].server_handle = Some(handle);
                     Ok(handle)
                 }

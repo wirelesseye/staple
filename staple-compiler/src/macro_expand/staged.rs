@@ -330,6 +330,13 @@ impl MacroExpander {
                     // The build fails the same way at every invocation, so
                     // it is reported once, at the first.
                     self.macros_failed.insert(definition.key.clone());
+                    // A macro whose library is still being built gets no
+                    // "while expanding" trailer: nothing went wrong.
+                    if !diagnostics.is_empty()
+                        && diagnostics.iter().all(crate::macro_build::is_pending_library)
+                    {
+                        self.suppress_expansion_trailer = true;
+                    }
                     for mut diagnostic in diagnostics {
                         if matches!(diagnostic.span, Span::Compiler) {
                             diagnostic.span = call_span.clone();

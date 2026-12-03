@@ -62,6 +62,59 @@ struct PreparedPackages {
 type SharedStats = Arc<Mutex<MacroStats>>;
 type SharedPackages = Arc<Mutex<PreparedPackages>>;
 
+/// What a language server's analyses and its background builds share: the
+/// newest library built or found for each cache name, and the builds that
+/// failed. An analysis never builds; it uses these instead.
+#[derive(Clone, Default)]
+pub struct LibraryRecord(Arc<Mutex<RecordedLibraries>>);
+
+#[derive(Default)]
+struct RecordedLibraries {
+    /// The newest library for each cache name (a package's name, or a
+    /// closure library's name, which stands for one macro overload).
+    newest: HashMap<String, PathBuf>,
+    failures: HashMap<(String, cache::Fingerprint), RecordedFailure>,
+    /// The libraries the newest analysis lacked, by cache name and
+    /// fingerprint, and how many analyses have published theirs.
+    wanted: HashSet<(String, cache::Fingerprint)>,
+    version: u64,
+}
+
+struct RecordedFailure {
+    diagnostics: Vec<Diagnostic>,
+    /// A hash of the files the diagnostics point into, as they were when the
+    /// build failed. When they have changed since, the positions may have
+    /// moved, so the build runs again to report them where they are now.
+    sources: cache::Fingerprint,
+}
+
+/// The diagnostic an analysis reports at a call of a macro that has no
+/// library yet. Its invocations stay unexpanded until a build finishes.
+fn pending_diagnostic(name: &str) -> Diagnostic {
+    Diagnostic::new(Span::Compiler, format!("macro `{name}` is being compiled"))
+}
+
+/// Whether `diagnostic` says a macro's library is still being built, which
+/// is information rather than an error.
+pub fn is_pending_library(diagnostic: &Diagnostic) -> bool {
+    diagnostic.message.starts_with("macro `")
+        && diagnostic.message.ends_with("` is being compiled")
+}
+
+/// How a backend gets a library its caches don't have.
+#[derive(Clone)]
+enum BuildMode {
+    /// Builds it, as a command does.
+    Build,
+    /// Never builds: uses the newest library recorded for the same macro or
+    /// package, or leaves the macro unexpanded, and notes that a build is
+    /// needed.
+    Analysis(LibraryRecord),
+    /// Builds it and records the result, for the analysis that published
+    /// `version`, unless a newer analysis no longer wants it.
+    Background { record: LibraryRecord, version: u64 },
+}
+
 /// Builds macro libraries and runs macro calls in a macro server.
 ///
 /// Macro libraries run in the compiler's own process tree, so they are always
@@ -87,6 +140,18 @@ pub struct CompiledMacroBackend {
     /// Whether this backend expands a dependency for its package library,
     /// which keeps its closure libraries out of the dependency's directory.
     dependency_build: bool,
+    mode: BuildMode,
+    /// Whether an analysis had no current library for some macro or package.
+    missing: bool,
+    /// The libraries this analysis lacked, by cache name and fingerprint.
+    wanted: HashSet<(String, cache::Fingerprint)>,
+    /// Whether a background build built a library or recorded a failure.
+    changed: bool,
+    /// Whether a background build skipped a library a newer analysis no
+    /// longer wants.
+    skipped: bool,
+    /// The cache name and fingerprint of the closure library being built.
+    building: Option<(String, cache::Fingerprint)>,
 }
 
 impl CompiledMacroBackend {
@@ -128,7 +193,212 @@ impl CompiledMacroBackend {
             failed_packages: HashSet::new(),
             packages_prepared: false,
             dependency_build: !report_stats,
+            mode: BuildMode::Build,
+            missing: false,
+            wanted: HashSet::new(),
+            changed: false,
+            skipped: false,
+            building: None,
         })
+    }
+
+    /// A backend for a language server's analyses, which never builds a
+    /// library. It is kept from one analysis to the next, with its server.
+    pub fn for_analysis(config: MacroBuildConfig, record: LibraryRecord) -> Result<Self, String> {
+        let mut backend = Self::new(config)?;
+        backend.mode = BuildMode::Analysis(record);
+        Ok(backend)
+    }
+
+    /// A backend that builds, in the background, what the analysis that
+    /// published `version` was missing, and records the results for later
+    /// analyses. It skips a library that a newer analysis no longer wants.
+    pub fn for_background(
+        config: MacroBuildConfig,
+        record: LibraryRecord,
+        version: u64,
+    ) -> Result<Self, String> {
+        let mut backend = Self::new(config)?;
+        backend.mode = BuildMode::Background { record, version };
+        Ok(backend)
+    }
+
+    /// Ends an analysis: publishes the libraries it lacked, which makes
+    /// background builds of any others stale. Returns the analysis's version
+    /// for a background build if it lacked any.
+    pub fn finish_analysis(&mut self) -> Option<u64> {
+        let BuildMode::Analysis(record) = &self.mode else {
+            return None;
+        };
+        let mut recorded = record.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        recorded.version += 1;
+        recorded.wanted = std::mem::take(&mut self.wanted);
+        let version = recorded.version;
+        drop(recorded);
+        std::mem::take(&mut self.missing).then_some(version)
+    }
+
+    /// Whether a background build built a library or recorded a failure, so
+    /// an analysis would now see something new.
+    pub fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// Whether a background build skipped a library a newer analysis no
+    /// longer wants.
+    pub fn skipped(&self) -> bool {
+        self.skipped
+    }
+
+    /// Restarts the macro server before a load once it has loaded `limit`
+    /// libraries.
+    pub fn set_load_limit(&mut self, limit: Option<usize>) {
+        self.client.set_load_limit(limit);
+    }
+
+    /// How many times the macro server has been started.
+    pub fn server_starts(&self) -> usize {
+        self.client.timings().starts.len()
+    }
+
+    fn record(&self) -> Option<&LibraryRecord> {
+        match &self.mode {
+            BuildMode::Build => None,
+            BuildMode::Analysis(record) | BuildMode::Background { record, .. } => Some(record),
+        }
+    }
+
+    /// Whether a background build of `name` at `fingerprint` is stale: an
+    /// analysis newer than the build's own has published what it lacks, and
+    /// this isn't among it.
+    fn stale(&self, name: &str, fingerprint: cache::Fingerprint) -> bool {
+        let BuildMode::Background { record, version } = &self.mode else {
+            return false;
+        };
+        let recorded = record.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        recorded.version != *version && !recorded.wanted.contains(&(name.to_owned(), fingerprint))
+    }
+
+    /// Notes, in an analysis, that `name` at `fingerprint` has no library.
+    fn want(&mut self, name: &str, fingerprint: cache::Fingerprint) {
+        self.missing = true;
+        self.wanted.insert((name.to_owned(), fingerprint));
+    }
+
+    /// Notes `path` as the newest library for `name`.
+    fn note_library(&self, name: &str, path: &Path) {
+        if let Some(record) = self.record() {
+            let mut recorded = record.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            recorded.newest.insert(name.to_owned(), path.to_path_buf());
+        }
+    }
+
+    fn newest_library(&self, name: &str) -> Option<PathBuf> {
+        let record = self.record()?;
+        let recorded = record.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        recorded.newest.get(name).filter(|path| path.is_file()).cloned()
+    }
+
+    /// Records that building `name` at `fingerprint` failed, in a background
+    /// build.
+    fn record_failure(
+        &mut self,
+        program: &Program,
+        name: String,
+        fingerprint: cache::Fingerprint,
+        diagnostics: &[Diagnostic],
+    ) {
+        // A stale build may fail for want of what was skipped as stale.
+        if self.stale(&name, fingerprint) {
+            return;
+        }
+        let BuildMode::Background { record, .. } = &self.mode else {
+            return;
+        };
+        let failure = RecordedFailure {
+            sources: diagnostic_sources(program, diagnostics),
+            diagnostics: diagnostics.to_vec(),
+        };
+        record
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .failures
+            .insert((name, fingerprint), failure);
+        self.changed = true;
+    }
+
+    /// The diagnostics of a failed build of `name` at `fingerprint`, in an
+    /// analysis. If the files they point into have changed since, the build
+    /// is needed again to place them.
+    fn recorded_failure(
+        &mut self,
+        program: &Program,
+        name: &str,
+        fingerprint: cache::Fingerprint,
+    ) -> Option<Vec<Diagnostic>> {
+        let BuildMode::Analysis(record) = &self.mode else {
+            return None;
+        };
+        let recorded = record.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let failure = recorded.failures.get(&(name.to_owned(), fingerprint))?;
+        let diagnostics = failure.diagnostics.clone();
+        let moved = failure.sources != diagnostic_sources(program, &diagnostics);
+        drop(recorded);
+        if moved {
+            self.want(name, fingerprint);
+        }
+        Some(diagnostics)
+    }
+
+    /// An analysis's package library when no cache has the current one: the
+    /// newest recorded for the package, if any. Without one, the package's
+    /// macros wait for their own libraries.
+    fn analysis_package(
+        &mut self,
+        program: &Program,
+        name: String,
+        fingerprint: cache::Fingerprint,
+    ) -> Result<(), Vec<Diagnostic>> {
+        if let Some(diagnostics) = self.recorded_failure(program, &name, fingerprint) {
+            self.failed_packages.insert(name);
+            return Err(diagnostics);
+        }
+        self.want(&name, fingerprint);
+        if let Some(library_path) = self.newest_library(&name) {
+            let loaded = LibraryManifest::read_beside(&library_path).is_ok_and(|manifest| {
+                self.load_manifest(program, &library_path, &manifest).is_ok()
+            });
+            if loaded {
+                self.prepared_packages.insert(name);
+            }
+        }
+        Ok(())
+    }
+
+    /// An analysis's closure library when no cache has the current one: the
+    /// newest recorded for the same macro overload, if it still resolves.
+    fn analysis_closure(
+        &mut self,
+        request: &ClosureLibraryRequest<'_>,
+        name: &str,
+        fingerprint: cache::Fingerprint,
+        macro_name: &str,
+    ) -> Result<Vec<SyntaxId>, Vec<Diagnostic>> {
+        if let Some(diagnostics) = self.recorded_failure(request.program, name, fingerprint) {
+            return Err(diagnostics);
+        }
+        self.want(name, fingerprint);
+        if let Some(library_path) = self.newest_library(name) {
+            let loaded = LibraryManifest::read_beside(&library_path).is_ok_and(|manifest| {
+                self.load_manifest(request.program, &library_path, &manifest)
+                    .is_ok()
+            });
+            if loaded {
+                return Ok(request.entries.iter().map(|(_, id, _)| *id).collect());
+            }
+        }
+        Err(vec![pending_diagnostic(macro_name)])
     }
 
     /// A backend for expanding one dependency package, sharing the invocation's
@@ -205,6 +475,7 @@ impl CompiledMacroBackend {
                 self.load_manifest(program, &library_path, &manifest).is_ok()
             });
             if loaded {
+                self.note_library(&name, &library_path);
                 let mut registry = self.packages.lock().expect("macro package registry");
                 registry.objects.insert(name.clone(), object_path);
                 registry.libraries.insert(name.clone(), library_path);
@@ -220,6 +491,13 @@ impl CompiledMacroBackend {
             let _ = std::fs::remove_file(&object_path);
         }
 
+        if matches!(self.mode, BuildMode::Analysis(_)) {
+            return self.analysis_package(program, name, fingerprint);
+        }
+        if self.stale(&name, fingerprint) {
+            self.skipped = true;
+            return Err(Vec::new());
+        }
         let standard_library = program
             .standard_library_syntax()
             .and_then(|module| program.package_of(module));
@@ -242,6 +520,7 @@ impl CompiledMacroBackend {
                         unique.push(diagnostic);
                     }
                 }
+                self.record_failure(program, name.clone(), fingerprint, &unique);
                 self.failed_packages.insert(name);
                 return Err(unique);
             }
@@ -267,6 +546,17 @@ impl CompiledMacroBackend {
             stats.package_libraries.push(name.clone());
             stats.package_time += started.elapsed();
         }
+        let built = self
+            .packages
+            .lock()
+            .expect("macro package registry")
+            .libraries
+            .get(&name)
+            .cloned();
+        if let Some(library_path) = built {
+            self.note_library(&name, &library_path);
+        }
+        self.changed = true;
         self.prepared_packages.insert(name);
         Ok(())
     }
@@ -701,6 +991,18 @@ impl Drop for CompiledMacroBackend {
 
 impl MacroBackend for CompiledMacroBackend {
     fn begin(&mut self, program: &Program) -> Result<(), Vec<Diagnostic>> {
+        if matches!(self.mode, BuildMode::Analysis(_)) {
+            // Each analysis numbers its modules and syntax anew, and the
+            // sources may have changed, so nothing found for the last one
+            // carries over. The server keeps what it has loaded.
+            self.entries.clear();
+            self.client.clear_libraries();
+            self.prepared_packages.clear();
+            self.failed_packages.clear();
+            self.packages = Arc::default();
+            self.missing = false;
+            self.wanted.clear();
+        }
         self.prepare_dependencies(program)
     }
 
@@ -718,7 +1020,53 @@ impl MacroBackend for CompiledMacroBackend {
         self.install_package_library(program, package)
     }
 
+    fn call(&mut self, call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>> {
+        let (handle, shim) = self.entries.get(&call.declaration.syntax.id)?.clone();
+        let context = CallContext {
+            definition_module: call.definition_module,
+            next_mark: call.next_mark,
+            call_site: call.call_site.clone(),
+            identifier_mark: None,
+        };
+        let started = Instant::now();
+        let result = self.client.call(
+            handle,
+            &shim,
+            &call.declaration.name,
+            context,
+            call.arguments.clone(),
+        );
+        let mut stats = self.stats.lock().expect("macro stats");
+        let entry = stats
+            .calls
+            .entry(call.declaration.name.clone())
+            .or_default();
+        entry.0 += 1;
+        entry.1 += started.elapsed();
+        Some(result)
+    }
+
     fn prepare(
+        &mut self,
+        request: ClosureLibraryRequest<'_>,
+    ) -> Result<Vec<SyntaxId>, Vec<Diagnostic>> {
+        let program = request.program;
+        let result = self.prepare_closure(request);
+        if let Some((name, fingerprint)) = self.building.take() {
+            match &result {
+                Ok(_) => self.changed = true,
+                Err(diagnostics) => self.record_failure(program, name, fingerprint, diagnostics),
+            }
+        }
+        result
+    }
+}
+
+impl CompiledMacroBackend {
+    /// Makes the closure library for `request` available, building it when
+    /// the mode allows. A build sets `building` first, so its result can be
+    /// recorded.
+    fn prepare_closure(
         &mut self,
         request: ClosureLibraryRequest<'_>,
     ) -> Result<Vec<SyntaxId>, Vec<Diagnostic>> {
@@ -804,6 +1152,7 @@ impl MacroBackend for CompiledMacroBackend {
                     .is_ok()
             });
             if loaded {
+                self.note_library(&lib_name, &cached_path);
                 return Ok(request.entries.iter().map(|(_, id, _)| *id).collect());
             }
             bad_cache = true;
@@ -811,6 +1160,14 @@ impl MacroBackend for CompiledMacroBackend {
             let _ = std::fs::remove_file(cached_path.with_extension("manifest"));
         }
 
+        if matches!(self.mode, BuildMode::Analysis(_)) {
+            return self.analysis_closure(&request, &lib_name, fingerprint, &macro_names[0]);
+        }
+        if self.stale(&lib_name, fingerprint) {
+            self.skipped = true;
+            return Err(Vec::new());
+        }
+        self.building = Some((lib_name.clone(), fingerprint));
         let mut steps = vec![("program", request.program_time)];
         let mut step_started = started;
         let mut step = |name: &'static str| {
@@ -950,6 +1307,7 @@ impl MacroBackend for CompiledMacroBackend {
         for (decl_id, shim) in loaded.entries {
             self.entries.insert(decl_id, (handle, shim));
         }
+        self.note_library(&lib_name, &dylib_path);
         drop(step);
 
         {
@@ -961,32 +1319,37 @@ impl MacroBackend for CompiledMacroBackend {
 
         Ok(request.entries.iter().map(|(_, id, _)| *id).collect())
     }
+}
 
-    fn call(&mut self, call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>> {
-        let (handle, shim) = self.entries.get(&call.declaration.syntax.id)?.clone();
-        let context = CallContext {
-            definition_module: call.definition_module,
-            next_mark: call.next_mark,
-            call_site: call.call_site.clone(),
-            identifier_mark: None,
-        };
-        let started = Instant::now();
-        let result = self.client.call(
-            handle,
-            &shim,
-            &call.declaration.name,
-            context,
-            call.arguments.clone(),
-        );
-        let mut stats = self.stats.lock().expect("macro stats");
-        let entry = stats
-            .calls
-            .entry(call.declaration.name.clone())
-            .or_default();
-        entry.0 += 1;
-        entry.1 += started.elapsed();
-        Some(result)
+/// A hash of the current text of every file `diagnostics` point into: the
+/// editor's text for an edited file, else the file on disk.
+fn diagnostic_sources(program: &Program, diagnostics: &[Diagnostic]) -> cache::Fingerprint {
+    let mut sources = diagnostics
+        .iter()
+        .filter_map(|diagnostic| match &diagnostic.span {
+            Span::User {
+                source: Some(source),
+                ..
+            } => Some(source.to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    sources.sort();
+    sources.dedup();
+    let mut hasher = cache::Hasher::new();
+    for source in sources {
+        hasher.write_str(&source);
+        let edited = program
+            .edited_sources()
+            .iter()
+            .find(|(path, _)| path == Path::new(&source))
+            .map(|(_, text)| text.clone());
+        match edited.or_else(|| std::fs::read_to_string(&source).ok()) {
+            Some(text) => hasher.write_str(&text),
+            None => hasher.write_str(""),
+        }
     }
+    hasher.finish()
 }
 
 /// `packages` and every package it depends on, dependencies first.

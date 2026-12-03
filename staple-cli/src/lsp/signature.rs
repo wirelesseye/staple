@@ -530,6 +530,7 @@ mod tests {
                 },
             )]),
             published_by_root: Default::default(),
+            macros: None,
             stdlib: None,
         };
         let (line, character) =

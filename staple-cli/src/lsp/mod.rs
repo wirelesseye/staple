@@ -1,6 +1,7 @@
 pub mod completion;
 pub mod definition;
 pub mod hover;
+mod macros;
 pub mod semantic;
 mod signature;
 pub mod source_projection;
@@ -21,6 +22,7 @@ use lsp_types::request::{
     ResolveCompletionItem, SemanticTokensFullRequest, SignatureHelpRequest,
 };
 use lsp_types::*;
+use staple_compiler::macro_build::{MacroBuildConfig, is_pending_library};
 use staple_compiler::{NameResolver, ProgramLoader, TypeChecker};
 use staple_syntax::{Diagnostic as StapleDiagnostic, Span};
 
@@ -73,6 +75,9 @@ struct Server {
     documents: HashMap<Uri, Document>,
     published_by_root: HashMap<Uri, HashSet<Uri>>,
     stdlib: Option<PathBuf>,
+    /// Compiled macros' libraries and their background builds. Without it,
+    /// macros run in the interpreter.
+    macros: Option<macros::MacroBuilds>,
 }
 
 fn package_config(path: &Path) -> Option<staple_project::PackageGraph> {
@@ -158,8 +163,18 @@ fn serve(arguments: Vec<std::ffi::OsString>) -> Result<(), String> {
         connection,
         documents: HashMap::new(),
         published_by_root: HashMap::new(),
+        macros: None,
         stdlib,
     };
+    match MacroBuildConfig::for_current_executable().and_then(|config| {
+        macros::MacroBuilds::new(MacroBuildConfig {
+            announce_standard_library: false,
+            ..config
+        })
+    }) {
+        Ok(builds) => server.macros = Some(builds),
+        Err(message) => eprintln!("staple: macros run in the interpreter: {message}"),
+    }
     let result = server.event_loop();
     drop(server);
     result?;
@@ -254,28 +269,57 @@ impl Server {
     /// Handles messages until the client disconnects or shuts the server down.
     /// An edit is analyzed once no message has arrived for [`ANALYSIS_DELAY`],
     /// so a burst of typing is analyzed once, and before any request, so a
-    /// request sees the current text.
+    /// request sees the current text. A finished macro build has every open
+    /// document analyzed again, and a queued one is started when it is due.
     fn event_loop(&mut self) -> Result<(), String> {
         let mut pending: Vec<Uri> = Vec::new();
         let mut first_pending = Instant::now();
+        let mut last_message = Instant::now();
+        let mut finished = self
+            .macros
+            .as_ref()
+            .map_or_else(crossbeam_channel::never, |macros| macros.finished.clone());
         loop {
-            let message = if pending.is_empty() {
-                match self.connection.receiver.recv() {
+            let analysis_due = (!pending.is_empty()).then(|| {
+                (last_message + ANALYSIS_DELAY).min(first_pending + MAX_ANALYSIS_DELAY)
+            });
+            let build_due = self.macros.as_ref().and_then(macros::MacroBuilds::next_start);
+            let wait = analysis_due
+                .into_iter()
+                .chain(build_due)
+                .min()
+                .map(|due| due.saturating_duration_since(Instant::now()));
+            let timeout = wait.map_or_else(crossbeam_channel::never, crossbeam_channel::after);
+            let message = crossbeam_channel::select! {
+                recv(self.connection.receiver) -> message => match message {
                     Ok(message) => message,
                     Err(_) => return Ok(()),
-                }
-            } else {
-                let waited = first_pending.elapsed();
-                let wait = ANALYSIS_DELAY.min(MAX_ANALYSIS_DELAY.saturating_sub(waited));
-                match self.connection.receiver.recv_timeout(wait) {
-                    Ok(message) => message,
-                    Err(error) if error.is_timeout() => {
-                        self.analyze_pending(&mut pending)?;
+                },
+                recv(finished) -> result => {
+                    if result.is_err() {
+                        // The build thread is gone; nothing more will finish.
+                        finished = crossbeam_channel::never();
                         continue;
                     }
-                    Err(_) => return Ok(()),
+                    for uri in self.documents.keys() {
+                        if !pending.contains(uri) {
+                            pending.push(uri.clone());
+                        }
+                    }
+                    self.analyze_pending(&mut pending)?;
+                    continue;
+                }
+                recv(timeout) -> _ => {
+                    if analysis_due.is_some_and(|due| due <= Instant::now()) {
+                        self.analyze_pending(&mut pending)?;
+                    }
+                    if let Some(macros) = &mut self.macros {
+                        macros.start_due();
+                    }
+                    continue;
                 }
             };
+            last_message = Instant::now();
             match message {
                 Message::Request(request) => {
                     if self
@@ -292,6 +336,9 @@ impl Server {
                     if notification.method == DidChangeTextDocument::METHOD =>
                 {
                     if let Some(uri) = self.change(notification)? {
+                        if let Some(macros) = &mut self.macros {
+                            macros.edited();
+                        }
                         if pending.is_empty() {
                             first_pending = Instant::now();
                         }
@@ -720,22 +767,7 @@ impl Server {
         let mut analyzed = false;
         let mut analysis_has_errors = parse_error.is_some();
         if let Some(module) = &parsed {
-            let mut loader = ProgramLoader::new().recovering_imports();
-            if let Some(stdlib) = &self.stdlib {
-                loader = loader.with_standard_library_root(stdlib);
-            }
-            let config = package_config(&path);
-            let use_package_graph = config
-                .as_ref()
-                .is_some_and(|config| !is_standard_library_source(config, &path));
-            if use_package_graph && let Some(config) = &config {
-                loader = loader.with_package_graph(config.clone());
-            }
-            let loaded = match use_package_graph {
-                true => loader.load_package_graph_source_at(&path, &analysis_text),
-                false => loader.load_source_at(&path, &analysis_text),
-            };
-            match loaded {
+            match load_program(self.stdlib.as_deref(), &path, &analysis_text) {
                 Err(error) if parse_error.is_none() => {
                     add_load_diagnostic(&mut grouped, error, uri, &text)
                 }
@@ -748,7 +780,7 @@ impl Server {
                             add_load_diagnostic(&mut grouped, error, uri, &text);
                         }
                     }
-                    let (resolved, diagnostics) = resolver().resolve_program_recovering(program);
+                    let (resolved, diagnostics) = self.resolve(program, &path, &analysis_text);
                     let resolution_failed = loading_failed || !diagnostics.is_empty();
                     if !loading_failed {
                         add_compiler_diagnostics(&mut grouped, diagnostics, uri, &text);
@@ -894,6 +926,27 @@ impl Server {
         }
         self.published_by_root.insert(uri.clone(), new);
         Ok(())
+    }
+
+    /// Resolves an analysis's program: with compiled macros, without building
+    /// any library; otherwise with the interpreter.
+    fn resolve(
+        &mut self,
+        program: staple_compiler::Program,
+        path: &Path,
+        text: &str,
+    ) -> (Option<staple_compiler::ResolvedModule>, Vec<StapleDiagnostic>) {
+        match &mut self.macros {
+            Some(macros) => {
+                let source = macros::ProgramSource {
+                    stdlib: self.stdlib.clone(),
+                    path: path.to_path_buf(),
+                    text: text.to_owned(),
+                };
+                macros.resolve(program, &source)
+            }
+            None => resolver().resolve_program_recovering(program),
+        }
     }
 
     fn clear_diagnostics(&mut self, root: &Uri) -> Result<(), String> {
@@ -1421,6 +1474,7 @@ fn add_compiler_diagnostics(
     entry_text: &str,
 ) {
     for diagnostic in diagnostics {
+        let pending = is_pending_library(&diagnostic);
         let (uri, range) = match diagnostic.span {
             Span::User { source, range, .. } => (
                 source
@@ -1432,10 +1486,11 @@ fn add_compiler_diagnostics(
             Span::Compiler => (entry_uri.clone(), 0..0),
         };
         let source = source_for(&uri, entry_uri, entry_text);
-        grouped
-            .entry(uri)
-            .or_default()
-            .push(lsp_diagnostic(&source, range, diagnostic.message));
+        let mut converted = lsp_diagnostic(&source, range, diagnostic.message);
+        if pending {
+            converted.severity = Some(DiagnosticSeverity::INFORMATION);
+        }
+        grouped.entry(uri).or_default().push(converted);
     }
 }
 
@@ -1541,8 +1596,32 @@ fn source_for(uri: &Uri, entry_uri: &Uri, entry_text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The resolver the language server analyzes with. It runs macros with the
-/// interpreter until the server builds them as compiled code.
+/// Loads the program an analysis of `path` checks, with `text` as the file's
+/// contents: from its package when it is in one, else on its own.
+fn load_program(
+    stdlib: Option<&Path>,
+    path: &Path,
+    text: &str,
+) -> Result<staple_compiler::Program, staple_compiler::LoadDiagnostic> {
+    let mut loader = ProgramLoader::new().recovering_imports();
+    if let Some(stdlib) = stdlib {
+        loader = loader.with_standard_library_root(stdlib);
+    }
+    let config = package_config(path);
+    let use_package_graph = config
+        .as_ref()
+        .is_some_and(|config| !is_standard_library_source(config, path));
+    if use_package_graph && let Some(config) = &config {
+        loader = loader.with_package_graph(config.clone());
+    }
+    match use_package_graph {
+        true => loader.load_package_graph_source_at(path, text),
+        false => loader.load_source_at(path, text),
+    }
+}
+
+/// The resolver the language server analyzes with when it has no compiled
+/// macros. It runs macros with the interpreter.
 fn resolver() -> NameResolver {
     NameResolver::new().with_macro_engine(staple_compiler::MacroEngine::Interp)
 }
@@ -1912,6 +1991,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
+            macros: None,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -1948,6 +2028,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
+            macros: None,
             stdlib: Some(stdlib),
         };
 
@@ -2011,6 +2092,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
+            macros: None,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2116,6 +2198,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
+            macros: None,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2175,6 +2258,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
+            macros: None,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2240,6 +2324,7 @@ mod tests {
                     },
                 )]),
                 published_by_root: HashMap::new(),
+                macros: None,
                 stdlib: Some(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .parent()
@@ -2322,6 +2407,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
+            macros: None,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2392,6 +2478,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
+            macros: None,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2441,6 +2528,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
+            macros: None,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2505,6 +2593,7 @@ mod tests {
                 connection: server_connection,
                 documents: HashMap::new(),
                 published_by_root: HashMap::new(),
+                macros: None,
                 stdlib: Some(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .parent()
@@ -2896,6 +2985,7 @@ mod tests {
                 connection: server_connection,
                 documents: HashMap::new(),
                 published_by_root: HashMap::new(),
+                macros: None,
                 stdlib: Some(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .parent()
@@ -3045,6 +3135,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
+            macros: None,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -3160,6 +3251,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
+            macros: None,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -3270,6 +3362,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
+            macros: None,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -3339,6 +3432,7 @@ mod tests {
                     },
                 )]),
                 published_by_root: HashMap::new(),
+                macros: None,
                 stdlib: Some(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .parent()
@@ -3410,6 +3504,7 @@ mod tests {
                     },
                 )]),
                 published_by_root: HashMap::new(),
+                macros: None,
                 stdlib: Some(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .parent()
@@ -3450,6 +3545,220 @@ mod tests {
                 "{receiver}: {labels:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A server with compiled macros and a document at a fresh path, with a
+    /// macro name no earlier run has built a library for.
+    fn compiled_macro_server(
+        test: &str,
+        load_limit: usize,
+    ) -> (Server, Connection, Uri, PathBuf, String) {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "staple-lsp-{test}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("main.sta");
+        std::fs::write(&path, "").unwrap();
+        let path = std::fs::canonicalize(path).unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        let config = MacroBuildConfig::for_embedding().unwrap();
+        let macros = macros::MacroBuilds::with_load_limit(config, load_limit).unwrap();
+        let (connection, client) = Connection::memory();
+        let server = Server {
+            connection,
+            documents: HashMap::new(),
+            published_by_root: HashMap::new(),
+            macros: Some(macros),
+            stdlib: Some(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("stdlib"),
+            ),
+        };
+        (server, client, uri, root, format!("{test}_{nonce}"))
+    }
+
+    /// Sets the document's text and analyzes it, returning the diagnostics
+    /// it has now.
+    fn analyze_text(
+        server: &mut Server,
+        client: &Connection,
+        uri: &Uri,
+        text: &str,
+    ) -> Vec<lsp_types::Diagnostic> {
+        let document = server.documents.entry(uri.clone()).or_default();
+        document.text = text.to_owned();
+        document.version += 1;
+        server.analyze(uri).unwrap();
+        let mut diagnostics = None;
+        while let Ok(message) = client.receiver.try_recv() {
+            if let Message::Notification(notification) = message
+                && notification.method == PublishDiagnostics::METHOD
+            {
+                let published: PublishDiagnosticsParams =
+                    serde_json::from_value(notification.params).unwrap();
+                if published.uri == *uri {
+                    diagnostics = Some(published.diagnostics);
+                }
+            }
+        }
+        // A document with no diagnostics, before or now, gets none published.
+        diagnostics.unwrap_or_default()
+    }
+
+    /// Runs the build the last analysis queued, on this thread.
+    fn build_queued(server: &mut Server) -> macros::BuildOutcome {
+        let macros = server.macros.as_mut().unwrap();
+        let job = macros.take_queued().expect("a queued build");
+        macros.run_now(&job)
+    }
+
+    /// A document with a macro that needs a library (a template needs
+    /// none), and a call of it.
+    fn macro_source(name: &str, result: &str) -> String {
+        format!(
+            "use std.syntax.(Expr, parse_quote)\n\n\
+             macro {name}: Expr -> Expr = value => {{\n    \
+             let unused: I32 = 0\n    \
+             parse_quote {{ {result} }}\n}}\n\n\
+             let number: I32 = {name} 1\n"
+        )
+    }
+
+    #[test]
+    fn an_edited_macro_expands_as_before_until_its_build_finishes() {
+        let (mut server, client, uri, root, name) = compiled_macro_server("edited_macro", 64);
+
+        // No library yet: the call stays unexpanded, and that is information.
+        let first = macro_source(&name, "$value");
+        let diagnostics = analyze_text(&mut server, &client, &uri, &first);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(diagnostics[0].message.contains("is being compiled"), "{diagnostics:?}");
+        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::INFORMATION));
+        assert_eq!(build_queued(&mut server), macros::BuildOutcome::Changed);
+        let diagnostics = analyze_text(&mut server, &client, &uri, &first);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        // The edit expands with the old library, then with the new one.
+        let edited = macro_source(&name, "\"text\"");
+        let diagnostics = analyze_text(&mut server, &client, &uri, &edited);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(build_queued(&mut server), macros::BuildOutcome::Changed);
+        let diagnostics = analyze_text(&mut server, &client, &uri, &edited);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(diagnostics[0].message.contains("String"), "{diagnostics:?}");
+        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::ERROR));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_macro_that_fails_to_build_reports_it_and_the_rest_is_analyzed() {
+        let (mut server, client, uri, root, name) = compiled_macro_server("failing_macro", 64);
+        let source = format!(
+            "use std.syntax.(Expr, parse_quote)\n\n\
+             macro {name}: Expr -> Expr = value => {{\n    \
+             let wrong: I32 = \"text\"\n    \
+             parse_quote {{ $value }}\n}}\n\n\
+             def double = (x: I32) => x * 2\n\n\
+             let number: I32 = {name} 1\n"
+        );
+        let diagnostics = analyze_text(&mut server, &client, &uri, &source);
+        assert!(diagnostics[0].message.contains("is being compiled"), "{diagnostics:?}");
+        assert_eq!(build_queued(&mut server), macros::BuildOutcome::Changed);
+
+        let diagnostics = analyze_text(&mut server, &client, &uri, &source);
+        assert!(!diagnostics.is_empty());
+        let wrong_line = source[..source.find("let wrong").unwrap()].matches('\n').count() as u32;
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.range.start.line == wrong_line
+                    && diagnostic.severity == Some(DiagnosticSeverity::ERROR)),
+            "{diagnostics:?}"
+        );
+        // The rest of the document is still analyzed.
+        let double = source.find("def double").unwrap() + "def ".len();
+        let document = &server.documents[&uri];
+        assert!(
+            document
+                .hover_entries
+                .iter()
+                .any(|entry| entry.range.contains(&double)),
+            "no hover entry for `double`"
+        );
+        // No further build is queued for a failure already recorded.
+        assert!(server.macros.as_mut().unwrap().take_queued().is_none());
+
+        // A line added above the macro moves the error: the recorded failure
+        // is reported until a build places it again.
+        let moved = format!("\n{source}");
+        let diagnostics = analyze_text(&mut server, &client, &uri, &moved);
+        assert!(!diagnostics.is_empty());
+        assert_eq!(build_queued(&mut server), macros::BuildOutcome::Changed);
+        let diagnostics = analyze_text(&mut server, &client, &uri, &moved);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.range.start.line == wrong_line + 1),
+            "{diagnostics:?}"
+        );
+        assert!(server.macros.as_mut().unwrap().take_queued().is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_build_a_newer_analysis_no_longer_wants_is_dropped() {
+        let (mut server, client, uri, root, name) = compiled_macro_server("stale_build", 64);
+        let first = macro_source(&name, "$value");
+        analyze_text(&mut server, &client, &uri, &first);
+        let stale = server.macros.as_mut().unwrap().take_queued().unwrap();
+
+        // The macro is edited before the first build runs.
+        let edited = macro_source(&name, "$value + 1");
+        analyze_text(&mut server, &client, &uri, &edited);
+        let current = server.macros.as_mut().unwrap().take_queued().unwrap();
+        assert_eq!(
+            server.macros.as_ref().unwrap().run_now(&stale),
+            macros::BuildOutcome::Dropped
+        );
+        assert_eq!(
+            server.macros.as_ref().unwrap().run_now(&current),
+            macros::BuildOutcome::Changed
+        );
+        let diagnostics = analyze_text(&mut server, &client, &uri, &edited);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        // The first version's library was never built: going back to it
+        // expands with the newest library and queues its build.
+        let diagnostics = analyze_text(&mut server, &client, &uri, &first);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(server.macros.as_mut().unwrap().take_queued().is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_macro_server_restarts_after_its_load_limit() {
+        let (mut server, client, uri, root, name) = compiled_macro_server("load_limit", 1);
+        let source = macro_source(&name, "$value");
+        analyze_text(&mut server, &client, &uri, &source);
+        assert_eq!(build_queued(&mut server), macros::BuildOutcome::Changed);
+
+        // Each analysis loads the libraries it calls again, under its own
+        // module numbers, so with a limit of one a later load restarts the
+        // server, and the macro still runs.
+        let diagnostics = analyze_text(&mut server, &client, &uri, &source);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let starts = server.macros.as_ref().unwrap().server_starts();
+        let diagnostics = analyze_text(&mut server, &client, &uri, &source);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(server.macros.as_ref().unwrap().server_starts() > starts);
         let _ = std::fs::remove_dir_all(root);
     }
 }

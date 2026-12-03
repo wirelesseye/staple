@@ -1,0 +1,115 @@
+== staple-compiler/examples/hello_world.sta (3 lines)
+open round trip 1196.6 ms; edit round trips best 1209.3 median 1237.7 ms; tokens alone 0.6 ms; hover best 0.2 ms; completion best 0.1 ms
+  phase (ms)          best-edit   median
+  parse                      0.1      0.1
+  config                     0.0      0.0
+  load                     102.5    105.1
+  import_errors              0.0      0.0
+  fallback_clone            17.2     17.8
+  expand                   267.8    267.8
+  resolve                  378.5    379.4
+  rebase                     0.1      0.1
+  definitions_resolved       7.3      7.4
+  check                    581.2    604.1
+  definitions                7.3      7.5
+  hover                      7.4      7.4
+  completion                89.9     90.5
+  between                    0.0      0.0
+  semantic                   0.0      0.0
+  keep_typed                34.6     37.3
+  store                      0.1      0.1
+  publish                    0.0      0.0
+  drop                       0.0      0.0
+  total (analysis)        1208.9   1237.4   (expand and fallback_clone are inside resolve)
+== staple-compiler/examples/macros.sta (207 lines)
+open round trip 1944.2 ms; edit round trips best 1797.0 median 1829.8 ms; tokens alone 0.8 ms; hover best 0.1 ms; completion best 0.1 ms
+  phase (ms)          best-edit   median
+  parse                      2.6      3.4
+  config                     0.0      0.0
+  load                      82.0    102.1
+  import_errors              0.0      0.0
+  fallback_clone            16.9     17.0
+  expand                   833.6    835.8
+  resolve                  947.5    956.2
+  rebase                     0.1      0.1
+  definitions_resolved       8.3      8.3
+  check                    597.8    600.5
+  definitions                8.4      8.5
+  hover                     11.7      9.2
+  completion                97.7     95.8
+  between                    0.0      0.0
+  semantic                   0.5      0.5
+  keep_typed                39.6     38.0
+  store                      0.3      0.3
+  publish                    0.0      0.0
+  drop                       0.0      0.0
+  total (analysis)        1796.5   1829.4   (expand and fallback_clone are inside resolve)
+== staple-compiler/examples/game_loop/main.sta (113 lines)
+open round trip 1330.9 ms; edit round trips best 1332.8 median 1394.1 ms; tokens alone 1.0 ms; hover best 0.2 ms; completion best 1.8 ms
+  phase (ms)          best-edit   median
+  parse                      3.6      4.8
+  config                     0.0      0.0
+  load                     104.3    101.1
+  import_errors              0.0      0.0
+  fallback_clone            17.3     20.8
+  expand                   265.9    279.8
+  resolve                  382.9    403.2
+  rebase                     0.1      0.1
+  definitions_resolved       8.0      7.9
+  check                    624.5    630.2
+  definitions                8.0      8.2
+  hover                     21.1     21.6
+  completion               140.1    140.9
+  between                    0.0      0.0
+  semantic                   0.3      0.4
+  keep_typed                39.3     39.3
+  store                      0.3      0.3
+  publish                    0.0      0.0
+  drop                       0.0      0.0
+  total (analysis)        1332.4   1393.7   (expand and fallback_clone are inside resolve)
+== stdlib/std/string.sta (805 lines)
+open round trip 2144.2 ms; edit round trips best 2125.1 median 2158.1 ms; tokens alone 0.8 ms; hover best 0.1 ms; completion best 1.5 ms
+  phase (ms)          best-edit   median
+  parse                      3.2      3.4
+  config                     0.0      0.0
+  load                      81.8     87.1
+  import_errors              0.0      0.0
+  fallback_clone            19.4     19.4
+  expand                   821.3    881.9
+  resolve                  939.5    994.0
+  rebase                     0.1      0.1
+  definitions_resolved      10.3     10.5
+  check                    604.0    617.6
+  definitions               11.1     11.0
+  hover                     31.0     31.0
+  completion               378.1    341.4
+  between                    0.0      0.0
+  semantic                   4.0      3.9
+  keep_typed                40.2     41.5
+  store                      2.6      2.4
+  publish                    0.0      0.0
+  drop                       0.0      0.0
+  total (analysis)        2105.9   2145.5   (expand and fallback_clone are inside resolve)
+== stdlib/std/syntax.sta (3370 lines)
+open round trip 1996.2 ms; edit round trips best 1922.4 median 3510.2 ms; tokens alone 3.4 ms; hover best 0.1 ms; completion best 1.5 ms
+  phase (ms)          best-edit   median
+  parse                     12.6     13.0
+  config                     0.0      0.0
+  load                      77.6     82.3
+  import_errors              0.0      0.0
+  fallback_clone             0.0     18.3
+  expand                   803.4   1254.3
+  resolve                  919.9   1036.9
+  rebase                     0.1      0.1
+  definitions_resolved      11.9     12.1
+  check                    642.3    615.9
+  definitions               12.6     12.3
+  hover                     11.8     11.4
+  completion                85.9     84.7
+  between                    0.0      0.0
+  semantic                  36.2     37.1
+  keep_typed                37.4     38.5
+  store                      1.5      1.5
+  publish                    0.0      0.0
+  drop                       0.0      0.0
+  total (analysis)        1849.7   1949.0   (expand and fallback_clone are inside resolve)

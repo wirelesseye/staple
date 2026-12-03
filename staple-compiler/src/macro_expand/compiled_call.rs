@@ -141,6 +141,12 @@ pub trait MacroBackend: Send {
     /// the call to the interpreter (allowed only when strict compiled mode is
     /// off, as in the comparison harness).
     fn call(&mut self, call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>>;
+
+    /// A backend for retrying a resolution that panicked, which loses the
+    /// installed one. Without it, the retry starts a backend of its own.
+    fn retry(&self) -> Option<Box<dyn MacroBackend>> {
+        None
+    }
 }
 
 pub(crate) struct ActiveBackend {
@@ -158,6 +164,19 @@ pub(crate) fn take_backend() -> Option<ActiveBackend> {
 
 pub(crate) fn restore_backend(active: Option<ActiveBackend>) {
     ENGINE.with(|engine| *engine.borrow_mut() = active);
+}
+
+/// What to install for retrying a resolution if the installed backend is
+/// lost to a panic.
+pub(crate) fn retry_backend() -> Option<ActiveBackend> {
+    ENGINE.with(|engine| {
+        let engine = engine.borrow();
+        let active = engine.as_ref()?;
+        Some(ActiveBackend {
+            backend: active.backend.retry()?,
+            strict: active.strict,
+        })
+    })
 }
 
 /// Runs `f` with `backend` making the macro calls it takes on this thread.

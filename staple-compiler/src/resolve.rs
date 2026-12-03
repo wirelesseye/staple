@@ -1965,7 +1965,11 @@ impl NameResolver {
         let pre_expanded = self.pre_expanded;
         let macro_engine = self.macro_engine;
         let macro_build = self.macro_build.clone();
+        let retry = crate::macro_expand::compiled_call::retry_backend();
         let resolved = self.resolve_on_thread(program, true).or_else(|_| {
+            if retry.is_some() {
+                crate::macro_expand::compiled_call::restore_backend(retry);
+            }
             Self {
                 pre_expanded,
                 macro_engine,

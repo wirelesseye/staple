@@ -817,7 +817,7 @@ Update this section as you work (see "Rules for the implementor").
 | 12a. Language server profile | done | `dcd45a52` | One edit's analysis takes 1.5 s for a 3-line file and 1.8–3.4 s for larger ones (`macros.sta` 10.1 s, of which 8.5 s is the interpreter checking user macros before their first run). Every edit analyzes the whole program again, standard library included: the type check about 730 ms, the standard library's macro expansion about 270 ms, loading 110 ms, and copies kept for the next edit about 150 ms. Analysis runs on the message thread once per edit, with no debounce. Engine-independent hotspots: the type check, the completion index's per-pipe checker (`std/string.sta` 1.8 s), and quadratic result storing (`std/syntax.sta` 1.6 s). Hover and completion requests take under 3 ms. Profile patch and driver in `plans/lsp-profile/`. See Measurements and Findings. |
 | 12b. Language server: contained fixes | done | `2a98d941` | One edit's analysis now takes 1.3 s for a 3-line file and 1.4–1.6 s for larger ones (`std/syntax.sta` 3119 → 1379 ms, `std/string.sta` 3358 → 1597 ms; `macros.sta` unchanged at 9.8 s, its interpreter checks belong to task 13). Storing results is linear: the text change is computed once per edit and token positions come from a line index (`std/syntax.sta` 1588 → 1.4 ms). The completion index caches each pipe's items by owner, receiver type and bound scope (`std/string.sta` 1813 → 321 ms). The typed program is kept by reference instead of cloned, and the resolved program is only cloned when the type check fails (`check_recovering_or_return`); the program's trait implementations are shared (`Arc`). Edits are debounced (100 ms, at most 500 ms behind), and any request or other notification analyzes pending edits first. The recovery clones in `resolve_program_recovering` and the type check stay (see Findings). Language server tests: 160 passed, 1 of them new (`coalesces_quick_edits_and_analyzes_before_a_request`). Quick tier (`^(stdlib|examples)/`): workspace 2398 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 against task 12's baseline (rerun warm; the tier's own run timed out on 31 standard library inputs, see Findings); engines 60/60; ``could not be run as compiled code``: 0 inputs. See Measurements and Findings. |
 | 12c. Language server: the checked standard library | done | `3fed3c1c` | Part A only (the user's decision); Part B, checked dependency snapshots, becomes its own plan after task 13. Effect inference on `hello_world.sta` 298 → about 132 ms, under half: the passes iterate the functions in place instead of cloning them, the function-type refresh walks each function body once per pass instead of once from every place that reaches it, and it recomputes an expression's type only when that type is a function or a scheme. No dependency-order walk and no fused passes. A temporary debug switch ran the old refresh beside the new one and compared every typed table and the diagnostics: 3,940 checks over the workspace tests, no difference; removed before the commit. One edit's type check about 715 → 571 ms in the language server; a 3-line file's edit 1329 → 1217 ms. Quick tier (`^(stdlib|examples)/`): workspace 2398 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 (rerun warm; the tier's own run timed out on 24 standard library inputs, as in task 12b); engines 60/60. Full tier: workspace 2398 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2061 with the same 16 differences; ``could not be run as compiled code``: 0 inputs. See Measurements and Findings. |
-| 13. The language server | not started | | |
+| 13. The language server | done | | Decision 9. The language server expands with compiled code and never builds a library during analysis. A macro without a current library uses the newest one built for its stable key; without one, its invocations stay unexpanded, with an information diagnostic saying the macro is being compiled. A background thread builds what the last analysis lacked, 500 ms after the last edit, one library at a time. It skips a library the newest analysis no longer wants instead of cancelling on each edit. A build that built something or recorded a failure has the open documents analyzed again. A failed build is kept and reported at the macro until the files its diagnostics point into change. The macro server restarts before a load once it has loaded 64 libraries. "Newest library for this key" is a backend mode, not a new `MacroBackend` method (see Findings). One edit's analysis is under task 12a's times plus 10% for every file (`macros.sta` 10066 → 1797 ms); editing a standard library file costs about 550 ms more than in task 12c. Language server tests: 4 new. Quick tier (`^(stdlib|examples)/`): workspace 2402 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 (rerun warm; the tier's own run timed out on 32 inputs); closure check clean; engines 60/60. Full tier: workspace 2402 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 (rerun warm; 31 timeouts in the tier's own run); closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2061 with the same 16 differences; ``could not be run as compiled code``: 0 inputs. See Measurements and Findings. |
 | 14. The `O1` fault | not started | | |
 | 15. Language reference | not started | | |
 | 16. Close out | not started | | |
@@ -1065,6 +1065,28 @@ parentheses.
 
 `macros.sta`'s expansion also measured lower this run (8259 against 8700 ms);
 nothing in this task touches it.
+
+### Task 13: compiled macros in the language server
+
+Task 12a's method, with the profile patch applied by hand to the current
+server, after `staple check` had built each file's libraries with the same
+binary. Full output: `plans/lsp-profile/profile-builds.txt`. Times in ms, best
+edit; task 12a's limit (its time plus 10%) in parentheses.
+
+| Phase | `hello_world.sta` | `macros.sta` | `game_loop/main.sta` | `std/string.sta` | `std/syntax.sta` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Macro expansion | 268 | 834 | 266 | 821 | 803 |
+| Resolve | 379 | 948 | 383 | 940 | 920 |
+| Type check | 581 | 598 | 625 | 604 | 642 |
+| **Total** | **1209** (1653) | **1797** (11073) | **1332** (1970) | **2106** (3694) | **1850** (3431) |
+
+`macros.sta` no longer runs the interpreter's checks (8.7 s of expansion in
+task 12b). Each edit of `macros.sta` or a standard library file misses its
+closure libraries (and, for the standard library, its package library), so the
+analysis loads the newest ones, about 25 ms each; `macros.sta` loads 25. The
+medians are higher while a background build runs (`std/syntax.sta` 3510 ms).
+A new compiler binary rebuilds the standard library's macros: 55–62 s the
+first time, in the background.
 
 ## Findings
 
@@ -1877,6 +1899,40 @@ nothing in this task touches it.
   came from a function that cannot unwind (`quote_end`), so the server crashed
   instead of reporting the panic. It passed on the next two runs; the cause is
   not known.
+
+### Task 13
+
+- **Per-library staleness, not cancellation on each edit.** Cancelling the
+  build in progress whenever an edit arrived meant that, with edits a few
+  seconds apart, no build ever finished. Each analysis instead publishes the
+  libraries it lacks under a new version. A background build skips a library
+  only when a newer analysis has published and no longer lacks it, so a build
+  of a macro the user is not editing runs to the end.
+- **The newest library is a backend mode.** The expander still asks the
+  backend to prepare a library, and the analysis backend answers with the
+  newest library recorded for the stable key, or with the pending diagnostic.
+  No new `MacroBackend` method was needed. The trait gained `retry`, which the
+  resolver uses to reinstall a shared backend before its fallback pass; before,
+  a panic in the first pass lost the backend.
+- **The newest libraries are kept in memory only.** A server restart starts
+  with none, and libraries left by another compiler binary are never used,
+  since their fingerprints differ.
+- **A recorded failure is placed again when its files change.** A failed
+  build's diagnostics carry spans into the source. The record keeps a hash of
+  the files they point into. When an edit changes one of those files, the
+  analysis still reports the old diagnostics and wants the build again, which
+  moves them.
+- **A pending macro hides later phases' diagnostics.** Its invocations stay
+  unexpanded, so the type check would report what they leave behind. The
+  "while expanding macro" trailer is also suppressed for it.
+- **Each analysis loads its libraries again**, because templates are keyed to
+  the analysis's module numbers. This is why the server restarts every 64
+  loads and why editing a standard library file costs about 550 ms more than
+  in task 12c. Reusing a library's server handle when its templates are
+  unchanged would remove most of it.
+- **The tiers' expansion captures timed out** right after a new binary (31
+  and 32 standard library inputs), as in tasks 12b and 12c; the warm reruns
+  matched 232/232.
 
 ### To record
 
