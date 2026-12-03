@@ -604,6 +604,115 @@ Every edit type-checks the standard library again (about 730 ms). Design how
 analysis reuses the standard library's checked state between edits, and ask
 the user before implementing it.
 
+**Where the time goes.** After task 12b, a 3-line file's edit spends nearly
+all its 1.33 s on the standard library: loading 100 ms, macro expansion
+270 ms, the rest of resolution 100 ms, the type check 715 ms. The type check's
+phases (`hello_world.sta`, release, ms):
+
+| Phase | Time |
+| --- | ---: |
+| Collecting types, traits and implementations | 19 |
+| Seeding bindings and function types | 42 |
+| Checking items, module by module | 168 |
+| Checking the remaining functions | 57 |
+| Effect inference (`infer_effects`) | 298 |
+| Other inference and validation | 26 |
+| Building the typed module (`erase_aliases`) | 39 |
+| Ownership | 54 |
+| Coroutine plans | 1 |
+
+`infer_effects` walks every function body in the program four times: two
+passes for effect sets, two for state-cell identities. Each pass clones every
+function and takes about 70 ms, even when nothing changes.
+
+**Why a dependency can be checked once.** The rules are per package, and the
+standard library is one package among others:
+- an implementation must be in the package of its trait or its type (the
+  orphan rule);
+- a companion block for a nominal type must be in the type's package, a
+  blanket companion's package must declare one of its traits, and a
+  structural companion needs a component declared in its package
+  (`validate_companion_targets`, `validate_blanket_companions`);
+- a package never imports a package that depends on it.
+
+So checking a package gives the same result whatever is built on top of it.
+That holds for the standard library and for every other dependency.
+
+**What stands in the way.** Ids aren't stable between analyses. The loader
+inserts the entry module first and the standard library after it, as imports
+reach it. `ModuleId`s and `SyntaxId`s therefore depend on the user's files.
+The resolver numbers `TypeId`, `FunctionId` and the other ids in the same
+order. The checker is one whole-program pass, so its tables can't be resumed.
+Task 9 found the same thing when it tried to cache closure libraries' checks.
+
+**Part A: effect inference without repeated passes** (contained; helps every
+command, not only the language server).
+- Walk functions in dependency order (strongly connected components of the call
+  graph). Revisit a component only when a function it calls changed. Fuse the
+  effect and state-cell passes where their results allow.
+- Don't clone the function list on each pass.
+- Expected: effect inference 298 → about 100 ms. The diagnostics, effect sets
+  and state accesses stay exactly the same. The workspace tests and the
+  corpus are the check.
+
+**Part B: checked dependency snapshots** (structural).
+1. *Packages in dependency order.* The loader loads packages in the package
+   graph's dependency order, each package's modules together: the standard
+   library, then each dependency, then the edited package. A package loads as
+   a whole, or as its root module and everything it imports, so which of its
+   modules load doesn't depend on its dependents. (Today an import such as
+   `std.fs` from user code decides whether that module loads.) Every package
+   before the edited one then has `ModuleId`s and `SyntaxId`s that don't
+   depend on what comes after it.
+2. *Expansion and resolution in stages.* Each package is expanded and resolved
+   in that order, so the ids it allocates (syntax ids from expansion,
+   `TypeId`, `FunctionId`, symbol and trait ids) are a prefix too. A later
+   stage continues from the snapshot of the earlier ones.
+3. *The type check in stages.* `check_inner`'s phases take the set of modules
+   they add, so the checker can stop after any package and continue later
+   with the next. Effect inference covers only the added functions, because a
+   package never calls its dependents directly; dispatch and higher-order
+   calls use declared effect sets. Coherence and blanket-companion overlap
+   checks compare the added implementations against all of them. Ownership
+   and coroutine planning run per added function.
+4. *Snapshots in the language server.* The server keeps the checked prefix of
+   every package before the edited file's package. It is keyed by those
+   packages' fingerprints, which already hash open editor buffers (task 12),
+   and the active features. An edit clones the snapshot and runs only the
+   edited package and the packages after it. Editing a file in a dependency
+   makes the snapshot stop before that package; a workspace with several
+   local packages works the same way. A first version keeps one snapshot,
+   the longest valid prefix; one per level of the package graph can come
+   later. The CLI keeps the one-stage path.
+5. *Proving the two paths agree.* A debug switch runs both paths and compares
+   their diagnostics and typed tables, over the workspace tests' inputs and
+   the corpus.
+- Expected: about 1.1 s of a small file's 1.33 s goes. What stays is the user
+  modules' own work, plus cloning the snapshot (likely 50–100 ms, judging by
+  the 32 ms it takes to drop a typed program now).
+- Risks: the checker is about 28,000 lines with many whole-program tables, so
+  the stage split may change behavior subtly; step 5 is there to catch that.
+  A blanket or structural companion in a later package applies to types from
+  earlier ones by identity, so the later stage has to add it without changing
+  the earlier stages' results.
+- Size: four steps, each committed and verified on its own (loader;
+  expansion and resolution; the checker; the server and the comparison
+  switch).
+
+**Decision (the user's).** This task does Part A. Part B becomes its own
+plan, after task 13: it restructures loading, resolution and checking, and it
+has nothing to do with macros. Task 12b already put a small file under task
+13's limit (1.33 s against 1.65 s); Part A gives task 13 more room.
+
+**Part A's criteria.**
+- Effect inference takes at most half its current time on `hello_world.sta`
+  (298 ms).
+- Every function's effect set and state accesses, and every diagnostic, stay
+  the same: a debug check compares the new inference against the old one on
+  the workspace tests' inputs and the corpus, and is removed before the
+  commit.
+- The full tier passes as before.
+
 ### 13. The language server
 
 - Implement Decision 9:
