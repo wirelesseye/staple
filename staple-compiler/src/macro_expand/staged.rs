@@ -187,6 +187,69 @@ impl MacroExpander {
         Ok(cached)
     }
 
+    /// A hash of what a macro's library is built from: the macro's name and
+    /// the text of the items of its closure and of the macros they call,
+    /// without trivia, positions or ids. An edit elsewhere leaves it as it
+    /// was.
+    fn closure_inputs(
+        &mut self,
+        shell: &Program,
+        definition: &MacroDefinition,
+        closure: &MacroClosure,
+        wanted_items: &std::collections::BTreeSet<ItemId>,
+        compiled_only: &CompiledOnlyItems,
+    ) -> u64 {
+        use std::hash::{Hash, Hasher};
+        // Item ids follow the source's layout, so the units are hashed in an
+        // order of their own.
+        let mut hashes = Vec::new();
+        for id in wanted_items.iter().chain(&closure.macros_used) {
+            if let Some(hash) = self.unit_hash(shell, *id) {
+                hashes.push(hash);
+            }
+        }
+        for (module, item) in &compiled_only.items {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            shell.module_dotted_name(*module).hash(&mut hasher);
+            hash_item_text(&mut hasher, item);
+            hashes.push(hasher.finish());
+        }
+        hashes.sort_unstable();
+        hashes.dedup();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        definition.key.name.hash(&mut hasher);
+        shell
+            .module_dotted_name(definition.key.module)
+            .hash(&mut hasher);
+        hashes.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// The source hash of closure unit `id`, kept until the unit expands
+    /// again. The expansion it was taken from is kept with it, so a new
+    /// expansion can't be mistaken for it.
+    fn unit_hash(&mut self, shell: &Program, id: ItemId) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let indexed = self.closure.items.get(&id)?;
+        let expansion = indexed.group.clone();
+        if let Some((kept, hash)) = self.unit_hashes.get(&id)
+            && match (kept, &expansion) {
+                (None, None) => true,
+                (Some(kept), Some(expansion)) => Rc::ptr_eq(kept, expansion),
+                _ => false,
+            }
+        {
+            return Some(*hash);
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        shell.module_dotted_name(indexed.module).hash(&mut hasher);
+        self.closure
+            .for_each_in_group(id, |item| hash_item_text(&mut hasher, item));
+        let hash = hasher.finish();
+        self.unit_hashes.insert(id, (expansion, hash));
+        Some(hash)
+    }
+
     fn prepare_compiled_macro(
         &mut self,
         definition: &MacroDefinition,
@@ -218,6 +281,28 @@ impl MacroExpander {
         let extra_items = compiled_only.closure.clone();
         let mut wanted_items = closure.items.clone();
         wanted_items.extend(extra_items);
+        let entry_name = super::check_program::entry_function_name(&definition.declaration);
+        let entry = (definition.key.module, start, entry_name);
+        // Only a backend that can reuse a library asks for the hash.
+        let mut inputs = None;
+        if compiling {
+            let ready =
+                super::compiled_call::prepare_unchanged_library(&shell, &entry, &mut || {
+                    let hash = self.closure_inputs(
+                        &shell,
+                        definition,
+                        closure,
+                        &wanted_items,
+                        &compiled_only,
+                    );
+                    inputs = Some(hash);
+                    hash
+                });
+            if let Some(ready_ids) = ready {
+                self.prepared_macros.extend(ready_ids);
+                return Ok(());
+            }
+        }
         let mut groups = HashMap::new();
         for id in &wanted_items {
             if groups.contains_key(id) {
@@ -297,15 +382,15 @@ impl MacroExpander {
                 *module_items = parse_impls;
             }
         }
-        let entry_name = super::check_program::entry_function_name(&definition.declaration);
         let result = if compiling {
             let request = super::compiled_call::ClosureLibraryRequest {
                 program: &shell,
                 check_program,
                 templates,
-                entries: vec![(definition.key.module, start, entry_name)],
+                entries: vec![entry],
                 next_syntax_id: self.next_syntax_id,
                 program_time: program_started.elapsed(),
+                inputs,
             };
             super::compiled_call::prepare_compiled_library(request)
         } else {
@@ -948,5 +1033,15 @@ mod tests {
             "let a = wrap 1\n",
         ));
         assert!(!order.iter().any(|ready| ready == "wrap"), "{order:?}");
+    }
+}
+
+/// Feeds `item`'s text, without trivia, to `hasher`.
+fn hash_item_text(hasher: &mut impl std::hash::Hasher, item: &Item) {
+    use std::hash::Hash;
+    for token in item.syntax().tokens() {
+        if !token.kind.is_trivia() {
+            token.text.hash(hasher);
+        }
     }
 }

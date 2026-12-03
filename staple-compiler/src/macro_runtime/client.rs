@@ -53,6 +53,10 @@ pub struct MacroClient {
     load_limit: Option<usize>,
     /// Libraries the running server has loaded.
     loads_since_start: usize,
+    /// What the running server has loaded: each library's path, the
+    /// templates it was given and its handle. A library registered again
+    /// with the same templates reuses the handle.
+    server_libraries: Vec<(PathBuf, Vec<(usize, Syntax)>, u32)>,
 }
 
 /// How long the client spent starting servers and loading libraries.
@@ -62,6 +66,8 @@ pub struct ClientTimings {
     pub starts: Vec<Duration>,
     /// Each library load, the library's initialization included.
     pub loads: Vec<Duration>,
+    /// Libraries registered again that reused what the server had loaded.
+    pub reuses: usize,
 }
 
 impl MacroClient {
@@ -86,6 +92,7 @@ impl MacroClient {
             timings: ClientTimings::default(),
             load_limit: None,
             loads_since_start: 0,
+            server_libraries: Vec::new(),
         }
     }
 
@@ -161,6 +168,7 @@ impl MacroClient {
     }
 
     fn forget_server_handles(&mut self) {
+        self.server_libraries.clear();
         for library in &mut self.libraries {
             library.server_handle = None;
         }
@@ -576,6 +584,17 @@ mod unix {
                 return Ok(handle);
             }
             let registered = &self.libraries[library.0];
+            if self.process.is_some()
+                && let Some((_, _, handle)) =
+                    self.server_libraries.iter().find(|(path, templates, _)| {
+                        *path == registered.path && *templates == registered.templates
+                    })
+            {
+                let handle = *handle;
+                self.libraries[library.0].server_handle = Some(handle);
+                self.timings.reuses += 1;
+                return Ok(handle);
+            }
             let request = Message::Load {
                 path: registered.path.to_string_lossy().into_owned(),
                 templates: registered.templates.clone(),
@@ -595,7 +614,13 @@ mod unix {
             match reply {
                 Message::Loaded { library: handle } => {
                     self.loads_since_start += 1;
-                    self.libraries[library.0].server_handle = Some(handle);
+                    let registered = &mut self.libraries[library.0];
+                    registered.server_handle = Some(handle);
+                    self.server_libraries.push((
+                        registered.path.clone(),
+                        registered.templates.clone(),
+                        handle,
+                    ));
                     Ok(handle)
                 }
                 Message::Error {

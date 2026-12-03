@@ -1935,7 +1935,7 @@ pub(crate) fn expand_program_checked(
         }
     } else if check_mode.is_none() && check_program::check_before_run_enabled() {
         expander.check_before_run = true;
-        expander.program_shell = Some(program.clone());
+        expander.program_shell = Some(Arc::new(program.clone()));
     }
     if compiled_call::compiling() || expander.check_before_run {
         expander.compiled_only_items = stages.compiled.clone();
@@ -2310,6 +2310,9 @@ struct MacroExpander {
     closure: ClosureIndex,
     /// The closure of each macro whose invocation has needed one.
     macro_closures: HashMap<closure::ItemId, MacroClosure>,
+    /// Each closure unit's source hash, with the expansion it was taken
+    /// from, for `closure_inputs`.
+    unit_hashes: HashMap<closure::ItemId, (Option<Rc<Vec<Item>>>, u64)>,
     /// The declarations of the template overloads.
     template_items: HashSet<closure::ItemId>,
     /// The macro each declaration item defines.
@@ -2327,7 +2330,7 @@ struct MacroExpander {
     macros_failed: HashSet<MacroKey>,
     /// Pre-walk snapshot of `Program` used to build closure-only check
     /// programs and library manifests when a [`MacroBackend`] is active.
-    program_shell: Option<Program>,
+    program_shell: Option<Arc<Program>>,
     /// Whether a macro's closure is resolved and type-checked before the
     /// macro first runs, with no compiled engine making the calls.
     check_before_run: bool,
@@ -3289,6 +3292,7 @@ impl MacroExpander {
             use_kinds,
             closure,
             macro_closures: HashMap::new(),
+            unit_hashes: HashMap::new(),
             template_items: HashSet::new(),
             macro_by_item,
             helper_slots: HashMap::new(),
@@ -3297,7 +3301,7 @@ impl MacroExpander {
             stage_stack: Vec::new(),
             macros_ready: HashSet::new(),
             macros_failed: HashSet::new(),
-            program_shell: compiled_call::compiling().then(|| program.clone()),
+            program_shell: compiled_call::compiling().then(|| Arc::new(program.clone())),
             check_before_run: false,
             prepared_macros: HashSet::new(),
             compiled_only_items: Vec::new(),

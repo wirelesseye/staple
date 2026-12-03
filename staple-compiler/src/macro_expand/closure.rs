@@ -536,6 +536,28 @@ impl ClosureIndex {
         }
     }
 
+    /// Calls `f` with each item of the unit `id` as `group_of` would give
+    /// it, without copying an item that is still as written.
+    pub(super) fn for_each_in_group(&self, id: ItemId, mut f: impl FnMut(&Item)) {
+        let indexed = &self.items[&id];
+        match &indexed.group {
+            Some(group) => group.iter().for_each(f),
+            None => {
+                let Some(Some(written)) = self.raw[indexed.module.0].get(indexed.position) else {
+                    return;
+                };
+                match (written, indexed.part) {
+                    (Item::ExternBlock(_), Some(_)) => {
+                        // One binding of the block; the block is small, so it
+                        // is copied as `group_of` does.
+                        self.group_of(id).iter().for_each(f)
+                    }
+                    (written, _) => f(written),
+                }
+            }
+        }
+    }
+
     /// The unit that holds the declaration with syntax id `inner`.
     pub(super) fn unit_of(&self, inner: SyntaxId) -> Option<ItemId> {
         let unit = self.inner.get(&inner).copied().unwrap_or(inner);

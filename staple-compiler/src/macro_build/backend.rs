@@ -78,6 +78,9 @@ struct RecordedLibraries {
     /// fingerprint, and how many analyses have published theirs.
     wanted: HashSet<(String, cache::Fingerprint)>,
     version: u64,
+    /// The library a closure library's name had when the closure's source
+    /// hashed to the given value, while that library was current.
+    unchanged: HashMap<(String, u64), PathBuf>,
 }
 
 struct RecordedFailure {
@@ -170,8 +173,11 @@ impl CompiledMacroBackend {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
+        // Backends made in the same clock tick still get their own directory.
+        static BACKENDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let backend = BACKENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp_dir = std::env::temp_dir().join(format!(
-            "staple-macro-libs-{}-{nonce}",
+            "staple-macro-libs-{}-{nonce}-{backend}",
             std::process::id()
         ));
         std::fs::create_dir_all(&temp_dir).map_err(|error| {
@@ -290,6 +296,20 @@ impl CompiledMacroBackend {
         if let Some(record) = self.record() {
             let mut recorded = record.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             recorded.newest.insert(name.to_owned(), path.to_path_buf());
+        }
+    }
+
+    /// Notes `path` as current for closure library `name` while its closure's
+    /// source hashes to `inputs`.
+    fn note_unchanged(&self, name: &str, inputs: u64, path: &Path) {
+        if let Some(record) = self.record() {
+            let mut recorded = record
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            recorded
+                .unchanged
+                .insert((name.to_owned(), inputs), path.to_path_buf());
         }
     }
 
@@ -972,11 +992,12 @@ impl Drop for CompiledMacroBackend {
                 times.iter().sum::<Duration>().as_secs_f64() * 1e3 / times.len().max(1) as f64
             };
             eprintln!(
-                "  server: {} starts, {:.1}ms each; {} library loads, {:.1}ms each",
+                "  server: {} starts, {:.1}ms each; {} library loads, {:.1}ms each; {} reused",
                 timings.starts.len(),
                 mean(&timings.starts),
                 timings.loads.len(),
-                mean(&timings.loads)
+                mean(&timings.loads),
+                timings.reuses
             );
             for (name, (count, time)) in &stats.calls {
                 eprintln!(
@@ -1046,6 +1067,34 @@ impl MacroBackend for CompiledMacroBackend {
         Some(result)
     }
 
+    fn prepare_unchanged(
+        &mut self,
+        program: &Program,
+        entry: &(crate::ModuleId, SyntaxId, String),
+        inputs: &mut dyn FnMut() -> u64,
+    ) -> Option<Vec<SyntaxId>> {
+        // A build needs the exact library; an analysis may use one built
+        // from the same source.
+        let BuildMode::Analysis(record) = &self.mode else {
+            return None;
+        };
+        let entries = std::slice::from_ref(entry);
+        let name = closure_artifact_name(program, &entry_meta(program, entries));
+        let inputs = inputs();
+        let library_path = record
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unchanged
+            .get(&(name.clone(), inputs))
+            .filter(|path| path.is_file())
+            .cloned()?;
+        let manifest = LibraryManifest::read_beside(&library_path).ok()?;
+        self.load_manifest(program, &library_path, &manifest).ok()?;
+        self.note_library(&name, &library_path);
+        Some(vec![entry.1])
+    }
+
     fn prepare(
         &mut self,
         request: ClosureLibraryRequest<'_>,
@@ -1071,25 +1120,11 @@ impl CompiledMacroBackend {
         request: ClosureLibraryRequest<'_>,
     ) -> Result<Vec<SyntaxId>, Vec<Diagnostic>> {
         let started = Instant::now();
-        let mut macro_names = Vec::with_capacity(request.entries.len());
-        let mut entry_meta = Vec::with_capacity(request.entries.len());
-        for (module, decl_id, entry_name) in &request.entries {
-            let (name, span) = request
-                .program
-                .module(*module)
-                .syntax
-                .items
-                .iter()
-                .find_map(|item| match item {
-                    staple_syntax::Item::MacroDeclaration(decl) if decl.syntax.id == *decl_id => {
-                        Some((decl.name.clone(), decl.syntax.span.clone()))
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| (entry_name.clone(), Span::Compiler));
-            macro_names.push(name.clone());
-            entry_meta.push((*module, *decl_id, entry_name.clone(), name, span));
-        }
+        let entry_meta = entry_meta(request.program, &request.entries);
+        let macro_names: Vec<String> = entry_meta
+            .iter()
+            .map(|(_, _, _, name, _)| name.clone())
+            .collect();
 
         // Errors that aren't about the source are reported at the call.
         let internal = |message: String| vec![Diagnostic::new(Span::Compiler, message)];
@@ -1153,6 +1188,9 @@ impl CompiledMacroBackend {
             });
             if loaded {
                 self.note_library(&lib_name, &cached_path);
+                if let Some(inputs) = request.inputs {
+                    self.note_unchanged(&lib_name, inputs, &cached_path);
+                }
                 return Ok(request.entries.iter().map(|(_, id, _)| *id).collect());
             }
             bad_cache = true;
@@ -1308,6 +1346,9 @@ impl CompiledMacroBackend {
             self.entries.insert(decl_id, (handle, shim));
         }
         self.note_library(&lib_name, &dylib_path);
+        if let Some(inputs) = request.inputs {
+            self.note_unchanged(&lib_name, inputs, &dylib_path);
+        }
         drop(step);
 
         {
@@ -1533,6 +1574,31 @@ fn sanitize_artifact_component(text: &str) -> String {
             } else {
                 '_'
             }
+        })
+        .collect()
+}
+
+/// Each entry of a closure request with its macro's name and span.
+fn entry_meta(
+    program: &Program,
+    entries: &[(crate::ModuleId, SyntaxId, String)],
+) -> Vec<(crate::ModuleId, SyntaxId, String, String, Span)> {
+    entries
+        .iter()
+        .map(|(module, decl_id, entry_name)| {
+            let (name, span) = program
+                .module(*module)
+                .syntax
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    staple_syntax::Item::MacroDeclaration(decl) if decl.syntax.id == *decl_id => {
+                        Some((decl.name.clone(), decl.syntax.span.clone()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| (entry_name.clone(), Span::Compiler));
+            (*module, *decl_id, entry_name.clone(), name, span)
         })
         .collect()
 }

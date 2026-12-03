@@ -40,7 +40,10 @@ pub(super) struct ProgramSource {
 /// The compiled-macro state the server keeps between analyses.
 pub(super) struct MacroBuilds {
     backend: SharedBackend,
+    /// What the worker builds with, for running a build on the test's thread.
+    #[cfg(test)]
     config: MacroBuildConfig,
+    #[cfg(test)]
     record: LibraryRecord,
     jobs: Sender<BuildJob>,
     /// Receives a message each time a background build changed something.
@@ -99,7 +102,9 @@ impl MacroBuilds {
             .map_err(|error| format!("could not start the macro build thread: {error}"))?;
         Ok(Self {
             backend: SharedBackend(Arc::new(Mutex::new(backend))),
+            #[cfg(test)]
             config,
+            #[cfg(test)]
             record,
             jobs,
             finished,
@@ -239,6 +244,15 @@ impl MacroBackend for SharedBackend {
         request: ClosureLibraryRequest<'_>,
     ) -> Result<Vec<SyntaxId>, Vec<Diagnostic>> {
         self.lock().prepare(request)
+    }
+
+    fn prepare_unchanged(
+        &mut self,
+        program: &Program,
+        entry: &(ModuleId, SyntaxId, String),
+        inputs: &mut dyn FnMut() -> u64,
+    ) -> Option<Vec<SyntaxId>> {
+        self.lock().prepare_unchanged(program, entry, inputs)
     }
 
     fn call(&mut self, call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>> {

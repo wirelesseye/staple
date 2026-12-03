@@ -3659,6 +3659,24 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_outside_a_macro_uses_its_library_without_a_build() {
+        let (mut server, client, uri, root, name) = compiled_macro_server("unchanged_macro", 64);
+        let source = macro_source(&name, "$value");
+        analyze_text(&mut server, &client, &uri, &source);
+        assert_eq!(build_queued(&mut server), macros::BuildOutcome::Changed);
+        let diagnostics = analyze_text(&mut server, &client, &uri, &source);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        // The edit moves the macro and adds code it doesn't reach, so its
+        // library is used as it is and nothing is built.
+        let edited = format!("def double = (x: I32) => x * 2\n\n{source}");
+        let diagnostics = analyze_text(&mut server, &client, &uri, &edited);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(server.macros.as_mut().unwrap().take_queued().is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_macro_that_fails_to_build_reports_it_and_the_rest_is_analyzed() {
         let (mut server, client, uri, root, name) = compiled_macro_server("failing_macro", 64);
         let source = format!(

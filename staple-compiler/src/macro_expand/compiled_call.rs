@@ -83,6 +83,9 @@ pub struct ClosureLibraryRequest<'a> {
     pub next_syntax_id: usize,
     /// How long expanding the closure and building `check_program` took.
     pub program_time: std::time::Duration,
+    /// A hash of the closure's source, if `MacroBackend::prepare_unchanged`
+    /// asked for it.
+    pub inputs: Option<u64>,
 }
 
 /// A macro of a package library, with the entry the library exposes for it.
@@ -136,6 +139,19 @@ pub trait MacroBackend: Send {
         &mut self,
         request: ClosureLibraryRequest<'_>,
     ) -> Result<Vec<SyntaxId>, Vec<Diagnostic>>;
+
+    /// Makes available the library an earlier preparation made for a closure
+    /// with the same source, without building the request's check program.
+    /// `inputs` hashes the closure's source. `None` leaves the closure to
+    /// `prepare`.
+    fn prepare_unchanged(
+        &mut self,
+        _program: &Program,
+        _entry: &(ModuleId, SyntaxId, String),
+        _inputs: &mut dyn FnMut() -> u64,
+    ) -> Option<Vec<SyntaxId>> {
+        None
+    }
 
     /// Executes one macro call through compiled code. Returning `None` leaves
     /// the call to the interpreter (allowed only when strict compiled mode is
@@ -213,6 +229,19 @@ pub(super) fn prepare_compiled_library(
     let result = active.backend.prepare(request);
     ENGINE.with(|current| *current.borrow_mut() = Some(active));
     Some(result)
+}
+
+/// Makes available the library the backend has for a closure with the same
+/// source, if it has one. `inputs` hashes the closure's source.
+pub(super) fn prepare_unchanged_library(
+    program: &Program,
+    entry: &(ModuleId, SyntaxId, String),
+    inputs: &mut dyn FnMut() -> u64,
+) -> Option<Vec<SyntaxId>> {
+    let mut active = ENGINE.with(|engine| engine.borrow_mut().take())?;
+    let result = active.backend.prepare_unchanged(program, entry, inputs);
+    ENGINE.with(|current| *current.borrow_mut() = Some(active));
+    result
 }
 
 /// Runs the backend's pre-expansion phase, if compiled code is making calls.
