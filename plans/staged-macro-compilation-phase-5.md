@@ -816,7 +816,7 @@ Update this section as you work (see "Rules for the implementor").
 | 12. Switch the default | done | `2c899651` | Decision 6's targets met (B1–B3 7%, 10%, 4% over the interpreter; a cold closure library 1.86 s). Compiled code is the default for every command, `NameResolver` and the compiler's tests; `--macro-engine=interp` stays hidden. Package fingerprints hash in-memory edits (`Program::edited_sources`), settling tasks 11's and 11a's note; a failed package library is reported once, prefixed with the package; a command that builds the standard library's macros prints one line saying so. The 16 tests that failed under compiled code now expect it. The CLI's tests use the embedding server, the language server's tests its interpreter resolver, and the incremental tests count macro libraries. `compare-expansion.py` and `check-macro-closures.py` run with compiled code (`--macro-engine interp` for the interpreter) and build the standard library's macros once before their parallel runs; the closure check sets `STAPLE_CHECK_MACRO_CLOSURES` only for the interpreter. New expansion baseline: a compiled capture at this commit (the old one kept as `expansion-base-3534a88f`). Full tier: workspace 2397 passed, 0 failed; macro-library tests 29 passed, 0 failed; engines: the standard library 45/45, the rest 2045/2061 with 16 differences (one input and its difference fewer: the removed duplicate test part); ``could not be run as compiled code``: 0 inputs. Rerun after the script fixes, from an empty macro cache: expansion against `3534a88f` 216/232, the same 16 as task 11; closure check clean (232 inputs). See Findings. |
 | 12a. Language server profile | done | `dcd45a52` | One edit's analysis takes 1.5 s for a 3-line file and 1.8–3.4 s for larger ones (`macros.sta` 10.1 s, of which 8.5 s is the interpreter checking user macros before their first run). Every edit analyzes the whole program again, standard library included: the type check about 730 ms, the standard library's macro expansion about 270 ms, loading 110 ms, and copies kept for the next edit about 150 ms. Analysis runs on the message thread once per edit, with no debounce. Engine-independent hotspots: the type check, the completion index's per-pipe checker (`std/string.sta` 1.8 s), and quadratic result storing (`std/syntax.sta` 1.6 s). Hover and completion requests take under 3 ms. Profile patch and driver in `plans/lsp-profile/`. See Measurements and Findings. |
 | 12b. Language server: contained fixes | done | `2a98d941` | One edit's analysis now takes 1.3 s for a 3-line file and 1.4–1.6 s for larger ones (`std/syntax.sta` 3119 → 1379 ms, `std/string.sta` 3358 → 1597 ms; `macros.sta` unchanged at 9.8 s, its interpreter checks belong to task 13). Storing results is linear: the text change is computed once per edit and token positions come from a line index (`std/syntax.sta` 1588 → 1.4 ms). The completion index caches each pipe's items by owner, receiver type and bound scope (`std/string.sta` 1813 → 321 ms). The typed program is kept by reference instead of cloned, and the resolved program is only cloned when the type check fails (`check_recovering_or_return`); the program's trait implementations are shared (`Arc`). Edits are debounced (100 ms, at most 500 ms behind), and any request or other notification analyzes pending edits first. The recovery clones in `resolve_program_recovering` and the type check stay (see Findings). Language server tests: 160 passed, 1 of them new (`coalesces_quick_edits_and_analyzes_before_a_request`). Quick tier (`^(stdlib|examples)/`): workspace 2398 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 against task 12's baseline (rerun warm; the tier's own run timed out on 31 standard library inputs, see Findings); engines 60/60; ``could not be run as compiled code``: 0 inputs. See Measurements and Findings. |
-| 12c. Language server: the checked standard library | not started | | |
+| 12c. Language server: the checked standard library | done | | Part A only (the user's decision); Part B, checked dependency snapshots, becomes its own plan after task 13. Effect inference on `hello_world.sta` 298 → about 132 ms, under half: the passes iterate the functions in place instead of cloning them, the function-type refresh walks each function body once per pass instead of once from every place that reaches it, and it recomputes an expression's type only when that type is a function or a scheme. No dependency-order walk and no fused passes. A temporary debug switch ran the old refresh beside the new one and compared every typed table and the diagnostics: 3,940 checks over the workspace tests, no difference; removed before the commit. One edit's type check about 715 → 571 ms in the language server; a 3-line file's edit 1329 → 1217 ms. Quick tier (`^(stdlib|examples)/`): workspace 2398 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 (rerun warm; the tier's own run timed out on 24 standard library inputs, as in task 12b); engines 60/60. Full tier: workspace 2398 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2061 with the same 16 differences; ``could not be run as compiled code``: 0 inputs. See Measurements and Findings. |
 | 13. The language server | not started | | |
 | 14. The `O1` fault | not started | | |
 | 15. Language reference | not started | | |
@@ -1036,6 +1036,35 @@ Task 12a's method, same files and build settings. Full output:
 
 Task 12a's totals in parentheses. What is left is the whole-program type check
 and the standard library's expansion and loading, which task 12c takes on.
+
+### Task 12c: effect inference
+
+Effect inference's steps on `hello_world.sta`, release, from a temporary patch
+that timed each step of `infer_effects` (not kept). Times in ms.
+
+| Step | Before | After |
+| --- | ---: | ---: |
+| Effect passes (two rounds) | 23 + 20 | about 7 + 6 |
+| Function-type refresh after each round | about 75 each | about 31 each |
+| State-cell passes (two rounds) | 23 + 22 | about 9 + 7 |
+| Final pass (expression effects) | 54 | 40 |
+| **Total** | **about 298** | **about 132** |
+
+The refresh visits 29,063 expressions instead of 49,410 and recomputes 8,526
+types instead of 65,572.
+
+The language server, task 12a's method (the profile patch applied by hand to
+the current server; same files and build settings). Full output:
+`plans/lsp-profile/profile-effects.txt`. Times in ms, best edit; task 12b's in
+parentheses.
+
+| Phase | `hello_world.sta` | `macros.sta` | `game_loop/main.sta` | `std/string.sta` | `std/syntax.sta` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Type check | 571 (716) | 574 (709) | 585 (731) | 578 (702) | 569 (713) |
+| **Total** | **1217** (1329) | **9208** (9776) | **1292** (1432) | **1467** (1597) | **1261** (1379) |
+
+`macros.sta`'s expansion also measured lower this run (8259 against 8700 ms);
+nothing in this task touches it.
 
 ## Findings
 
@@ -1815,6 +1844,34 @@ and the standard library's expansion and loading, which task 12c takes on.
   the macro cache warm, all 232 inputs match. The warm-up that builds the
   standard library's macros before the parallel run didn't prevent it; not
   investigated here.
+
+### Task 12c
+
+- **Part A without the dependency-order walk.** The design proposed walking
+  functions by strongly connected components of the call graph and fusing the
+  effect and state-cell passes. Profiling showed the time was elsewhere:
+  every pass cloned every function, and the refresh after each effect round
+  walked a nested function's body from its top-level binding, from each
+  enclosing function and as a function of its own. Removing those got under
+  the criterion without changing the order of work, so the fixpoint is the
+  same computation.
+- **Walking a body once is safe.** The refresh reports a change only when it
+  replaced a type; a pass that reports none has left every type as it was, so
+  stopping there is still a fixpoint. The comparison switch checked that the
+  fixpoint reached is the same one.
+- **Only function and scheme types are refreshed.** The refresh replaces an
+  expression's type only with a function type or a scheme, so an expression
+  whose recorded type is neither is skipped before its type is recomputed.
+  That is most of the 57,000 fewer recomputations.
+- **The second effect round on `hello_world.sta`** comes from two
+  generic-call effect changes; the second round still runs and changes
+  nothing more.
+- **Left alone:** the final pass's `record_expression_effects` is quadratic in
+  nesting depth (40 ms here), and the check's other phases are unchanged.
+  Part B is what removes the standard library's share of all of them.
+- **The quick tier's expansion capture timed out on 24 standard library
+  inputs** right after the rebuild, as in task 12b; the warm rerun matched
+  232/232, and the full tier's own capture matched.
 - **One run of `a_panicking_macro_reports_its_message_from_compiled_code`
   aborted**: the macro's `__quote` found no quotation template 0, and the panic
   came from a function that cannot unwind (`quote_end`), so the server crashed

@@ -4678,6 +4678,10 @@ pub struct TypeChecker {
     /// (may move/drop it) rather than implicitly borrowing it.
     move_parameter_symbols: Arc<HashSet<SymbolId>>,
     synthesized_thunks: HashMap<SyntaxId, ResolvedFunction>,
+    /// Function bodies the current `refresh_function_value_types` pass has
+    /// walked. A body is reachable from its top-level binding, from its
+    /// enclosing function and as its own function; one walk is enough.
+    refreshed_bodies: HashSet<SyntaxId>,
     implicit_function_parents: HashMap<FunctionId, Option<FunctionId>>,
     /// `coro` body thunks checked against an expected `Coroutine{E}<T>`: the
     /// expected row is their declared effect set, an upper bound on the body,
@@ -9999,13 +10003,13 @@ impl TypeChecker {
         let effect_function_count = module.functions().len() + self.synthesized_thunks.len();
         for _ in 0..=effect_function_count {
             let mut updates = Vec::new();
-            let functions = module
-                .functions()
-                .iter()
-                .chain(self.synthesized_thunks.values())
+            let thunks = self
+                .synthesized_thunks
+                .values()
                 .cloned()
                 .collect::<Vec<_>>();
-            for function in &functions {
+            let functions = module.functions().iter().chain(&thunks);
+            for function in functions {
                 // An implementation member uses its trait method's complete
                 // effect set as its callable ABI even when this particular
                 // body exercises only a subset of those effects.
@@ -10062,13 +10066,13 @@ impl TypeChecker {
         // to explicitly annotated and recursive functions.
         for _ in 0..=effect_function_count {
             let mut changed = false;
-            let functions = module
-                .functions()
-                .iter()
-                .chain(self.synthesized_thunks.values())
+            let thunks = self
+                .synthesized_thunks
+                .values()
                 .cloned()
                 .collect::<Vec<_>>();
-            for function in &functions {
+            let functions = module.functions().iter().chain(&thunks);
+            for function in functions {
                 self.current_effect_function.set(Some(function.id));
                 *self.current_state_accesses.borrow_mut() = StateAccesses::default();
                 let target_parameters = self.parameter_positions(function.id);
@@ -10084,13 +10088,13 @@ impl TypeChecker {
             }
         }
 
-        let functions = module
-            .functions()
-            .iter()
-            .chain(self.synthesized_thunks.values())
+        let thunks = self
+            .synthesized_thunks
+            .values()
             .cloned()
             .collect::<Vec<_>>();
-        for function in &functions {
+        let functions = module.functions().iter().chain(&thunks);
+        for function in functions {
             let target_parameters = self.parameter_positions(function.id);
             self.current_effect_function.set(Some(function.id));
             *self.current_state_accesses.borrow_mut() = StateAccesses::default();
@@ -10389,8 +10393,12 @@ impl TypeChecker {
         }
     }
 
+    /// Refreshes function types once effects have changed, walking each
+    /// function body once. It returns false only if nothing changed, so every
+    /// node was checked against the final state.
     fn refresh_function_value_types(&mut self, module: &ResolvedModule) -> bool {
         let mut changed = false;
+        self.refreshed_bodies.clear();
         for function in module.functions() {
             if function.binding_annotation.is_none()
                 && function.result_annotation.is_none()
@@ -10427,14 +10435,12 @@ impl TypeChecker {
                 }
             }
         }
-        let bodies = module
-            .functions()
-            .iter()
-            .map(|function| function.body.clone())
-            .collect::<Vec<_>>();
-        for body in &bodies {
-            changed |= self.refresh_expression_function_types(module, body);
+        for function in module.functions() {
+            if self.refreshed_bodies.insert(function.body.syntax().id) {
+                changed |= self.refresh_expression_function_types(module, &function.body);
+            }
         }
+        self.refreshed_bodies.clear();
         changed
     }
 
@@ -10494,7 +10500,8 @@ impl TypeChecker {
     ) -> bool {
         let mut changed = match expression {
             Expression::Function(function) => {
-                self.refresh_expression_function_types(module, &function.body)
+                self.refreshed_bodies.insert(function.body.syntax().id)
+                    && self.refresh_expression_function_types(module, &function.body)
             }
             Expression::TypeApplication(value) => {
                 self.refresh_expression_function_types(module, &value.value)
@@ -10585,7 +10592,12 @@ impl TypeChecker {
             *retained = scheme.as_ref().clone();
             changed = true;
         }
-        if let Some(value_type) = self.refreshed_expression_type(module, expression)
+        // Only a function or scheme type is ever replaced, so skip refreshing
+        // any other.
+        if matches!(
+            self.expression_types.get(&expression.syntax().id),
+            Some(CheckedType::Function(_) | CheckedType::Forall(_))
+        ) && let Some(value_type) = self.refreshed_expression_type(module, expression)
             && matches!(
                 (
                     self.expression_types.get(&expression.syntax().id),
