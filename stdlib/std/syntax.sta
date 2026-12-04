@@ -1018,17 +1018,17 @@ pub def modifier_from_syntax = syntax: Syntax => Modifier :: match (__classify_m
 pub def type_body_from_syntax = syntax: Syntax => TypeBody :: match (__classify_type_body syntax == 0) {
     True => {
         let (_representation; underlying) = __type_body_parts syntax
-        __with_origin (AliasBody (type_from_syntax underlying), syntax)
+        AliasBody<Type> :: __with_origin (AliasBody (type_from_syntax underlying), syntax)
     },
     False => match (__classify_type_body syntax == 1) {
         True => {
             let (representation; underlying) = __type_body_parts syntax
-            __with_origin (WrapperBody (visibility_from_syntax representation, type_from_syntax underlying), syntax)
+            WrapperBody<Visibility, Type> :: __with_origin (WrapperBody (visibility_from_syntax representation, type_from_syntax underlying), syntax)
         },
         False => match (__classify_type_body syntax == 2) {
             True => {
                 let (representation; underlying) = __type_body_parts syntax
-                __with_origin (FromBody (visibility_from_syntax representation, type_from_syntax underlying), syntax)
+                FromBody<Visibility, Type> :: __with_origin (FromBody (visibility_from_syntax representation, type_from_syntax underlying), syntax)
             },
             False => OpaqueBody,
         },
@@ -1409,11 +1409,11 @@ def syntax_node_from_syntax = (tag: U64; syntax: Syntax) => SyntaxNode :: {
                 False => match (tag == 4) {
                     True => FatArrow,
                     False => match (tag == 5) {
-                        True => __with_origin (Parenthesized (__delimiter_contents syntax), syntax),
+                        True => Parenthesized<Syntax> :: __with_origin (Parenthesized (__delimiter_contents syntax), syntax),
                         False => match (tag == 6) {
-                            True => __with_origin (Bracketed (__delimiter_contents syntax), syntax),
+                            True => Bracketed<Syntax> :: __with_origin (Bracketed (__delimiter_contents syntax), syntax),
                             False => match (tag == 7) {
-                                True => __with_origin (Braced (__delimiter_contents syntax), syntax),
+                                True => Braced<Syntax> :: __with_origin (Braced (__delimiter_contents syntax), syntax),
                                 False => match (tag == 8) {
                                     True => item_from_syntax syntax,
                                     False => match (tag == 9) {

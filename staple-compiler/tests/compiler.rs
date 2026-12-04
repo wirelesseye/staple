@@ -6666,6 +6666,26 @@ let boxed: Boxed<I32> = Boxed.Value 42
 }
 
 #[test]
+fn written_product_takes_the_sum_alternative_its_constructor_expects() {
+    // `Sequence<T>` wraps `() | (first: T, rest: Sequence<T>)`. The expected
+    // result fixes `T`, and the written product takes the product
+    // alternative's element types: the literal is `I64`, and the element
+    // widens into the `Modifier` sum.
+    type_check(
+        r#"
+use std.syntax.*
+macro numbers: () -> Expr = () => {
+    let numbers: Sequence<I64> = Sequence (first: 1, rest: Sequence ())
+    let modifier = ModifierCall (namespace: Sequence (), name: Ident "identity", argument: None)
+    let modifiers: Sequence<Modifier> = Sequence (first: modifier, rest: Sequence ())
+    Expr :: parse_quote { 1 }
+}
+let value = numbers ()
+"#,
+    );
+}
+
+#[test]
 fn macro_modifier_namespace_and_construction() {
     type_check(
         r#"

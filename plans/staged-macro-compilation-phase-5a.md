@@ -386,7 +386,7 @@ through `MemLayout`.
   - a NaN with a payload;
   - escapes in `Char` and `String`;
   - nested products;
-  - `Option` of a product (it doesn't type-check today; see Findings).
+  - `Option` of a product.
 
 ### 3. `@derive_lift` and the impl rule
 
@@ -651,10 +651,27 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   parameters directly and an element that is itself a product is passed to
   its delegate as its elements.
 - **Products as sum payloads.** `Option<(U16, Bool)> :: Some (9u16, False)`
-  ("generic function conflicts with the expected type") and
-  `Result<I64, (U8, Bool)> :: (3u8, True)` don't type-check, on `main` as
-  here, so no test lifts an `Option` of a product. A lifted `Some (2u8, "x")`
-  still reads back under an `Option<(U8, String)>` ascription.
+  and `Option<U8> :: Some (2)` failed with "generic function conflicts with
+  the expected type" until `5caec861`, a fix on `main` that checks a written
+  product or parenthesized argument against the parameter the expected
+  result fixes. Merged here, it made six `__with_origin` calls in
+  `std.syntax` take the enclosing sum (`TypeBody`, `Syntax`) as their `T`, so
+  the compiled build of the standard library's macros failed ("syntax node
+  operand is not a boxed node"). Main doesn't build those macros, so only
+  this branch saw it. The six calls now ascribe their node type, as the
+  other `__with_origin` calls already pin theirs. The fix also broke
+  `Sequence (first: x, rest: ...)` in a macro body: it passed `Sequence`'s
+  sum `() | (first: T, rest: Sequence<T>)` as the product's expected type,
+  which gave the elements none, so `1` defaulted to `I32` and a
+  `ModifierCall` didn't widen to `Modifier`. Main checks macro bodies with
+  `Sequence<SyntaxNode>`, so its tests passed. A written product checked
+  against a sum now takes the sum's one product alternative with as many
+  elements, and the coercion reaches the sum afterward.
+  `Result<I64, (U8, Bool)>` still can't hold a bare product, which the fix
+  left alone. After the repair, the unscoped quick tier: workspace 2412
+  passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check
+  clean (232 inputs). Captured with the cache warm, the expansion gate
+  matched 231/232, the difference again `std/syntax.sta` gaining `Lift`.
 - **Literal types.** `True`, `False` and `None` have their own singleton types,
   so `(True, False)` or `const n = None` needs impls for those, not just for
   `Bool` and `Option`. `Some<T>` and `Ok<T>` have one too.
@@ -671,4 +688,4 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   print them. They cover every integer type's bounds, the special floats and
   NaN payloads by bits, escapes in `Char` and `String`, nested, named and
   slotted products, a twelve-element product, `Bool`, `Option` and `Result`
-  values of each alternative, and `()`.
+  values of each alternative, `Option` of a product, and `()`.

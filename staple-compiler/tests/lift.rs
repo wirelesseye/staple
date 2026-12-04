@@ -216,17 +216,21 @@ def parsed = () => Result<I64, Bool> :: Ok 5i64
 def failed = () => Result<I64, Bool> :: False
 def some_number = () => Option<U16> :: Some 9u16
 def no_number = () => Option<U16> :: None
+def some_pair = () => Option<(U16, Bool)> :: Some (9u16, False)
 macro lifted_sums: () -> Expr = () => Lift.lift (
     flag True, flag False, parsed (), failed (), some_number (), no_number (),
 )
+macro lifted_pair: () -> Expr = () => Lift.lift (some_pair ())
 
 let (on, off, good, bad, some, none) = (Bool, Bool, Result<I64, Bool>, Result<I64, Bool>, Option<U16>, Option<U16>) :: lifted_sums ()
 let result = (value: Result<I64, Bool>) => String :: match value { Ok number => "Ok ${number}", True => "error True", False => "error False" }
 let option = (value: Option<U16>) => String :: match value { Some number => "Some ${number}", None => "None" }
 println "${on:?} ${off:?} ${result good} ${result bad} ${option some} ${option none}"
+let pair = Option<(U16, Bool)> :: lifted_pair ()
+println (match pair { Some (number, flag) => "Some ${number} ${flag:?}", None => "None" })
 "#;
     assert_eq!(
         run(source),
-        "True False Ok 5 error False Some 9 None\n"
+        "True False Ok 5 error False Some 9 None\nSome 9 False\n"
     );
 }

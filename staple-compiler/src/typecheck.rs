@@ -13111,6 +13111,29 @@ impl TypeChecker {
                             None => expected,
                         }
                     }
+                    // A product written where a sum is expected, as the
+                    // `(first: x, rest: ...)` a `Sequence` is built from, is
+                    // checked against the sum's one product alternative with
+                    // as many elements, so its elements take that
+                    // alternative's types. The sum itself is reached by the
+                    // coercion afterward.
+                    Some(CheckedType::Sum(sum))
+                        if !product.elements.is_empty()
+                            && !product.elements.iter().any(|element| element.spread) =>
+                    {
+                        let mut alternatives = sum.alternatives.iter().filter(|alternative| {
+                            matches!(
+                                alternative.desugared(),
+                                CheckedType::Product(alternative)
+                                    if !alternative.variadic
+                                        && alternative.position_count() == product.elements.len()
+                            )
+                        });
+                        match (alternatives.next(), alternatives.next()) {
+                            (Some(alternative), None) => Some(alternative.desugared()),
+                            _ => expected,
+                        }
+                    }
                     _ => expected,
                 };
                 // Runs, so spreading a large array appends one run instead of
