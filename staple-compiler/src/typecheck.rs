@@ -229,6 +229,9 @@ pub enum StructuralTraitMethod {
     Default,
     Debug,
     Display,
+    /// `Lift` for a product whose elements all implement `Lift`, or a sum
+    /// whose alternatives all implement it.
+    Lift,
     Index,
     /// `Index` for a `Shared<T>` target, delegated to `Index T`.
     DerefIndex,
@@ -2344,6 +2347,12 @@ pub(crate) struct CheckedSemanticIds {
     /// The standard `Hasher.write_usize` companion, used to prefix a structural
     /// sum hash with its tag.
     pub hash_write_usize: Option<FunctionId>,
+    /// `std.syntax.Lift`, derived structurally for products and sums.
+    pub lift_trait: Option<TraitId>,
+    /// The `std.syntax` helpers a structural product `Lift` calls: one adds a
+    /// literal and an element's lifted text, the other reads the text back.
+    pub lift_append: Option<FunctionId>,
+    pub lift_finish: Option<FunctionId>,
     pub index_trait: Option<TraitId>,
     pub mutate_index_trait: Option<TraitId>,
     pub into_iterator_trait: Option<TraitId>,
@@ -2736,6 +2745,8 @@ pub struct TypedModule {
     into_iterator_trait: Option<TraitId>,
     iterator_trait: Option<TraitId>,
     hash_write_usize: Option<FunctionId>,
+    lift_append: Option<FunctionId>,
+    lift_finish: Option<FunctionId>,
     io_type: Option<TypeId>,
     reactive_type: Option<TypeId>,
     coroutine_type: Option<TypeId>,
@@ -3339,6 +3350,9 @@ impl TypedModule {
             eq_trait: self.resolved.standard_trait("Eq"),
             hash_trait: self.resolved.standard_trait("Hash"),
             hash_write_usize: self.hash_write_usize,
+            lift_trait: self.resolved.standard_trait("Lift"),
+            lift_append: self.lift_append,
+            lift_finish: self.lift_finish,
             index_trait: self.index_trait,
             mutate_index_trait: self.mutate_index_trait,
             into_iterator_trait: self.into_iterator_trait,
@@ -3784,6 +3798,7 @@ impl TypedModule {
             self.resolved.standard_trait("Eq"),
             self.resolved.standard_trait("Hash"),
             self.resolved.standard_trait("Default"),
+            self.resolved.standard_trait("Lift"),
             |value_type| self.is_copy_type(value_type),
             |value_type| self.is_debug_type(value_type),
             |trait_id, arguments| self.resolve_trait_obligation(trait_id, arguments),
@@ -3812,6 +3827,7 @@ impl TypedModule {
             self.resolved.standard_trait("Eq"),
             self.resolved.standard_trait("Hash"),
             self.resolved.standard_trait("Default"),
+            self.resolved.standard_trait("Lift"),
             |value_type| self.is_copy_type(value_type),
             |value_type| self.is_debug_type(value_type),
             |trait_id, arguments| self.resolve_trait_obligation(trait_id, arguments),
@@ -4325,6 +4341,7 @@ impl TypedModule {
             self.resolved.standard_trait("Eq"),
             self.resolved.standard_trait("Hash"),
             self.resolved.standard_trait("Default"),
+            self.resolved.standard_trait("Lift"),
             |value_type| self.is_copy_type(value_type),
             |value_type| self.is_debug_type(value_type),
             |trait_id, arguments| self.resolve_trait_obligation(trait_id, arguments),
@@ -4558,6 +4575,9 @@ pub struct TypeChecker {
     eq_trait: Option<TraitId>,
     hash_trait: Option<TraitId>,
     hash_write_usize: Option<FunctionId>,
+    lift_trait: Option<TraitId>,
+    lift_append: Option<FunctionId>,
+    lift_finish: Option<FunctionId>,
     index_trait: Option<TraitId>,
     mutate_index_trait: Option<TraitId>,
     into_iterator_trait: Option<TraitId>,
@@ -4811,6 +4831,13 @@ impl TypeChecker {
         self.eq_trait = module.standard_trait("Eq");
         self.hash_trait = module.standard_trait("Hash");
         self.hash_write_usize = standard_hash_function(&module, "write_usize");
+        self.lift_trait = module.standard_trait("Lift");
+        self.lift_append = module
+            .standard_syntax_value("__lift_append")
+            .and_then(|symbol| module.function_for_symbol(symbol));
+        self.lift_finish = module
+            .standard_syntax_value("__lift_finish")
+            .and_then(|symbol| module.function_for_symbol(symbol));
         self.index_trait = module.standard_trait("Index");
         self.mutate_index_trait = module.standard_trait("MutateIndex");
         self.into_iterator_trait = module.standard_trait("IntoIterator");
@@ -5011,6 +5038,8 @@ impl TypeChecker {
             into_iterator_trait: self.into_iterator_trait,
             iterator_trait: self.iterator_trait,
             hash_write_usize: self.hash_write_usize,
+            lift_append: self.lift_append,
+            lift_finish: self.lift_finish,
             io_type: self.io_type,
             reactive_type: self.reactive_type,
             coroutine_type: self.coroutine_type,
@@ -5915,6 +5944,7 @@ impl TypeChecker {
                 self.eq_trait,
                 self.hash_trait,
                 self.default_trait,
+                self.lift_trait,
                 |value_type| self.is_copy_with(value_type, &[]),
                 |value_type| {
                     self.debug_trait.is_some_and(|trait_id| {
@@ -5931,6 +5961,7 @@ impl TypeChecker {
                         StructuralTraitMethod::Display => "`Display` is derived structurally for this product type and cannot be implemented explicitly",
                         StructuralTraitMethod::Debug => "`Debug` is derived structurally for this product or sum type and cannot be implemented explicitly",
                         StructuralTraitMethod::Default => "`Default` is derived structurally for this product type and cannot be implemented explicitly",
+                        StructuralTraitMethod::Lift => "`Lift` is derived structurally for this product or sum type and cannot be implemented explicitly",
                         _ => "indexing and iteration traits are derived structurally for this type and cannot be implemented explicitly",
                     },
                 ));
@@ -18274,6 +18305,7 @@ impl TypeChecker {
             self.eq_trait,
             self.hash_trait,
             self.default_trait,
+            self.lift_trait,
             |value_type| self.is_copy_with(value_type, &bounds),
             |value_type| {
                 self.debug_trait.is_some_and(|trait_id| {
@@ -18429,6 +18461,7 @@ impl TypeChecker {
             self.eq_trait,
             self.hash_trait,
             self.default_trait,
+            self.lift_trait,
             |value_type| self.is_copy_with(value_type, &bounds),
             |value_type| {
                 self.debug_trait.is_some_and(|trait_id| {
@@ -26938,6 +26971,7 @@ pub(crate) fn structural_trait_arguments(
     eq_trait: Option<TraitId>,
     hash_trait: Option<TraitId>,
     default_trait: Option<TraitId>,
+    lift_trait: Option<TraitId>,
     is_copy: impl Fn(&CheckedType) -> bool,
     is_debug: impl Fn(&CheckedType) -> bool,
     resolve_obligation: impl Fn(TraitId, &[CheckedType]) -> Option<Vec<CheckedType>>,
@@ -26976,6 +27010,27 @@ pub(crate) fn structural_trait_arguments(
         };
         if available {
             return Some((vec![target.clone()], StructuralTraitMethod::Hash));
+        }
+        return None;
+    }
+    if Some(trait_id) == lift_trait {
+        let [target] = arguments else { return None };
+        let available = match target {
+            CheckedType::Sum(sum) => sum.alternatives.iter().all(|alternative| {
+                resolve_obligation(trait_id, std::slice::from_ref(alternative)).is_some()
+            }),
+            CheckedType::Product(product) => {
+                !product.variadic
+                    && product.spreads.is_empty()
+                    && product.runs.iter().all(|run| {
+                        resolve_obligation(trait_id, std::slice::from_ref(&run.element.value_type))
+                            .is_some()
+                    })
+            }
+            _ => false,
+        };
+        if available {
+            return Some((vec![target.clone()], StructuralTraitMethod::Lift));
         }
         return None;
     }

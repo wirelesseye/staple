@@ -152,61 +152,78 @@ pub trait Lift T {
 }
 ```
 
-- `Lift` lives in `std.syntax` and is compile-time only, like the syntax
-  types.
-- An impl writes the value without its type. The compiler adds the type
-  (decision 3).
-- The numeric impls write the literal's text and read it as an `Expr` through
+- `Lift` lives in `std.syntax`. The trait is an ordinary item, so user code
+  can import it to write impls and derive them. The standard library's impls
+  are `@compiled_only`: the interpreter can't run them, and only compiled code
+  calls `lift`.
+- An impl writes each literal with its type as a suffix (decision 4). The
+  compiler adds the constant's whole type around the result (decision 3).
+- The impls build the expression's text and read it as an `Expr` through
   `syntax_from_string`. `std.syntax` gets no integer or float node, so the set
-  of syntax node types stays as it is.
+  of syntax node types stays as it is. They don't use `quote` or
+  `parse_quote`, which an impl member or a `@compiled_only` helper can't use.
 
-### 3. The compiler writes the type, not `Lift`
+### 3. The compiler ascribes the type, and `Lift` writes suffixes
 
-**This changes Decision 9**, which has `Lift` write the ascription.
+**This changes Decision 9**, which has `Lift` write the ascription. Task 2
+changed it again (see Findings): an ascription alone doesn't type a literal
+everywhere.
 
-- `Lift` can't see whether a type was defaulted. A generic impl such as
-  `Option<T>` would also have to spell `T`, which a macro can't do in general.
-- Instead, the compiler wraps the lifted expression as `T :: lifted`, where
-  `T` is the initializer's type with every defaulted integer or float written
-  as `_`:
-  - `const P = (1u8, 2)` becomes `(U8, _) :: (1, 2)`;
+- The compiler wraps the lifted expression as `T :: lifted`, where `T` is the
+  initializer's type. The ascription gives a sum its type
+  (`Option<U8> :: None`, where `None` alone has type `None`). `Lift` writes a
+  product's names itself.
+- An ascription doesn't reach an operator's operands: `I8 :: 0 - 127 - 1`
+  and `F32 :: 1.0 / 0.0` don't type-check, and `Option<U8> :: Some (2)`
+  doesn't either. So `Lift` writes every integer and float literal with its
+  suffix, as today's folding does for a typed value: `0i8 - 127 - 1`,
+  `1.0f32 / 0.0f32`, `Some (2u8)`.
+- `Lift` can't see whether a type was defaulted. Where the initializer's type
+  was defaulted, the compiler writes `_` in the ascription and drops the
+  literal's suffix, so the constant keeps taking its type from where it is
+  used, as today (task 5):
+  - `const P = (1u8, 2)` becomes `(U8, _) :: (1u8, 2)`;
   - `const N = 5` stays `5`;
   - `const S = "a"` becomes `String :: "a"`.
-- A defaulted position keeps taking its type from where the constant is used,
-  as today.
 
 ### 4. How values are written
 
-Each value is written in the form that reads back as exactly that value:
+Each value is written in a form that reads back as exactly that value:
 
 | Value | Written as |
 |---|---|
-| Integer, `n >= 0` | Decimal, no suffix (the ascription types it). |
-| Integer, `n < 0` | `0 - (abs n - 1) - 1`, as today. |
-| Finite float whose shortest decimal reads back to the same bits | That literal. |
-| Any other float | `F32.from_bits N` or `F64.from_bits N`, resolved in the float's companion. |
-| Defaulted non-finite float | `1.0 / 0.0`, `-1.0 / 0.0` or `0.0 / 0.0`, as today. |
-| `Bool` | `True` or `False`. |
+| Integer, `n >= 0` | Decimal with the type's suffix: `255u8`. |
+| Integer, `n < 0` | `0 - (abs n - 1) - 1`, the zero with the suffix: `0i8 - 127 - 1`. |
+| Finite float | The `%.17g` (`F64`) or `%.9g` (`F32`) text the float's `Display` writes, with `.0` added when it has no `.` or exponent, and the suffix: `0.10000000000000001f64`, `2.0f64`, `1.0000000000000001e+300f64`. |
+| Infinity | `1.0f64 / 0.0f64` or `-1.0f64 / 0.0f64`. |
+| NaN, or negative zero | `F64.from_bits Nu64` or `F32.from_bits Nu32`, which keeps a NaN's sign and payload. |
+| `True`, `False`, `None` | The name. |
 | `Char`, `String` | The literal. |
-| `Option`, `Result` | `Some x`, `None`, `Ok x`, `Err x`. |
-| Products | `(a, b)` or `(x: a, y: b)`. |
-| A `wrap`/`from` type or a sum | Its constructor applied to its contents. |
+| `Some`, `Ok` | `Some (x)`, `Ok (x)`. |
+| Products | With their names and separators: `(x: 1i32, y: 2i32)`, `(a; b)`, `()`. |
+| Sums (`Bool`, `Option`, `Result`, ...) | The alternative the value holds. |
+| A `wrap`/`from` type | Its constructor applied to its contents. |
 
-The float row depends on `__f64_to_string` and `__f32_to_string` giving the
-shortest text that reads back to the same value. Task 2 checks this. If they
-don't, every typed non-integral float uses `from_bits`.
+The float text reads back exactly but isn't the shortest: `__f64_to_string`
+is `snprintf` with `%.17g`. A literal is still better than `from_bits`, which
+fixes the type and so can't take a defaulted type's place. Negative zero goes
+by bits because `-0.0f64` is `0.0 - 0.0`, positive zero (see Findings).
 
 ### 5. The first implementations
 
 Implementations of `Lift`:
 
 - every integer type, `USize` and `ISize` included;
-- `Bool`, `Char`, `F32`, `F64` and `String`;
-- `Option<T>` and `Result<T, E>` where the payloads are `Lift`;
-- structural products whose fields are all `Lift`, provided the same way
-  structural products get `Eq` today (task 2 finds out how);
-- `@derive_lift`, for a `wrap` or `from` type, a sum, or a bodyless
-  singleton. Every field must be `Lift`.
+- `Char`, `F32`, `F64` and `String`;
+- the singletons `True`, `False` and `None`, and `Some<T>` and `Ok<T>`, the
+  alternatives of `Bool`, `Option` and `Result`;
+- structural impls from the compiler, as `Eq`, `Hash` and `Debug` have: every
+  product whose elements are all `Lift`, named, slotted or of any length, and
+  every sum whose alternatives are all `Lift`. So `Bool`, `Option<T>` and
+  `Result<T, E>` need no impl of their own. As with the other structural
+  traits, an explicit `impl Lift` on a product or a sum is rejected;
+- `@derive_lift`, for a `wrap` or `from` type, or a bodyless singleton. Every
+  field must be `Lift`.
 
 The standard library writes its own impls by hand, as it does for its other
 derives. `List<T>` and the other collections are out of scope.
@@ -369,7 +386,7 @@ through `MemLayout`.
   - a NaN with a payload;
   - escapes in `Char` and `String`;
   - nested products;
-  - `Option` of a product.
+  - `Option` of a product (it doesn't type-check today; see Findings).
 
 ### 3. `@derive_lift` and the impl rule
 
@@ -377,7 +394,7 @@ through `MemLayout`.
 - Test:
   - a derived `wrap` type with a private constructor, lifted from another
     module (definition hygiene resolves the constructor);
-  - a derived sum;
+  - a sum of derived types, which lifts through the structural impl;
   - each rejected kind of type, including one that only has a rejected field.
 
 ### 4. Constant entries and libraries
@@ -394,7 +411,9 @@ through `MemLayout`.
 
 ### 5. Types
 
-- Decision 3's `_` positions and decision 10's default.
+- Decision 3's `_` positions, with the suffix dropped from the literals in
+  them, and decision 10's default. A defaulted NaN keeps `F64.from_bits`, so
+  it becomes an `F64`; list that in Findings if a constant has one.
 - Check that a defaulted constant still takes the type of each use.
 - Test that an annotation mismatch is the type checker's error at the
   initializer.
@@ -499,7 +518,7 @@ example against the compiler.
 | Task | Status | Commits | Notes |
 |---|---|---|---|
 | 1. A clean baseline | done | `c657eb21` | Full tier at `ebf815e0` (no compiler change since `60ff57a9`): workspace 2403 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 against the compiled baseline; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2061 with the same 16 differences; ``could not be run as compiled code``: 0 inputs. 131 constants in 39 inputs: the standard library's 42 (all in `std/number/types.sta`) and 89 in 38 test programs; the examples, the fixtures and the expansion corpus have none. Decision 8's fast path covers all 42 of the standard library's and 33 of the test programs' (23 fold, 10 are expected errors); 56 are computed (52 fold, 4 are expected errors). No constant breaks under decision 10, none uses `Bool`, and 8 fold to an `Option`. Inventory, with each constant's folded value today, in `plans/const-baseline/`. See Findings. |
-| 2. `Lift` and its implementations | not started | | |
+| 2. `Lift` and its implementations | done | | Quick tier, `--only` the constant inventory's inputs and `tests/lift.rs`: workspace 2409 passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check clean (232 inputs). The expansion gate first showed 44 timeouts: the changed standard library rebuilt its macros cold under every parallel capture. Captured again with the cache warm, it matched 231/232, and the one difference is `std/syntax.sta` gaining `Lift`. Engines: 39/45; the 6 differences are `tests/lift.rs`'s programs, which the interpreter rejects ("does not implement `Lift`"), as decision 1 expects. ``could not be run as compiled code``: 0 inputs. See Findings. |
 | 3. `@derive_lift` and the impl rule | not started | | |
 | 4. Constant entries and libraries | not started | | |
 | 5. Types | not started | | |
@@ -587,3 +606,69 @@ What changes for them:
 The classification is the script's, not the compiler's: decision 8's grammar
 over the initializer's tokens, with arithmetic that has a float operand
 counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
+
+### Task 2: `Lift`
+
+- **An ascription doesn't type a literal everywhere.** These fail to
+  type-check: `I8 :: 0 - 127 - 1` and `F32 :: -1.0 / 0.0` ("could not infer
+  all trait method arguments"), `I64 :: 0 - 9223372036854775807 - 1` (the
+  literal defaults to `I32`), and `Option<U8> :: Some (2)` ("generic function
+  conflicts with the expected type"), although `Option<I64> :: Some 7`
+  works. With suffixed literals every form checks, and the outer ascription
+  still turns `(1i32, (2i32; 3i32))` into `(x: I32, y: (a: I32; b: I32))`.
+  Decisions 3 and 4 now have `Lift` write suffixes and the compiler drop them
+  where a type was defaulted. Whether the checker should push an ascription
+  into operator operands, and why the parenthesized `Some (2)` differs from
+  `Some 2`, is not this phase's question.
+- **Float text.** `__f64_to_string` and `__f32_to_string` are `snprintf`
+  with `%.17g` and `%.9g` (`codegen/ir.rs:1616`). The text reads back to the
+  same bits but isn't the shortest (`0.1` prints as `0.10000000000000001`),
+  and an integral value has no `.` (`2`), which would read as an integer.
+  `Lift` adds `.0` where needed. The standard library can't parse a float, so
+  a shortest-text search isn't possible in Staple.
+- **Negating a float zero gives positive zero.** `impl Neg F64` is
+  `0.0 - value` (`std/number.sta:1046`), and `F32`'s likewise, so `-0.0f64`
+  and `-zero` are `+0.0` at run time. IEEE negation flips the sign. `Lift`
+  writes negative zero by its bits. The impl is unchanged here.
+- **Typed patterns on a generic sum alternative miscompile.** In
+  `impl<T, E ...> ... Result<T, E>`, the arm `error: E => f error` passes the
+  whole sum's representation where `E`'s belongs: "Call parameter type does
+  not match function signature" from LLVM, reproduced without `Lift` by a
+  `Describe` trait in a plain program. This is what ruled out a hand-written
+  `Result` impl; the structural impl avoids it.
+- **Products and sums are structural.** A first version had explicit impls
+  for products of two to eight elements, as `Parse` has, and wrote them
+  positionally for the ascription to rename. That left longer products out
+  and `Result` without an impl, so `Lift` became a structural trait like
+  `Eq`, `Hash` and `Debug`: `StructuralTraitMethod::Lift`, available on a
+  product when every element is `Lift` and on a sum when every alternative
+  is. A product's body writes its text from literal steps (`(`, each name
+  with `: `, `, ` or `; `, `)`) and each element's lifted expression, through
+  two `@compiled_only` functions in `std.syntax`, `__lift_append` and
+  `__lift_finish`. A sum's body switches on the tag and calls the
+  alternative's `lift`. One ABI detail: a unary trait method's product
+  parameter arrives as its elements, so the product body reads the
+  parameters directly and an element that is itself a product is passed to
+  its delegate as its elements.
+- **Products as sum payloads.** `Option<(U16, Bool)> :: Some (9u16, False)`
+  ("generic function conflicts with the expected type") and
+  `Result<I64, (U8, Bool)> :: (3u8, True)` don't type-check, on `main` as
+  here, so no test lifts an `Option` of a product. A lifted `Some (2u8, "x")`
+  still reads back under an `Option<(U8, String)>` ascription.
+- **Literal types.** `True`, `False` and `None` have their own singleton types,
+  so `(True, False)` or `const n = None` needs impls for those, not just for
+  `Bool` and `Option`. `Some<T>` and `Ok<T>` have one too.
+- **Where the code can go.** `quote` and `parse_quote` are refused in an impl
+  member ("only available in a macro body or compile-time helper") and in a
+  `@compiled_only` helper ("only available during macro expansion"), so the
+  impls build text: `Splice.splice` and `string_from_syntax` give a lifted
+  `Expr`'s text. A `@compiled_only` trait can't be imported by user code, so
+  `Lift` itself is ordinary.
+- **Untyped arguments.** `Lift.lift 0.1` and `Lift.lift (1, "two")` in a macro
+  are "could not infer all trait method arguments". The generated entries
+  need decision 10's defaulting before they call `Lift.lift` (task 5).
+- Tests: `tests/lift.rs`, six programs that lift values in a macro, run, and
+  print them. They cover every integer type's bounds, the special floats and
+  NaN payloads by bits, escapes in `Char` and `String`, nested, named and
+  slotted products, a twelve-element product, `Bool`, `Option` and `Result`
+  values of each alternative, and `()`.

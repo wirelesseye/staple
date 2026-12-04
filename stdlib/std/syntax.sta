@@ -4,7 +4,7 @@ use package.buffer.(Buffer, BufferHeader, unsafe_buffer_into_raw)
 use package.char.Char
 
 use package.result.(Result, Ok)
-use package.string.(String, string_from_shared_bytes_unchecked, string_shared_bytes)
+use package.string.(String, string_from_shared_bytes_unchecked, string_shared_bytes, ToString)
 use package.iterator.(Iterator, IntoIterator, FromIterator, IterStep)
 use package.iterator.IterStep.(Done, Yield)
 use package.default.(Default)
@@ -3368,3 +3368,177 @@ impl Clone SyntaxNode {
         node: Braced<Syntax> => Clone.clone.<Braced<Syntax>> node,
     }
 }
+
+/// A value that can be written as the syntax of an expression that evaluates
+/// to it, which is how a constant's value reaches the code that uses it.
+///
+/// `lift` writes each literal with its type, as a suffix, since an operator's
+/// operands don't take their type from an ascription around them. The
+/// compiler ascribes the constant's whole type to what `lift` returns, which
+/// gives a named or slotted product its names and a sum its type.
+pub trait Lift T {
+    /// Writes `value` as the syntax of an expression that evaluates to it.
+    lift: T -> Expr
+}
+
+/// Reads `text` as one expression.
+@compiled_only
+def lift_text = text: String => Expr :: match (Parse.parse_all.<Expr> (syntax_from_string text)) {
+    Ok value => value,
+    ParseError (message) => compile_error message,
+}
+
+/// The text of a lifted expression.
+@compiled_only
+def lift_source = value: Expr => String :: string_from_syntax (Splice.splice value)
+
+/// `callee (argument)`, with the argument parenthesized so it stays one
+/// operand whatever its precedence.
+@compiled_only
+def lift_call = (callee: String; argument: Expr) => Expr ::
+    lift_text (callee + " (" + lift_source argument + ")")
+
+/// A negative integer, written `0 - m - 1` with `m = -n - 1`, the zero carrying
+/// the type's suffix: a literal has no leading `-`, and subtracting one more
+/// keeps the smallest value of a narrow type spelled with a literal that fits.
+@compiled_only
+def lift_negative = (magnitude_minus_one: String; suffix: String) => Expr ::
+    lift_text ("0" + suffix + " - " + magnitude_minus_one + " - 1")
+
+/// A float. A finite value is a literal that reads back to the same value; an
+/// infinity is a division. A NaN is its bit pattern, which keeps its sign and
+/// payload, and so is negative zero, since negating a literal subtracts it from
+/// zero.
+@compiled_only
+def lift_float = (text: String; by_bits: Bool; infinite: Bool; negative: Bool; float_type: String; bits: String) => Expr :: {
+    let suffix = if (float_type == "F32") { "f32" } else { "f64" }
+    let bits_suffix = if (float_type == "F32") { "u32" } else { "u64" }
+    if (by_bits) {
+        lift_call ...(float_type + ".from_bits"; lift_text (bits + bits_suffix))
+    } else if (infinite) {
+        let one = if (negative) { "-1.0" } else { "1.0" }
+        lift_text (one + suffix + " / 0.0" + suffix)
+    } else if (String.contains text "." || String.contains text "e") {
+        lift_text (text + suffix)
+    } else {
+        lift_text (text + ".0" + suffix)
+    }
+}
+
+@compiled_only
+impl Lift I8 {
+    lift = value => if (value < 0) {
+        lift_negative ...(ToString.to_string (0 - (value + 1)); "i8")
+    } else {
+        lift_text (ToString.to_string value + "i8")
+    }
+}
+
+@compiled_only
+impl Lift I16 {
+    lift = value => if (value < 0) {
+        lift_negative ...(ToString.to_string (0 - (value + 1)); "i16")
+    } else {
+        lift_text (ToString.to_string value + "i16")
+    }
+}
+
+@compiled_only
+impl Lift I32 {
+    lift = value => if (value < 0) {
+        lift_negative ...(ToString.to_string (0 - (value + 1)); "i32")
+    } else {
+        lift_text (ToString.to_string value + "i32")
+    }
+}
+
+@compiled_only
+impl Lift I64 {
+    lift = value => if (value < 0) {
+        lift_negative ...(ToString.to_string (0 - (value + 1)); "i64")
+    } else {
+        lift_text (ToString.to_string value + "i64")
+    }
+}
+
+@compiled_only
+impl Lift ISize {
+    lift = value => if (value < 0) {
+        lift_negative ...(ToString.to_string (0 - (value + 1)); "isize")
+    } else {
+        lift_text (ToString.to_string value + "isize")
+    }
+}
+
+@compiled_only
+impl Lift U8 { lift = value => lift_text (ToString.to_string value + "u8") }
+
+@compiled_only
+impl Lift U16 { lift = value => lift_text (ToString.to_string value + "u16") }
+
+@compiled_only
+impl Lift U32 { lift = value => lift_text (ToString.to_string value + "u32") }
+
+@compiled_only
+impl Lift U64 { lift = value => lift_text (ToString.to_string value + "u64") }
+
+@compiled_only
+impl Lift USize { lift = value => lift_text (ToString.to_string value + "usize") }
+
+@compiled_only
+impl Lift F32 {
+    lift = value => lift_float ...(
+        ToString.to_string value;
+        F32.is_nan value || F32.to_bits value == 2147483648u32;
+        F32.is_infinite value;
+        value < 0.0;
+        "F32";
+        ToString.to_string (F32.to_bits value)
+    )
+}
+
+@compiled_only
+impl Lift F64 {
+    lift = value => lift_float ...(
+        ToString.to_string value;
+        F64.is_nan value || F64.to_bits value == 9223372036854775808u64;
+        F64.is_infinite value;
+        value < 0.0;
+        "F64";
+        ToString.to_string (F64.to_bits value)
+    )
+}
+
+@compiled_only
+impl Lift Char { lift = value => CharExpr value }
+
+@compiled_only
+impl Lift String { lift = value => StringExpr value }
+
+@compiled_only
+impl Lift True { lift = _ => lift_text "True" }
+
+@compiled_only
+impl Lift False { lift = _ => lift_text "False" }
+
+@compiled_only
+impl Lift None { lift = _ => lift_text "None" }
+
+@compiled_only
+impl<T where Lift T> Lift Some<T> { lift = value => lift_call ...("Some"; Lift.lift value.*) }
+
+@compiled_only
+impl<T where Lift T> Lift Ok<T> { lift = value => lift_call ...("Ok"; Lift.lift value.*) }
+
+// Products and sums have structural implementations. A product is written with
+// its names and separators; each element's text goes through the two functions
+// below. A sum lifts whichever alternative it holds.
+
+/// `text`, then `literal`, then the text of `value`.
+@compiled_only
+pub def __lift_append = (text: String; literal: String; value: Expr) => String ::
+    text + literal + lift_source value
+
+/// `text` and then `literal`, read as one expression.
+@compiled_only
+pub def __lift_finish = (text: String; literal: String) => Expr :: lift_text (text + literal)

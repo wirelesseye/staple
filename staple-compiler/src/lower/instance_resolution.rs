@@ -1222,6 +1222,7 @@ impl<'a> TraitSelectionContext<'a> {
             self.program.semantic_ids.eq_trait,
             self.program.semantic_ids.hash_trait,
             self.program.semantic_ids.default_trait,
+            self.program.semantic_ids.lift_trait,
             |value_type| self.is_copy(value_type),
             |value_type| {
                 self.program.semantic_ids.debug_trait.is_some_and(|debug| {

@@ -24,7 +24,7 @@ use super::{
 };
 use crate::specialization::{ArtifactRequestKey, CanonicalType, StructuralMethodKey};
 use crate::{
-    CheckedFunctionType, CheckedType, CheckedTypeElement, StructuralTraitMethod, TraitId,
+    CheckedFunctionType, CheckedType, CheckedTypeElement, FunctionId, StructuralTraitMethod, TraitId,
     TraitMethodId, infer_type_parameters,
 };
 
@@ -181,6 +181,13 @@ pub(super) fn expand_structural_method(
                 Err(diagnostic) => return Err(vec![diagnostic]),
             }
         }
+        StructuralTraitMethod::Lift => match structural_lift_body(program, &plan, &origin) {
+            Ok((body, selected_requests)) => {
+                requests.extend(selected_requests);
+                body
+            }
+            Err(diagnostic) => return Err(vec![diagnostic]),
+        },
         StructuralTraitMethod::Debug | StructuralTraitMethod::Display => {
             match structural_debug_body(program, &plan, &origin) {
                 Ok((body, selected_requests)) => {
@@ -835,6 +842,136 @@ fn structural_debug_body(
         other => Err(Diagnostic::new(
             origin.span.clone(),
             format!("structural Debug requires a product or sum, got {other}"),
+        )),
+    }
+}
+
+/// A standard-library function called directly by a structural body: its
+/// planned instance, its type, and the closure request that interns it.
+fn standard_function_instance(
+    program: &LoweredProgram,
+    function: Option<FunctionId>,
+    origin: &Origin,
+    name: &str,
+) -> Result<(PlannedInstance, CheckedFunctionType, ClosureRequest), Diagnostic> {
+    let Some(function) = function else {
+        return Err(Diagnostic::new(
+            origin.span.clone(),
+            format!("standard `{name}` is missing from the lowered catalog"),
+        ));
+    };
+    let function_type = program
+        .functions
+        .get(function)
+        .map(|function| function.signature.clone())
+        .ok_or_else(|| {
+            Diagnostic::new(
+                origin.span.clone(),
+                format!("`{name}` function {} has no lowered template", function.0),
+            )
+        })?;
+    let resolved = program.resolve_instance_request(&InstanceResolutionRequest {
+        function,
+        origin: origin.clone(),
+        function_type: function_type.clone(),
+        substitutions: CallSubstitutions::default(),
+        evidence: None,
+        target: InstanceResolutionTarget::Root,
+    })?;
+    let planned = PlannedInstance {
+        key: resolved.key.clone(),
+        instance: None,
+        kind: LoweredInstanceDependencyKind::DirectCall,
+    };
+    let request = ClosureRequest::Instance {
+        resolved,
+        kind: LoweredInstanceDependencyKind::DirectCall,
+        origin: origin.clone(),
+        use_site: None,
+    };
+    Ok((planned, function_type, request))
+}
+
+/// `Lift` for a product (the product's text built from literal steps and each
+/// element's lifted expression, through two `std.syntax` helpers) or a sum
+/// (one delegate per alternative in tag order).
+fn structural_lift_body(
+    program: &LoweredProgram,
+    plan: &StructuralMethodPlan,
+    origin: &Origin,
+) -> Result<(StructuralBody, Vec<ClosureRequest>), Diagnostic> {
+    let (trait_id, method) =
+        standard_trait_method(program, program.semantic_ids.lift_trait, origin, "Lift")?;
+    let target = structural_argument(plan, 0, origin)?;
+    let mut requests = Vec::new();
+    let mut delegate = |value_type: &CheckedType, requests: &mut Vec<ClosureRequest>| {
+        let selected = select_concrete_trait_method(
+            program,
+            origin,
+            trait_id,
+            method,
+            std::slice::from_ref(value_type),
+        )?;
+        requests.push(selected.request);
+        Ok::<_, Diagnostic>(DebugDelegate {
+            value_type: value_type.clone(),
+            callee: selected.callee,
+            callee_type: selected.callee_type,
+        })
+    };
+    match &target {
+        CheckedType::Sum(sum) => {
+            let mut alternatives = Vec::new();
+            for alternative in &sum.alternatives {
+                alternatives.push(delegate(alternative, &mut requests)?);
+            }
+            Ok((StructuralBody::SumLift { alternatives }, requests))
+        }
+        CheckedType::Product(product) => {
+            let (append, append_type, append_request) = standard_function_instance(
+                program,
+                program.semantic_ids.lift_append,
+                origin,
+                "std.syntax.__lift_append",
+            )?;
+            let (finish, finish_type, finish_request) = standard_function_instance(
+                program,
+                program.semantic_ids.lift_finish,
+                origin,
+                "std.syntax.__lift_finish",
+            )?;
+            requests.push(append_request);
+            requests.push(finish_request);
+            let mut steps = vec![DebugStep::Write("(".to_string())];
+            for (index, element) in product.iter_positions().enumerate() {
+                if index != 0 {
+                    steps.push(DebugStep::Write(
+                        if product.slotted { "; " } else { ", " }.to_string(),
+                    ));
+                }
+                if let Some(name) = &element.name {
+                    steps.push(DebugStep::Write(format!("{name}: ")));
+                }
+                steps.push(DebugStep::Element {
+                    index,
+                    delegate: delegate(&element.value_type, &mut requests)?,
+                });
+            }
+            steps.push(DebugStep::Write(")".to_string()));
+            Ok((
+                StructuralBody::ProductLift {
+                    steps,
+                    append,
+                    append_type,
+                    finish,
+                    finish_type,
+                },
+                requests,
+            ))
+        }
+        other => Err(Diagnostic::new(
+            origin.span.clone(),
+            format!("structural Lift requires a product or sum, got {other}"),
         )),
     }
 }

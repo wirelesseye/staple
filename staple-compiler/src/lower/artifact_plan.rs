@@ -659,7 +659,8 @@ impl LoweredArtifactPlan {
                 visit(Function(callable_type));
                 match body {
                     StructuralBody::Unexpanded => {}
-                    StructuralBody::ProductDebug { steps, write: _ } => {
+                    StructuralBody::ProductDebug { steps, write: _ }
+                    | StructuralBody::ProductLift { steps, .. } => {
                         for step in steps {
                             match step {
                                 DebugStep::Write(_) => {}
@@ -668,6 +669,7 @@ impl LoweredArtifactPlan {
                         }
                     }
                     StructuralBody::SumDebug { alternatives }
+                    | StructuralBody::SumLift { alternatives }
                     | StructuralBody::ProductHash {
                         elements: alternatives,
                     }
@@ -1274,6 +1276,29 @@ pub(crate) enum StructuralBody {
         /// The per-alternative delegates in tag order.
         alternatives: Vec<DebugDelegate>,
     },
+    /// Product `Lift`: build the product's text from the recorded literal
+    /// steps and each element's lifted expression, then read it back as one
+    /// expression.
+    ProductLift {
+        /// The exact literal/element steps in order. Each element's delegate
+        /// is its `Lift.lift`.
+        steps: Vec<DebugStep>,
+        /// The `std.syntax` helper that adds a literal and an element's lifted
+        /// expression to the text.
+        append: PlannedInstance,
+        /// The concrete type of `append`.
+        append_type: CheckedFunctionType,
+        /// The `std.syntax` helper that adds the last literal and reads the
+        /// text as an expression.
+        finish: PlannedInstance,
+        /// The concrete type of `finish`.
+        finish_type: CheckedFunctionType,
+    },
+    /// Sum `Lift`: delegate the payload to the alternative's `Lift.lift`.
+    SumLift {
+        /// The per-alternative delegates in tag order.
+        alternatives: Vec<DebugDelegate>,
+    },
     /// Heterogeneous product `Index`: bounds trap, switch per element, coerce,
     /// merge.
     IndexSwitch {
@@ -1381,6 +1406,7 @@ impl StructuralMethodPlan {
                 }
             }
             StructuralBody::SumDebug { alternatives }
+            | StructuralBody::SumLift { alternatives }
             | StructuralBody::ProductHash {
                 elements: alternatives,
             }
@@ -1394,6 +1420,17 @@ impl StructuralMethodPlan {
             } => {
                 for delegate in alternatives {
                     visit_planned(&delegate.callee, visit);
+                }
+            }
+            StructuralBody::ProductLift {
+                steps, append, finish, ..
+            } => {
+                visit(PlannedCalleeRef::Instance(append));
+                visit(PlannedCalleeRef::Instance(finish));
+                for step in steps {
+                    if let DebugStep::Element { delegate, .. } = step {
+                        visit_planned(&delegate.callee, visit);
+                    }
                 }
             }
             StructuralBody::SumHash {
@@ -1434,6 +1471,7 @@ impl StructuralMethodPlan {
                 }
             }
             StructuralBody::SumDebug { alternatives }
+            | StructuralBody::SumLift { alternatives }
             | StructuralBody::ProductHash {
                 elements: alternatives,
             }
@@ -1447,6 +1485,17 @@ impl StructuralMethodPlan {
             } => {
                 for delegate in alternatives {
                     visit_planned_mut(&mut delegate.callee, visit);
+                }
+            }
+            StructuralBody::ProductLift {
+                steps, append, finish, ..
+            } => {
+                visit(PlannedCalleeRefMut::Instance(append));
+                visit(PlannedCalleeRefMut::Instance(finish));
+                for step in steps {
+                    if let DebugStep::Element { delegate, .. } = step {
+                        visit_planned_mut(&mut delegate.callee, visit);
+                    }
                 }
             }
             StructuralBody::SumHash {

@@ -1483,6 +1483,7 @@ fn structural_name(structural: StructuralTraitMethod) -> &'static str {
         StructuralTraitMethod::Default => "default",
         StructuralTraitMethod::Debug => "debug",
         StructuralTraitMethod::Display => "display",
+        StructuralTraitMethod::Lift => "lift",
         StructuralTraitMethod::Index => "index",
         StructuralTraitMethod::DerefIndex => "deref_index",
         StructuralTraitMethod::MutateIndex => "mutate_index",

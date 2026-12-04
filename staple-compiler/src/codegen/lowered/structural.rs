@@ -90,6 +90,39 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         Ok(())
     }
 
+    /// Calls one element's or alternative's `Lift.lift` delegate and returns
+    /// the `Expr` it built.
+    fn emit_lift_delegate(
+        &self,
+        delegate: &DebugDelegate,
+        value: BasicValueEnum<'context>,
+        name: &str,
+        span: &staple_syntax::Span,
+    ) -> CodeGenerationResult<BasicValueEnum<'context>> {
+        // A product argument is passed as its elements.
+        let values = match (&delegate.value_type, value) {
+            (CheckedType::Product(product), BasicValueEnum::StructValue(product_value)) => (0
+                ..product.iter_positions().count())
+                .map(|index| {
+                    self.backend
+                        .extract_product_element(product_value, index, "lift.argument")
+                })
+                .collect::<CodeGenerationResult<Vec<_>>>()?,
+            _ => vec![value],
+        };
+        let arguments =
+            self.backend
+                .build_trait_arguments(&delegate.callee_type, &values, span.clone())?;
+        let callee = self.planned_function(&delegate.callee, span)?;
+        self.backend
+            .builder
+            .build_direct_call(callee, &arguments, name)
+            .map_err(compiler_diagnostic)?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| Diagnostic::new(span.clone(), "Lift delegate has no result"))
+    }
+
     /// Calls one element's or alternative's `Eq.eq` delegate and reads its
     /// `Bool` result as an `i1`.
     fn emit_equality_delegate(
@@ -541,6 +574,125 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 self.backend.builder.position_at_end(merge);
                 self.structural_unit(span)?
             }
+            StructuralBody::ProductLift {
+                steps,
+                append,
+                append_type,
+                finish,
+                finish_type,
+            } => {
+                // A unary method's product parameter arrives as its elements.
+                let instance = |planned: &crate::PlannedInstance, name: &str| {
+                    planned
+                        .instance
+                        .and_then(|id| self.instances.get(&id))
+                        .copied()
+                        .ok_or_else(|| {
+                            Diagnostic::new(span.clone(), format!("missing {name} declaration"))
+                        })
+                };
+                let append = instance(append, "std.syntax.__lift_append")?;
+                let finish = instance(finish, "std.syntax.__lift_finish")?;
+                let mut text = self.backend.build_string_literal("").into();
+                let mut pending = String::new();
+                for step in steps {
+                    match step {
+                        DebugStep::Write(literal) => pending.push_str(literal),
+                        DebugStep::Element { index, delegate } => {
+                            let field = *values.get(*index).ok_or_else(|| {
+                                Diagnostic::new(span.clone(), "invalid structural Lift arguments")
+                            })?;
+                            let expression =
+                                self.emit_lift_delegate(delegate, field, "lift.element", span)?;
+                            let literal = self
+                                .backend
+                                .build_string_literal(&std::mem::take(&mut pending))
+                                .into();
+                            let arguments = self.backend.build_trait_arguments(
+                                append_type,
+                                &[text, literal, expression],
+                                span.clone(),
+                            )?;
+                            text = self
+                                .backend
+                                .builder
+                                .build_direct_call(append, &arguments, "lift.append")
+                                .map_err(compiler_diagnostic)?
+                                .try_as_basic_value()
+                                .basic()
+                                .ok_or_else(|| {
+                                    Diagnostic::new(span.clone(), "Lift append has no result")
+                                })?;
+                        }
+                    }
+                }
+                let literal = self.backend.build_string_literal(&pending).into();
+                let arguments =
+                    self.backend
+                        .build_trait_arguments(finish_type, &[text, literal], span.clone())?;
+                self.backend
+                    .builder
+                    .build_direct_call(finish, &arguments, "lift.finish")
+                    .map_err(compiler_diagnostic)?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| Diagnostic::new(span.clone(), "Lift finish has no result"))?
+            }
+            StructuralBody::SumLift { alternatives } => {
+                let [BasicValueEnum::StructValue(value)] = values.as_slice() else {
+                    return Err(Diagnostic::new(
+                        span.clone(),
+                        "invalid structural Lift arguments",
+                    ));
+                };
+                let Some(CheckedType::Sum(sum)) = plan.arguments.first() else {
+                    return Err(Diagnostic::new(span.clone(), "invalid structural Lift sum"));
+                };
+                let merge = self
+                    .backend
+                    .context
+                    .append_basic_block(function, "lift.merge");
+                let (unknown_tag, cases) =
+                    self.backend
+                        .begin_debug_sum(*value, alternatives.len(), span.clone())?;
+                let mut incoming = Vec::with_capacity(alternatives.len());
+                for (index, delegate) in alternatives.iter().enumerate() {
+                    self.backend.builder.position_at_end(cases[index]);
+                    let payload =
+                        self.backend
+                            .extract_sum_alternative(*value, sum, index, span.clone())?;
+                    let expression =
+                        self.emit_lift_delegate(delegate, payload, "lift.alternative", span)?;
+                    let lifted = self
+                        .backend
+                        .builder
+                        .get_insert_block()
+                        .expect("Lift case has a block");
+                    self.backend
+                        .builder
+                        .build_unconditional_branch(merge)
+                        .map_err(compiler_diagnostic)?;
+                    incoming.push((expression, lifted));
+                }
+                self.backend.builder.position_at_end(unknown_tag);
+                self.backend
+                    .builder
+                    .build_unreachable()
+                    .map_err(compiler_diagnostic)?;
+                self.backend.builder.position_at_end(merge);
+                let Some((first, _)) = incoming.first() else {
+                    return Err(Diagnostic::new(span.clone(), "structural Lift of an empty sum"));
+                };
+                let result = self
+                    .backend
+                    .builder
+                    .build_phi(first.get_type(), "lift.result")
+                    .map_err(compiler_diagnostic)?;
+                for (expression, block) in &incoming {
+                    result.add_incoming(&[(expression, *block)]);
+                }
+                result.as_basic_value()
+            }
             StructuralBody::IndexSwitch { elements, output } => {
                 let [
                     BasicValueEnum::StructValue(value),
@@ -718,6 +870,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     | crate::StructuralTraitMethod::Default
                     | crate::StructuralTraitMethod::Display
                     | crate::StructuralTraitMethod::Debug
+                    | crate::StructuralTraitMethod::Lift
                     | crate::StructuralTraitMethod::Index
                     | crate::StructuralTraitMethod::MutateIndex
                     | crate::StructuralTraitMethod::IntoIterator

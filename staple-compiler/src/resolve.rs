@@ -778,6 +778,9 @@ pub struct ResolvedModule {
     pipe_local_references: HashMap<SyntaxId, SymbolId>,
     trait_implementations: Vec<ResolvedTraitImplementation>,
     standard_traits: HashMap<String, TraitId>,
+    /// The public values of `std.syntax`, by name: the helpers compiled code
+    /// such as a structural `Lift` calls.
+    standard_syntax_values: HashMap<String, SymbolId>,
     checked_initialization_symbols: HashSet<SymbolId>,
     checked_initialization_reads: HashSet<SyntaxId>,
     mutable_symbols: HashSet<SymbolId>,
@@ -1427,6 +1430,11 @@ impl ResolvedModule {
 
     pub fn standard_trait(&self, name: &str) -> Option<TraitId> {
         self.standard_traits.get(name).copied()
+    }
+
+    /// A public value of `std.syntax` by name.
+    pub fn standard_syntax_value(&self, name: &str) -> Option<SymbolId> {
+        self.standard_syntax_values.get(name).copied()
     }
 
     pub fn requires_initialization_state(&self, symbol: SymbolId) -> bool {
@@ -2344,6 +2352,10 @@ impl NameResolver {
         if let Some(syntax) = self.standard_library_syntax {
             standard_traits.extend(self.interfaces[syntax.0].traits.clone());
         }
+        let standard_syntax_values = self
+            .standard_library_syntax
+            .map(|syntax| self.interfaces[syntax.0].values.clone())
+            .unwrap_or_default();
         let mut compile_time_bindings =
             analyze_compile_time_bindings(&program, &macro_analysis.helpers);
         for info in compile_time_bindings.values_mut() {
@@ -2550,6 +2562,7 @@ impl NameResolver {
             pipe_local_references: self.pipe_local_references,
             trait_implementations: self.trait_implementations,
             standard_traits,
+            standard_syntax_values,
             checked_initialization_symbols: HashSet::new(),
             checked_initialization_reads: HashSet::new(),
             mutable_symbols: self.mutable_symbols,
