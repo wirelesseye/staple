@@ -490,7 +490,7 @@ example against the compiler.
 
 | Task | Status | Commits | Notes |
 |---|---|---|---|
-| 1. A clean baseline | not started | | |
+| 1. A clean baseline | done | | Full tier at `ebf815e0` (no compiler change since `60ff57a9`): workspace 2403 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 against the compiled baseline; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2061 with the same 16 differences; ``could not be run as compiled code``: 0 inputs. 131 constants in 39 inputs: the standard library's 42 (all in `std/number/types.sta`) and 89 in 38 test programs; the examples, the fixtures and the expansion corpus have none. Decision 8's fast path covers all 42 of the standard library's and 33 of the test programs' (23 fold, 10 are expected errors); 56 are computed (52 fold, 4 are expected errors). No constant breaks under decision 10, none uses `Bool`, and 8 fold to an `Option`. Inventory, with each constant's folded value today, in `plans/const-baseline/`. See Findings. |
 | 2. `Lift` and its implementations | not started | | |
 | 3. `@derive_lift` and the impl rule | not started | | |
 | 4. Constant entries and libraries | not started | | |
@@ -514,4 +514,68 @@ example against the compiler.
 
 ## Findings
 
-None yet.
+### Task 1: the constants there are
+
+`plans/const-baseline/constants.jsonl` has one record per constant: where it
+is, its initializer, decision 8's classification, and what it folds to today
+(read from `staple expand --tree-dump`; plain `staple expand` prints the
+initializer unfolded, which task 11 needs to know). `consts.py` finds and
+classifies the constants and `fold.py` adds the folded values; both take the
+inputs as `name<TAB>path` lines. The test programs are
+`target/verify/test-sources`, which `verify.sh` dumps; the corpus comes from
+`dump_corpus_sources`.
+
+Where they are:
+
+- The standard library: 42, all in `std/number/types.sta`, all on the fast
+  path: integer `Min`, `Max` and `Bits`, and the float constants (literals, or
+  `from_bits N`).
+- The test programs: 89 in 38 programs, from `compiler.rs`,
+  `number_literals.rs`, `integer_operations.rs` and a few others. One is
+  block-level (`later`, `compiler.rs:13736`).
+- Outside the dumps: `staple-cli/src/compile.rs:1919` repeats the
+  reference's `fibonacci` example, and `lower.rs:17916` and `:27352` use
+  `const answer: I32 = 42`.
+- The examples, the fixtures and the expansion corpus: none.
+
+What changes for them:
+
+- **Decision 10 breaks nothing.** Only two computed or folded constants are
+  untyped: `fibonacci 10` (55) and `0o755` (493). Every other constant gets
+  its type from an annotation, a suffix or a function's result.
+- **Decision 11 changes wording only.** The five range errors stay errors:
+  `255u8 + 1u8`, `0u8 - 1u8`, `const Annotated: U8 = 0 - 1`, `0x7F_i8 + 1`
+  and `I8.Min - 1`. `number_literals.rs` asserts their "does not fit"
+  wording. No folding constant overflows at an intermediate step.
+- **`Bool` and nominal values.** No constant folds to `Bool`. Eight fold to an
+  `Option` (the `checked_*` members), so `Option`'s `Lift` impl is needed from
+  the start.
+- **Pointer width (decision 12) flips one test.** `USize.count_ones 255` is
+  rejected today ("cannot fold a pointer-width integer operation", asserted at
+  `integer_operations.rs:630`). Under decision 12 it folds to `8u32`, so that
+  test changes to expect the value.
+- **Other errors whose wording changes.** These come from the evaluator today:
+  - `const x = x + 1` ("recursed too deeply", `compiler.rs:13717`) becomes
+    decision 9's cycle error;
+  - `const bad: I32 = await (coro { 1 })` ("not available during
+    compile-time macro evaluation", `compiler.rs:1396`) becomes whatever the
+    compiled path reports;
+  - `const f = () => 1` ("cannot be represented as a compile-time constant",
+    `compiler.rs:13692`) becomes a missing `Lift` impl for a function type.
+- **Mixed types.** `1u8 + 1u16`, `F32.Pi + F64.Pi` and
+  `const narrowed: F32 = F64.Pi` are already reported in the type checker's
+  words. Expect the same errors from type-checking the initializer.
+- **NaN bits.** `compiler.rs:13627` asserts the folded bits of the
+  reference's NaN examples, which are decision 13's test. On this host
+  (macOS arm64) today:
+  - `F64.sqrt (-1.0)` and `0.0 / 0.0` give the positive quiet NaN;
+  - `signaling + 1.0` keeps the payload, quieted (`…0561`);
+  - `F64.from_bits 18444492273895866368 * 2.0` keeps the sign.
+- **Typed floats are written as bits.** Today every typed float, `F32.Pi`
+  included, folds to `__f32_from_bits N` or `__f64_from_bits N`; only untyped
+  ones are written as literals. Decision 4 writes a literal where its text
+  reads back exactly, so the spelling changes for most typed floats.
+
+The classification is the script's, not the compiler's: decision 8's grammar
+over the initializer's tokens, with arithmetic that has a float operand
+counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
