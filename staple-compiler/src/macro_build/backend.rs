@@ -21,14 +21,14 @@ use super::MacroBuildConfig;
 use super::cache::{self, Destination, Placement};
 
 /// The IR pipeline for package libraries and their macro-mode objects, which
-/// are built once per fingerprint. Task 11 measured no call-time difference
-/// between `O0`, `O1` and `O2`, since a call's time goes to the wire and the
-/// host's syntax intrinsics. `O1` was chosen there and then reverted in task
-/// 12: with the standard library at `O1`, a sequence argument lost its
-/// elements partway through a run (two top-level `if`s were enough), most
-/// likely because optimized code keeps only derived pointers to objects the
-/// conservative stack scan then misses. Raise it only with that fixed.
-const PACKAGE_OPTIMIZATION: IrOptimization = IrOptimization::O0;
+/// are built once per fingerprint. `O1` makes the standard library's library
+/// about a quarter smaller and its macro-mode object a third smaller, at no
+/// cost in build time; calls are no faster, since a call's time goes to the
+/// wire and the host's syntax intrinsics. An earlier build saw a sequence
+/// argument lose its elements at `O1`. It no longer reproduces, even with
+/// frequent collections, and the collector already resolves interior
+/// pointers.
+const PACKAGE_OPTIMIZATION: IrOptimization = IrOptimization::O1;
 /// The IR pipeline for closure libraries, which are rebuilt after an edit to
 /// a macro's closure. `O1` made their codegen 25–35% slower and calls no
 /// faster.
