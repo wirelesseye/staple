@@ -828,7 +828,7 @@ Update this section as you work (see "Rules for the implementor").
 | 12b. Language server: contained fixes | done | `2a98d941` | One edit's analysis now takes 1.3 s for a 3-line file and 1.4–1.6 s for larger ones (`std/syntax.sta` 3119 → 1379 ms, `std/string.sta` 3358 → 1597 ms; `macros.sta` unchanged at 9.8 s, its interpreter checks belong to task 13). Storing results is linear: the text change is computed once per edit and token positions come from a line index (`std/syntax.sta` 1588 → 1.4 ms). The completion index caches each pipe's items by owner, receiver type and bound scope (`std/string.sta` 1813 → 321 ms). The typed program is kept by reference instead of cloned, and the resolved program is only cloned when the type check fails (`check_recovering_or_return`); the program's trait implementations are shared (`Arc`). Edits are debounced (100 ms, at most 500 ms behind), and any request or other notification analyzes pending edits first. The recovery clones in `resolve_program_recovering` and the type check stay (see Findings). Language server tests: 160 passed, 1 of them new (`coalesces_quick_edits_and_analyzes_before_a_request`). Quick tier (`^(stdlib|examples)/`): workspace 2398 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 against task 12's baseline (rerun warm; the tier's own run timed out on 31 standard library inputs, see Findings); engines 60/60; ``could not be run as compiled code``: 0 inputs. See Measurements and Findings. |
 | 12c. Language server: the checked standard library | done | `3fed3c1c` | Part A only (the user's decision); Part B, checked dependency snapshots, becomes its own plan after task 13. Effect inference on `hello_world.sta` 298 → about 132 ms, under half: the passes iterate the functions in place instead of cloning them, the function-type refresh walks each function body once per pass instead of once from every place that reaches it, and it recomputes an expression's type only when that type is a function or a scheme. No dependency-order walk and no fused passes. A temporary debug switch ran the old refresh beside the new one and compared every typed table and the diagnostics: 3,940 checks over the workspace tests, no difference; removed before the commit. One edit's type check about 715 → 571 ms in the language server; a 3-line file's edit 1329 → 1217 ms. Quick tier (`^(stdlib|examples)/`): workspace 2398 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 (rerun warm; the tier's own run timed out on 24 standard library inputs, as in task 12b); engines 60/60. Full tier: workspace 2398 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2061 with the same 16 differences; ``could not be run as compiled code``: 0 inputs. See Measurements and Findings. |
 | 13. The language server | done | `0f822250`, `939cb8a7` | Decision 9. The language server expands with compiled code and never builds a library during analysis. A macro without a current library uses the newest one built for its stable key; without one, its invocations stay unexpanded, with an information diagnostic saying the macro is being compiled. A background thread builds what the last analysis lacked, 500 ms after the last edit, one library at a time. It skips a library the newest analysis no longer wants instead of cancelling on each edit. A build that built something or recorded a failure has the open documents analyzed again. A failed build is kept and reported at the macro until the files its diagnostics point into change. The macro server restarts before a load once it has loaded 64 libraries. "Newest library for this key" is a backend mode, not a new `MacroBackend` method (see Findings). One edit's analysis is under task 12a's times plus 10% for every file (`macros.sta` 10066 → 1350 ms) and within about 125 ms of task 12c: an analysis uses a closure's library without building its check program when the closure's source hashes as before (`MacroBackend::prepare_unchanged`), and the macro server reuses a library it has loaded. Language server tests: 5 new. Full tier: workspace 2403 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 (rerun warm; 9 timeouts in the tier's own run); closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2061 with the same 16 differences; ``could not be run as compiled code``: 0 inputs. An earlier run failed `a_panicking_macro_reports_its_message_from_compiled_code` on a corrupt cached library (see Findings). See Measurements and Findings. |
-| 14. The `O1` fault | not started | | |
+| 14. The `O1` fault | in progress | | Reproduction: not reproduced. With package libraries at `O1`, these all passed: two top-level `if`s with a later `if`; Phase 4's two-engine test input; the 232-input expansion corpus (232/232); the same with a collection on every allocation (the test input passed and `macros.sta`'s `bind` ran out of time); and the corpus with a 4 KiB collection floor (232/232; `macros.sta` matches the interpreter). The collector has resolved interior pointers since before the fault was seen, so the derived-pointer theory doesn't apply as stated. Next, if the user chooses: reproduce at Phase 4's commit and bisect. See Findings. |
 | 15. Language reference | not started | | |
 | 16. Close out | not started | | |
 
@@ -1987,6 +1987,26 @@ Without the macro server's reuse of loaded libraries, edits took 1271 ms
 - **The tiers' expansion captures timed out** right after a new binary (31,
   32 and 9 standard library inputs), as in tasks 12b and 12c; the warm reruns
   matched 232/232.
+
+- **Task 14: the `O1` fault doesn't reproduce.** The setup was package
+  libraries at `O1` (`PACKAGE_OPTIMIZATION`), run on the current tree. The
+  inputs were a program with two top-level `if`s and a later `if`, the input
+  of Phase 4's two-engine test (`a_single_file_expands_the_same_with_either_engine`),
+  and the 232-input expansion corpus. All passed and the corpus matched
+  232/232. For forced collections, `gc.ll` was edited locally:
+  - With a collection on every allocation, the test input passed. `macros.sta`'s
+    `bind` call ran past 600 s; the cost is quadratic, not a hang.
+  - With the collection floor lowered from 1 MiB to 4 KiB, the corpus matched
+    232/232 and `macros.sta` gave the interpreter's tree.
+
+  The built library was checked to hold the lowered threshold.
+- **The derived-pointer theory doesn't fit the collector.** Marking has
+  resolved a pointer anywhere from a payload's start through one past its end
+  since `7ba7dfcc` (October), and `setjmp` spills registers before the stack
+  scan. Both predate the fault. `gc.ll` hasn't changed since Phase 4 saw it.
+  So either one of the 77 commits since then fixed it elsewhere (the macro
+  runtime, lowering or codegen), or it needs a condition the description
+  doesn't capture. Bisecting from Phase 4's commit would tell which.
 
 ### To record
 
