@@ -558,6 +558,32 @@ What Phase 3 leaves for this phase:
 ### Phase 5: switch over
 
 Breakdown and status: [`staged-macro-compilation-phase-5.md`](staged-macro-compilation-phase-5.md).
+
+**Status (2026-12-04): done.** Macros run as compiled code by default on the
+command line, in the language server and in the compiler's tests; the hidden
+`--macro-engine=interp` and `STAPLE_MACRO_ENGINE=interp` still reach the
+interpreter. The backend is in `staple_compiler::macro_build`. Warm B1–B3 are
+7%, 10% and 4% over the interpreter, a cold closure library builds in 1.86 s,
+and the cold standard library in about a minute. The language decisions are
+in: a macro's result type is inferred from its body as a function's is,
+`parse_quote` takes its type only from context, every macro parameter needs a
+type, macro code follows the ordinary rules, a modifier's explicit argument is
+the whole parenthesized group, and the compiled engine's wording is the
+wording. `if` is a template, `when` stays an ordinary macro, and the standard
+library uses `if`, `when`, `for` and `while` again; its derives stay
+hand-written. A build's prune keeps recently used libraries, so two builds of
+one package no longer break each other. The language server never builds a
+library during analysis: it uses the newest library a macro has, builds in
+the background 500 ms after the last edit, restarts its server after 64 loads,
+and reuses a closure's library while the closure's source is unchanged. An
+edit's analysis takes 1.2–1.6 s. The `O1` fault no longer reproduces, and
+package libraries are built at `O1` again. At the close the workspace tests
+pass, the closure check is clean, the expansion comparison matches 232/232
+against a compiled baseline, and the engine comparison matches the standard
+library 45/45 and 2045 of 2061 inputs overall, the rest being interpreter
+limits and wording listed in the breakdown's Findings. `Staple.md` describes
+compiled code as how macros run.
+
 The breakdown adds four things to this section:
 - the macro backend moves into `staple-compiler`, so the compiler's tests and
   the language server use the compiled engine too;
@@ -629,6 +655,43 @@ What Phase 4 leaves for this phase (details in its Findings):
 
 ### Phase 6: delete the interpreter
 
+What Phase 5 leaves for this phase:
+
+- **Where the interpreter is still reached with compiled code as the default.**
+  - `const` initializers are folded by the evaluator
+    (`expand_block_item_contents`); Decision 9 below replaces that.
+  - Template instantiation evaluates its quotation (`instantiate_template`),
+    as below.
+  - Argument matching builds the interpreter's `Value`s, and `record_call`
+    builds the `ArgTree` from them.
+  - The interpreter's static check (`validate_compile_time_code`) runs on
+    every expansion, once on the written syntax to record the contextual
+    types templates and `const` folding read
+    (`prepare_compile_time_evaluation`), and again on expanded syntax.
+  - A macro body that would reach the evaluator is refused instead
+    (`refuse_interpreter`), with ``could not be run as compiled code``; no
+    comparison input reports it.
+  - The language server falls back to the interpreter when it can't set up
+    macro builds, for example without a server binary, and its feature tests
+    (completion, definition, hover, semantic tokens and signature help, about
+    115 uses of `lsp::resolver()`) analyze with the interpreter.
+  - `--macro-engine=interp`, `STAPLE_MACRO_ENGINE`,
+    `compare-expansion.py capture --macro-engine interp` with the
+    interpreter's old baseline (`target/verify/expansion-base-3534a88f`), and
+    `check-macro-closures.py`'s interpreter mode, which sets
+    `STAPLE_CHECK_MACRO_CLOSURES`.
+- **Retiring `compare-engines.py`.** It compares the interpreter with compiled
+  code, so it has nothing to compare once the evaluator goes. Keep it while
+  templates and `const` folding move off the evaluator, since those are
+  compared against the interpreter. Then delete it with `--macro-engine`, drop
+  its two steps from `scripts/verify.sh`, and rely on the expansion comparison
+  against the compiled baseline, the closure check and the workspace tests.
+  Its 16 remaining differences are the interpreter's limits and wording, so
+  none carries over, and its ``could not be run as compiled code`` count goes
+  with `refuse_interpreter`.
+- `Staple.md` no longer says that integers have no width for dispatch; the
+  "Compile-time evaluation supports …" paragraph is still there.
+
 What Phase 4 leaves for this phase:
 
 - Closure programs add the `@compiled_only` items after the build and keep
@@ -686,8 +749,8 @@ What Phase 4 leaves for this phase:
   stand-ins, which keep the syntax types compile-time only in normal builds.
 - Spec: replace the "Compile-time evaluation supports ..." paragraph and the
   remaining-limitations list in `Staple.md` with the phase rules. Remove the
-  statements about integers having no width for dispatch, and about ranges,
-  `to_list` and `List`/`String` collection being run-time only.
+  statements about ranges, `to_list` and `List`/`String` collection being
+  run-time only.
 - Expected size: most of the ~19k lines go away. Phase 3 and 4 code replaces
   part of it.
 
