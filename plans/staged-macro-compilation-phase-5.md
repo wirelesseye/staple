@@ -274,8 +274,9 @@ All of these were read from the source at `3534a88f`.
 11. **The `O1` fault is investigated but doesn't block the switch.** No
     optimization level made calls faster (Phase 4, task 11). So libraries stay
     at `O0` until the fault is found. The fault may be a collector bug that
-    optimized run-time code would hit too, so it gets a time-boxed
-    investigation of its own (task 14).
+    optimized run-time code would hit too, so it gets a bounded
+    investigation of its own (task 14), with stop conditions instead of a
+    fixed time.
 
 12. **The standard library uses `if` and `when` again, and its derives stay
     hand-written** (decided). This branch removed both to break stage cycles:
@@ -734,15 +735,24 @@ has nothing to do with macros. Task 12b already put a small file under task
 
 ### 14. The `O1` fault
 
-- Time-box to two days. Reproduce Phase 4's case: two top-level `if`s, then a
-  later `if` in `std.number.types` whose `Sequence` argument loses its elements,
-  with the standard library's package library at `O1`.
-- Check the derived-pointer theory: does optimized code keep only an interior
-  pointer to a live object across a collection? If so, the collector's stack scan
-  needs to accept interior pointers. Normal optimized builds would need that too,
-  so fix it as its own change, with a run-time test.
-- Record the result. If it is fixed, measure `O1` libraries again, and choose the
-  levels from those measurements.
+The investigation runs in checkpoints, each ending in a report to the user
+with a stop condition, not a fixed number of days.
+
+- **Reproduce.** Reproduce Phase 4's case: two top-level `if`s, then a later
+  `if` in `std.number.types` whose `Sequence` argument loses its elements, with
+  the standard library's package library at `O1`. If it isn't deterministic,
+  force a collection at every allocation. Stop if it doesn't reproduce at `O1`
+  with forced collections, and record the configurations tried.
+- **Test the derived-pointer theory.** Let the collector's stack scan accept
+  interior pointers, temporarily, and run the case again. If the fault goes,
+  find the call where optimized code keeps only an interior pointer to the
+  `Sequence` across a collection. If it stays, record what was ruled out and
+  stop; the user decides whether to go on.
+- **Fix it, if the theory holds.** Normal optimized builds need the same fix, so
+  it is its own change, with a run-time test: a program built at `O1` that holds
+  only an interior pointer to a live object across a collection. Then measure
+  `O1` libraries again, and choose the levels from those measurements.
+- Record the result either way.
 
 ### 15. Language reference
 
