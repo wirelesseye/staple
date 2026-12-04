@@ -289,7 +289,9 @@ These signatures describe the syntax emitted by the intrinsic macros, not the
 type of the compile-time syntax value that the emitted expression constructs.
 
 `parse_quote` uses its contextual type to choose the kind of syntax value its
-emitted expression constructs. Supported contexts are `SyntaxNode`, `Expr`,
+emitted expression constructs. The type comes only from that context: never
+from the call site, and never from the shape of the quoted fragment, even when
+the `parse_quote` is a macro's whole body. Supported contexts are `SyntaxNode`, `Expr`,
 `Type`, `Pattern`, `Item`, `Sequence<Item>`, `Comma`, `Equals`, `FatArrow`,
 `Visibility`, and the three delimited syntax types (`Parenthesized`,
 `Bracketed`, `Braced`) with any of their supported content shapes — never
@@ -308,6 +310,15 @@ untyped compile-time helper — is rejected the same way. This contextual
 selection is specific to `parse_quote`: wrapping a `quote` fragment in
 a type ascription or a typed binding does not reinterpret it, since `quote` always
 returns opaque `Syntax`.
+
+A macro that doesn't declare its result type gets one inferred from its body,
+as a function does, so `macro identity = expr: Expr => expr` returns `Expr`.
+An unannotated macro is valid exactly where the same unannotated function
+would be. A macro whose whole body is a `parse_quote` has nothing to infer its
+result from, so `macro next = value: Expr => parse_quote { $value + 1 }` is
+rejected: declare the result, as in
+`macro next: Expr -> Expr = value => parse_quote { $value + 1 }`, or ascribe
+the quotation, as in `macro next = value: Expr => Expr :: parse_quote { $value + 1 }`.
 
 A macro's declared or inferred result is also checked against its body: when
 that result is a concrete syntax type — `SyntaxNode`, `Expr`, `Type`,
@@ -340,16 +351,13 @@ inserts its elements. With a declaration after it on the same line, it is a
 visibility splice, as in `$visibility type Name`.
 
 A quotation whose result is `Syntax` splices tokens, so bare lists work
-anywhere in it. Where a quotation builds a typed tree, the interpreter supports
-bare lists in item lists, type-parameter lists and expressions. A
-type-parameter splice takes an `Ident` or a `Separated<Ident<String>, Comma>`.
-An expression quotation with a bare list is filled as tokens and then parsed,
-so `parse_quote { $callee $arguments }` applies the callee to each element of
-`arguments` in turn. Bare `Sequence` and `Separated` values in type and
-pattern positions report an interpreter error naming the position; compiled
-macros can splice their tokens there. Delimited values such as the product
-above work in the interpreter too. `...` after a splice is an ordinary spread
-token and requires an operand; `$name...` alone is an error.
+anywhere in it. A quotation that builds a typed tree is filled as tokens and
+then parsed, so bare lists work in item lists, type-parameter lists,
+expressions, types and patterns. A type-parameter splice takes an `Ident` or a
+`Separated<Ident<String>, Comma>`. `parse_quote { $callee $arguments }`
+applies the callee to each element of `arguments` in turn. `...` after a
+splice is an ordinary spread token and requires an operand; `$name...` alone
+is an error.
 
 ##### Parsing syntax with `Parse`
 
@@ -477,15 +485,11 @@ is used by explicit calls only.
 Compile-time `mut` parameters are passed by address, as they are at run time. A
 call such as `skip_one input` hands the callee the caller's own `mut` binding,
 so the callee's assignments are visible after the call, while passing an
-immutable binding to a `mut` parameter is rejected. In the interpreter, a
-postfix `?` on a `Result` yields the `Ok` payload, and any other value leaves the
-innermost compile-time function with that value; `return` likewise leaves the
-whole function rather than just its block. The check described in
-[Compile-time phases](#compile-time-phases) holds macro code to the ordinary
-rules, where `?` needs a `Try` value.
-Compile-time recursion, including the recursion of `Sequence` and `Separated`,
-shares the evaluation depth limit described in
-[Compile-time phases](#compile-time-phases).
+immutable binding to a `mut` parameter is rejected. Macro code follows the
+ordinary rules (see [Compile-time phases](#compile-time-phases)): `?` needs a
+`Try` value, and `return` leaves the whole function. Compile-time recursion,
+including the recursion of `Sequence` and `Separated`, is limited by the
+macro's stack (see [Compiled macro code](#compiled-macro-code)).
 
 Identifiers and calls may also be inspected, constructed, and changed as
 compile-time values:
@@ -801,22 +805,13 @@ contextual expression, type, pattern, item, and item-sequence quotation;
 scalar splices; plain item-list and expression splices and delimited comma lists; streaming `Parse`
 of syntax; and ordinary trait and companion calls, including iterator pipes.
 It also supports opaque item input through modifier macros and atomic visibility
-syntax. Bare lists in type and pattern positions,
-function-style item input, item inspection, and structured access to other
+syntax. Function-style item input, item inspection, and structured access to other
 expression forms remain future work.
 
-Compile-time trait calls select an implementation from the receiver value's
-shape (`Iterator.next iter`), or from an expected result type
-(`let value: T = Default.default ()`). Explicit `.<...>` arguments, generic
-bindings, and type ascriptions also supply dispatch types. Nominal values erase
-their type arguments; unbound arguments do not constrain implementation bounds.
-Integer and float values have no width for dispatch in the interpreter, so
-implementations for multiple widths are ambiguous. Ambiguous calls report the
-matching headers. Macro code is checked as ordinary code: the check described
-in [Compile-time phases](#compile-time-phases) resolves these calls with the
-ordinary implementation rules. A build that does not run the check diagnoses a
-missing implementation or an undetermined dispatch type when the macro
-evaluates it.
+Trait calls in macro code, such as `Iterator.next iter` or
+`let value: T = Default.default ()`, select their implementation by the
+ordinary rules, since macro code is checked and compiled as ordinary code (see
+[Compile-time phases](#compile-time-phases)).
 
 `Sequence<T>` implements `Iterator`, `IntoIterator`, `Default`, and
 `FromIterator`. Its iterator consumes elements in order. Iterate a `Separated`
@@ -941,21 +936,16 @@ quotation is a call:
   `Separated<T, S>` when their elements implement it, so splicing a value that
   is not syntax is a type error.
 
-The check assumes no result type for a macro that does not declare one, but
-when every parameter has a type its result must still be syntax that `Splice`
-accepts, as a declared result must. A `quote` result is `Syntax`, so such a
-macro needs no annotation. A `parse_quote`
-needs a type to parse as: declare the macro's result, as in
-`macro next: Expr -> Expr = value => parse_quote { $value + 1 }`, or ascribe the
-quotation, as in `macro next = value: Expr => Expr :: parse_quote { $value + 1 }`.
-Without either, the check reports `no trait implementation or matching bound is
-available`.
+A macro's result, declared or inferred, must be syntax that `Splice` accepts.
+A `quote` result is `Syntax`, so such a macro needs no annotation. A
+`parse_quote` needs a type to parse as: without one, the check reports
+`` `parse_quote` requires a contextual syntax type; annotate the binding, use
+`T :: expression`, or declare the macro's result type ``.
 
 A macro that the standard library doesn't define is checked this way before it
-first runs, under either engine, and a macro whose code fails the check does
-not run. The standard library's own macros are checked with the library. Setting
-`STAPLE_CHECK_MACRO_CLOSURES` to `0` turns the check off under the interpreter.
-The check does not change what macros do.
+first runs, and a macro whose code fails the check does not run. The standard
+library's own macros are checked with the library. The check does not change
+what macros do.
 
 #### Compile-time effects
 
@@ -969,8 +959,8 @@ file, reads standard input or draws operating-system randomness does. A macro
 reports a problem with `panic` or `compile_error`, which write to standard
 error.
 
-Foreign functions require no effects, so they are checked separately. When
-macros are compiled to native code, a macro is rejected if its code can reach:
+Foreign functions require no effects, so they are checked separately. A
+macro is rejected if its code can reach:
 
 - a foreign function the standard library doesn't declare, such as one a
   package binds itself with `extern "c"`;
@@ -981,13 +971,12 @@ Only code the macro can actually run counts, including functions it passes as
 values; a function nothing calls doesn't. The check runs when the macro's code
 is compiled, before any of it runs, and reports each function reached with the
 chain of calls from the macro, as in ``macro `m` reaches `std.fs.read_file`,
-which macro code can't use``. The interpreter that runs macros by default
-doesn't check this.
+which macro code can't use``.
 
 #### Compiled macro code
 
-When macros are compiled to native code, their code runs in a separate
-process, and each call is limited:
+Macros run as native code. The compiler builds each macro's code into a shared
+library, which runs in a separate process, and each call is limited:
 
 | Case | Diagnostic at the invocation |
 |---|---|
@@ -1013,6 +1002,11 @@ both are also cached under `macros/` in the user cache (`$XDG_CACHE_HOME/staple`
 else `~/.cache/staple`). A library is rebuilt when the macro code it holds, a
 dependency's macro code or the compiler changes, so a reinstalled compiler
 rebuilds them.
+
+The first build without a prebuilt standard library compiles the standard
+library's macros, which takes about a minute, and says so on standard error.
+Later builds reuse them. A package's own macro takes a second or two to build
+the first time it runs and again after an edit to the code it runs.
 
 #### `@track_caller` and `Location`
 
