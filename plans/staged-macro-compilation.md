@@ -290,7 +290,7 @@ expression at compile time is wanted later. Both should take the same path.
   (the positive quiet NaN for an operation on non-NaN operands). Host hardware
   differs: x86 produces a negative quiet NaN. Either `Lift` canonicalizes every
   NaN it writes, which loses the payload propagation the reference also
-  promises, or the promise is narrowed. Phase 6 decides.
+  promises, or the promise is narrowed. Phase 5a decides.
 - **Effects.** Decision 7 applies unchanged.
 - **Cost.** A `const` whose initializer is already a literal, or a reference to
   one, needs no build. The other compile-time expressions of a module are
@@ -298,7 +298,7 @@ expression at compile time is wanted later. Both should take the same path.
   libraries.
 
 The reference's `const` section changes with this: types, overflow, recursion
-and NaN bits. Phase 6 confirms or changes each point.
+and NaN bits. Phase 5a confirms or changes each point.
 
 ## Phases
 
@@ -653,21 +653,47 @@ What Phase 4 leaves for this phase (details in its Findings):
   of the file is still analyzed. Libraries are rebuilt in the background after
   edits, with debouncing. The old library is used until the new one is ready.
 
+### Phase 5a: compile-time evaluation
+
+Breakdown and status: [`staged-macro-compilation-phase-5a.md`](staged-macro-compilation-phase-5a.md).
+
+Apart from instantiating templates, folding `const` initializers is the only
+job the evaluator still does with compiled code as the default. This phase
+moves it to the path Decision 9 describes, while the interpreter is still there
+to compare against.
+
+- Add `Lift` to `std.syntax`, its implementations for the types `const` folds
+  today plus `Bool`, and `@derive_lift` for products and sums. Check the impl
+  rule: no `Lift` for a type with `Drop`, a resource, a pointer, a function or
+  a syntax type.
+- Generate one entry per `const` initializer, build a module's initializers
+  into one cached library, and skip the build for a literal initializer.
+  Replace the `eval_expression` call in `expand_block_item_contents` with a
+  server call.
+- Make a `const` a stage item: one that its own closure needs is a cycle error.
+- Add the trap-on-overflow build mode for these libraries, the error for a
+  layout query called from outside the standard library, and the target-width check for `USize`
+  and `ISize`.
+- Decide the NaN promise.
+- Every `const` in the standard library, the examples and the test corpus
+  folds to the same value under both paths, with the differences Decision 9
+  accepts listed. Update the reference's `const` section.
+
 ### Phase 6: delete the interpreter
 
 What Phase 5 leaves for this phase:
 
 - **Where the interpreter is still reached with compiled code as the default.**
   - `const` initializers are folded by the evaluator
-    (`expand_block_item_contents`); Decision 9 below replaces that.
+    (`expand_block_item_contents`); Phase 5a replaces that.
   - Template instantiation evaluates its quotation (`instantiate_template`),
     as below.
   - Argument matching builds the interpreter's `Value`s, and `record_call`
     builds the `ArgTree` from them.
   - The interpreter's static check (`validate_compile_time_code`) runs on
     every expansion, once on the written syntax to record the contextual
-    types templates and `const` folding read
-    (`prepare_compile_time_evaluation`), and again on expanded syntax.
+    types templates read (`prepare_compile_time_evaluation`; Phase 5a removes
+    `const` folding's use of them), and again on expanded syntax.
   - A macro body that would reach the evaluator is refused instead
     (`refuse_interpreter`), with ``could not be run as compiled code``; no
     comparison input reports it.
@@ -682,9 +708,10 @@ What Phase 5 leaves for this phase:
     `STAPLE_CHECK_MACRO_CLOSURES`.
 - **Retiring `compare-engines.py`.** It compares the interpreter with compiled
   code, so it has nothing to compare once the evaluator goes. Keep it while
-  templates and `const` folding move off the evaluator, since those are
-  compared against the interpreter. Then delete it with `--macro-engine`, drop
-  its two steps from `scripts/verify.sh`, and rely on the expansion comparison
+  templates move off the evaluator, since they are compared against the
+  interpreter (Phase 5a has already moved `const` folding). Then delete it
+  with `--macro-engine`, drop its two steps from `scripts/verify.sh`, and
+  rely on the expansion comparison
   against the compiled baseline, the closure check and the workspace tests.
   Its 16 remaining differences are the interpreter's limits and wording, so
   none carries over, and its ``could not be run as compiled code`` count goes
@@ -710,17 +737,8 @@ What Phase 4 leaves for this phase:
   each parameter (the `ArgTree` below), keeping `parse_quote`'s contextual
   parse. Every template expands token for token the same
   (`compare-expansion.py`).
-- **Compile-time evaluation (Decision 9).** Add `Lift` and its
-  implementations, generate one entry per `const` initializer, build a module's
-  initializers into one library, skip the build for literal initializers, and
-  replace the `eval_expression` call in `expand_block_item_contents` with a
-  server call. Add the trap-on-overflow build mode for these libraries and the
-  target-width check for `USize` and `ISize`. Every `const` in the standard
-  library, the examples and the test corpus folds to the same literal under
-  both paths, with the differences Decision 9 accepts listed. Update the
-  reference's `const` section.
-- Both land before the evaluator is removed, so each can be compared against
-  the interpreter.
+- Template instantiation lands before the evaluator is removed, so it can be
+  compared against the interpreter.
 
 - Remove `Value`, `ProductValue`, `SequenceValue`, `CompileType` and its
   helpers, compile-time trait dispatch (`macro_expand/traits.rs`), the
