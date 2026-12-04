@@ -14569,18 +14569,37 @@ impl TypeChecker {
                         },
                         _ => None,
                     };
-                    // A numeric literal has no type of its own until checked,
-                    // so when the expected result fixes the parameter it
-                    // fills, as in `let wide: Option<I64> = Some 5`, the
-                    // literal is checked against that instantiated parameter
-                    // instead of defaulting.
-                    let literal_expected_owned =
-                        match (&raw_callee_type, call.argument.as_ref(), expected) {
-                            (
-                                CheckedType::Function(function),
-                                Expression::Integer(_) | Expression::Float(_),
-                                Some(expected_result),
-                            ) if !function.is_slotted() && function.default.is_none() => {
+                    // A numeric literal or a written product has no type of
+                    // its own until checked, so when the expected result
+                    // fixes the parameter it fills, the argument is checked
+                    // against that instantiated parameter. The literal in
+                    // `let wide: Option<I64> = Some 5` or `Some (5)` then
+                    // takes `I64` instead of defaulting, and `Some (9u16,
+                    // False)` under `Option<(U16, Bool)>` is checked as
+                    // `(U16, Bool)` rather than as `(U16, False)`, which a
+                    // product does not widen to afterward. Other arguments
+                    // keep their own type and coerce into the parameter.
+                    let result_expected_owned =
+                        match (&raw_callee_type, expected) {
+                            (CheckedType::Function(function), Some(expected_result))
+                                if !function.is_slotted()
+                                    && function.default.is_none()
+                                    && match call.argument.as_ref() {
+                                        Expression::Integer(_) | Expression::Float(_) => true,
+                                        Expression::Product(_) => {
+                                            contains_type_parameter(&function.parameter)
+                                                && !matches!(
+                                                    function.parameter.as_ref(),
+                                                    CheckedType::Product(product)
+                                                        if product
+                                                            .iter_positions()
+                                                            .skip(1)
+                                                            .any(|field| field.default.is_some())
+                                                )
+                                        }
+                                        _ => false,
+                                    } =>
+                            {
                                 let mut substitutions = HashMap::new();
                                 infer_type_parameters_for_expected(
                                     &function.result,
@@ -14600,7 +14619,7 @@ impl TypeChecker {
                     let argument_expected = if call.spread {
                         None
                     } else {
-                        literal_expected_owned
+                        result_expected_owned
                             .as_ref()
                             .or(argument_expected_owned.as_ref())
                     };

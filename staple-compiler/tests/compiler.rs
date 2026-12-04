@@ -10189,9 +10189,9 @@ fn rejects_shared_equality_when_the_payload_is_not_eq() {
     let diagnostics = TypeChecker::new()
         .check(resolve(concat!(
             "use std.shared.(Shared)\n",
-            "use std.buffer.Buffer\n",
-            "let left: Shared<Buffer<I32>> = Shared (Buffer.with_capacity 1)\n",
-            "let right: Shared<Buffer<I32>> = Shared (Buffer.with_capacity 1)\n",
+            "type Token wrap I32\n",
+            "let left: Shared<Token> = Shared (Token 1)\n",
+            "let right: Shared<Token> = Shared (Token 2)\n",
             "let same: Bool = left == right\n",
         )))
         .expect_err_diagnostics("a payload without Eq must not make its Shared comparable");
@@ -16296,6 +16296,96 @@ fn expected_results_guide_generic_arguments() {
             .message
             .starts_with("generic function conflicts with the expected type")),
         "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn expected_results_guide_parenthesized_and_product_arguments() {
+    // A parenthesized literal or a written product argument is checked
+    // against the parameter the expected result fixes, like a bare literal.
+    type_check(concat!(
+        "let byte = Option<U8> :: Some (2)\n",
+        "let wide = Option<I64> :: Some (5000000000)\n",
+        "let real = Option<F32> :: Some (1.5)\n",
+        "def pair = () => Option<(U16, Bool)> :: Some (9u16, False)\n",
+        "def nested = () => Option<(U16, Bool)> :: Some ((9u16, False))\n",
+        "def numbers = () => Option<(I64, U8)> :: Some (5000000000, 255)\n",
+        "let annotated: Option<(U16, Bool)> = Some (1u16, True)\n",
+    ));
+
+    // The expected parameter still bounds the literal it types.
+    let source = "let bad = Option<U8> :: Some (300)\n";
+    let diagnostics = TypeChecker::new()
+        .check(resolve(source))
+        .expect_err_diagnostics("the literal does not fit the expected `U8`");
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.message.contains("does not fit in `U8`")),
+        "{diagnostics:?}"
+    );
+
+    // A product never converts its elements into the expected ones.
+    let source = "let bad = Option<(U16, Bool)> :: Some (9u16, \"no\")\n";
+    TypeChecker::new()
+        .check(resolve(source))
+        .expect_err_diagnostics("a `String` cannot fill a `Bool` element");
+}
+
+#[test]
+fn parenthesized_and_product_arguments_under_expected_results_run() {
+    static RESULT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    extern "C" fn record(value: i64) {
+        RESULT.store(value, std::sync::atomic::Ordering::SeqCst);
+    }
+    let module = type_check(concat!(
+        "use std.convert.Convert\n",
+        "extern \"c\" { record: I64 -> () }\n",
+        "def byte = () => Option<U8> :: Some (2)\n",
+        "def wide = () => Option<I64> :: Some (5000000000)\n",
+        "def pair = () => Option<(U16, Bool)> :: Some (9u16, False)\n",
+        "def nested = () => Option<(U16, Bool)> :: Some ((40u16, True))\n",
+        "def from_byte: Option<U8> -> I64 = value => match value {\n",
+        "    Some b => Convert.convert b,\n",
+        "    None => 0,\n",
+        "}\n",
+        "def from_wide: Option<I64> -> I64 = value => match value {\n",
+        "    Some w => w,\n",
+        "    None => 0,\n",
+        "}\n",
+        "def from_pair: Option<(U16, Bool)> -> I64 = value => match value {\n",
+        "    Some (n, flag) => {\n",
+        "        let base: I64 = Convert.convert n\n",
+        "        if flag { base * 100 } else { base }\n",
+        "    },\n",
+        "    None => 0,\n",
+        "}\n",
+        "record (from_byte (byte ()) + from_wide (wide ()) + from_pair (pair ()) + from_pair (nested ()))\n",
+    ));
+    let context = Context::create();
+    let text = CodeGenerator::new(&context)
+        .compile_module(&lower_whole(&module))
+        .unwrap();
+    let buffer = inkwell::memory_buffer::MemoryBuffer::create_from_memory_range_copy(
+        text.as_bytes(),
+        "expected-result-arguments",
+    );
+    let llvm = context.create_module_from_ir(buffer).unwrap();
+    llvm.verify().unwrap();
+    let engine = llvm
+        .create_jit_execution_engine(inkwell::OptimizationLevel::None)
+        .unwrap();
+    engine.add_global_mapping(
+        &llvm.get_function("record").unwrap(),
+        record as *const () as usize,
+    );
+    type Main = unsafe extern "C" fn() -> i32;
+    let main = unsafe { engine.get_function::<Main>("main").unwrap() };
+    assert_eq!(unsafe { main.call() }, 0);
+    // 2 + 5000000000 + 9 + 40 * 100
+    assert_eq!(
+        RESULT.load(std::sync::atomic::Ordering::SeqCst),
+        5_000_004_011
     );
 }
 
