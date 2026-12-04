@@ -37,22 +37,29 @@ comparison for every `const` this phase moves.
   is implemented. If the user changes one, update the decision here first.
 - Only the compiled engine changes how `const` folds. The interpreter engine
   keeps `eval_expression` and `value_to_expression` exactly as they are, so it
-  stays the reference until task 12 has compared every constant.
-- Run `scripts/compare-expansion.py` against the compiled baseline after every
-  task that touches the expander or the standard library, and explain every
-  difference in Findings. A folded constant's new spelling is an expected
-  difference once task 12 normalizes it; until then, list the inputs it
-  changes.
-- `scripts/check-macro-closures.py --mode all` stays clean after every commit
-  that touches the expander or the standard library.
-- Run `scripts/compare-engines.py` after every task that touches either engine,
-  the standard library or test sources, and keep its count in the status
-  table.
-- Check with `scripts/verify.sh`, which runs the tests alongside the
-  comparisons:
-  - `verify.sh quick --only REGEX` for a fix within a task or after a review.
-  - `verify.sh full` when a task is done. The status table records its
-    results.
+  stays the reference until task 11 has compared every constant.
+- A folded constant's new spelling is an expected expansion difference once
+  task 11 normalizes it; until then, list the inputs it changes in Findings.
+- **Verify in three sizes.** A full tier takes about two hours, and only 39
+  inputs have a constant, so most of it re-checks code this phase doesn't
+  touch.
+  - *While working on a task:* run only the tests the change touches, for
+    example `cargo test --release -p staple-compiler --test number_literals`.
+    No `verify.sh`.
+  - *When a task that changes code is done:* `verify.sh quick --only REGEX`,
+    with `REGEX` matching the inputs in `plans/const-baseline/constants.jsonl`
+    (regenerate it if the tests' sources changed) plus any input the task
+    adds. That runs the tests, the expansion comparison, the closure check
+    when the expander or the standard library changed, and the engine
+    comparison on the inputs with a constant. Record its results in the
+    status table.
+  - *`verify.sh full` twice:* when task 4 is done, since that is when the
+    compiled path starts folding constants, and when task 11 is done. Task
+    11's run is also the close-out run if only documentation changes after
+    it. Run it at another task's end only if that task changes code every
+    macro build shares (task 8's or task 9's build modes, if they can't be
+    kept to constant libraries), and say why in the status table.
+  - Tasks that change only documentation or the plan run nothing.
 - Work on macOS and Linux, as Phase 5 did.
 
 ## What already exists
@@ -462,7 +469,8 @@ example against the compiler.
 
 ### 13. Close out
 
-- Run `verify.sh full`.
+- Use task 11's full run if only documentation changed since; otherwise run
+  `verify.sh full`.
 - Write the umbrella's Phase 5a status paragraph.
 - Change Phase 6 where the findings disagree with it. In particular, remove
   `const` from the list of what still reaches the evaluator with compiled code.
