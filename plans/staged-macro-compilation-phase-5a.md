@@ -182,10 +182,10 @@ everywhere.
   (`Option<U8> :: None`, where `None` alone has type `None`). `Lift` writes a
   product's names itself.
 - An ascription doesn't reach an operator's operands: `I8 :: 0 - 127 - 1`
-  and `F32 :: 1.0 / 0.0` don't type-check, and `Option<U8> :: Some (2)`
-  doesn't either. So `Lift` writes every integer and float literal with its
-  suffix, as today's folding does for a typed value: `0i8 - 127 - 1`,
-  `1.0f32 / 0.0f32`, `Some (2u8)`.
+  and `F32 :: 1.0 / 0.0` don't type-check. So `Lift` writes every integer
+  and float literal with its suffix, as today's folding does for a typed
+  value: `0i8 - 127 - 1`, `1.0f32 / 0.0f32`, `Some (2u8)`. (`Option<U8> ::
+  Some (2)` failed too until `5caec861`; see Findings.)
 - `Lift` can't see whether a type was defaulted. Where the initializer's type
   was defaulted, the compiler writes `_` in the ascription and drops the
   literal's suffix, so the constant keeps taking its type from where it is
@@ -675,8 +675,12 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   `Sequence<SyntaxNode>`, so its tests passed. A written product checked
   against a sum now takes the sum's one product alternative with as many
   elements, and the coercion reaches the sum afterward.
-  `Result<I64, (U8, Bool)>` still can't hold a bare product, which the fix
-  left alone. After the repair, the unscoped quick tier: workspace 2412
+  The same change lets a bare product be a sum's alternative:
+  `Result<I64, (U8, Bool)> :: (3u8, True)` type-checks and runs, which
+  `5caec861` alone didn't allow. Matching it with a bare product pattern,
+  `(code, flag) => ...`, is still rejected ("product pattern cannot match
+  `Ok<I64> | (U8, Bool)`"); a typed pattern, `error: (U8, Bool) => ...`,
+  works. After the repair, the unscoped quick tier: workspace 2412
   passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check
   clean (232 inputs). Captured with the cache warm, the expansion gate
   matched 231/232, the difference again `std/syntax.sta` gaining `Lift`.
