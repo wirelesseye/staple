@@ -11519,6 +11519,21 @@ impl TypeChecker {
                     }
                     return;
                 };
+                if product.rest {
+                    let (rest, prefix) = product.elements.split_last().expect("rest element");
+                    match rest_pattern_types(product_type, prefix.len()) {
+                        Ok((prefix_types, rest_type)) => {
+                            for (pattern, element) in prefix.iter().zip(&prefix_types) {
+                                self.bind_pattern_types(module, pattern, element);
+                            }
+                            self.bind_pattern_types(module, rest, &rest_type);
+                        }
+                        Err(message) => self
+                            .diagnostics
+                            .push(Diagnostic::new(product.syntax.span.clone(), message)),
+                    }
+                    return;
+                }
                 if product.elements.len() != product_type.position_count() {
                     self.diagnostics.push(Diagnostic::new(
                         product.syntax.span.clone(),
@@ -17193,6 +17208,13 @@ impl TypeChecker {
                     }
                     return;
                 };
+                if product.rest {
+                    self.diagnostics.push(Diagnostic::new(
+                        product.syntax.span.clone(),
+                        "a rest element is not allowed in a `match` pattern",
+                    ));
+                    return;
+                }
                 if product.elements.len() != value.position_count() {
                     self.diagnostics.push(Diagnostic::new(
                         product.syntax.span.clone(),
@@ -20823,6 +20845,7 @@ impl TypeChecker {
                 slotted: false,
                 syntax: Syntax::compiler(),
                 elements: Vec::new(),
+                rest: false,
                 mutable: false,
                 moved: false,
                 annotation: None,
@@ -26458,6 +26481,61 @@ fn pack_product(parameter: CheckedType, slotted: bool) -> CheckedType {
         })],
         variadic: false,
     })
+}
+
+/// The types a product pattern with a rest element binds against `product`:
+/// one for each of the `prefix` elements before the rest, then the rest's
+/// type, the product of the remaining positions. The prefix must cover fixed
+/// positions; the rest may end with a pack spread, which it keeps, so in an
+/// implementation for `(H, ...T)` the pattern `(head, ...tail)` gives `tail`
+/// the type `(...T)`. Otherwise a rest of one position is that position's
+/// type and a rest of none is `()`.
+pub(crate) fn rest_pattern_types(
+    product: &CheckedProductType,
+    prefix: usize,
+) -> Result<(Vec<CheckedType>, CheckedType), String> {
+    if product.variadic {
+        return Err("a rest element cannot match a variadic product".to_owned());
+    }
+    let mut prefix_types = Vec::with_capacity(prefix);
+    let mut runs = product.runs.iter().enumerate();
+    let mut remaining = Vec::new();
+    let mut spreads = Vec::new();
+    while prefix_types.len() < prefix {
+        let Some((index, run)) = runs.next() else {
+            return Err(format!(
+                "product pattern has {prefix} elements before its rest element but value has {}",
+                prefix_types.len()
+            ));
+        };
+        let RunCount::Fixed(count) = run.count else {
+            return Err("the elements before a rest element must match fixed positions".to_owned());
+        };
+        if product.spreads.contains(&index) {
+            return Err("the elements before a rest element must match fixed positions".to_owned());
+        }
+        let taken = count.min(prefix - prefix_types.len());
+        prefix_types.extend(std::iter::repeat_n(run.element.value_type.clone(), taken));
+        if taken < count {
+            remaining.push(CheckedTypeRun {
+                element: run.element.clone(),
+                count: RunCount::Fixed(count - taken),
+            });
+        }
+    }
+    for (index, run) in runs {
+        if product.spreads.contains(&index) {
+            spreads.push(remaining.len());
+        }
+        remaining.push(run.clone());
+    }
+    let rest = CheckedProductType {
+        slotted: product.slotted,
+        spreads,
+        runs: remaining,
+        variadic: false,
+    };
+    Ok((prefix_types, normalize_checked_product(rest)))
 }
 
 fn normalize_checked_product(product: CheckedProductType) -> CheckedType {

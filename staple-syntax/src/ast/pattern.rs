@@ -49,6 +49,10 @@ impl Pattern {
             Self::Product(pattern) if pattern.annotation.is_some() => {
                 pattern.annotation.clone().expect("checked annotation")
             }
+            // The rest's length is known only from the matched value.
+            Self::Product(pattern) if pattern.rest => Type::Inferred(super::InferredType {
+                syntax: pattern.syntax.clone(),
+            }),
             Self::Product(pattern) => {
                 let elements = pattern.elements.iter().map(Self::type_element).collect();
                 Type::Product(ProductType {
@@ -138,6 +142,9 @@ pub struct ProductPattern {
     pub slotted: bool,
     pub syntax: Syntax,
     pub elements: Vec<Pattern>,
+    /// Whether the last element is a rest element `...rest`, which binds the
+    /// positions the elements before it leave as one product.
+    pub rest: bool,
     /// Whether the whole product was marked `mut`/`move` as a single unit
     /// (e.g. `mut (a, b) => ...`), rather than destructured with markers on
     /// individual elements. Only meaningful at a function's top-level

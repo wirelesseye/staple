@@ -276,3 +276,116 @@ fn packs_may_only_end_a_top_level_header_product() {
         "{errors:?}"
     );
 }
+
+/// `Show` consumes a product: `(head, ...tail)` binds the first element and
+/// the rest, which its own implementation shows. A one-element rest is that
+/// element, so a nested pair is shown as a pair.
+const SHOW: &str = r#"
+trait Show T {
+    show: T -> String
+}
+
+impl Show I32 {
+    show = n => "${n}"
+}
+
+impl Show Bool {
+    show = b => if b { "yes" } else { "no" }
+}
+
+impl Show String {
+    show = text => text
+}
+
+impl<H, T where Show H, Show T> Show (H, ...T) {
+    show = (head, ...tail) => {
+        let first = Show.show head
+        let rest = Show.show tail
+        "${first} [${rest}]"
+    }
+}
+
+impl<H, T where Show H, Show T> Show (H; ...T) {
+    show = (head; ...tail) => {
+        let first = Show.show head
+        let rest = Show.show tail
+        "${first}; ${rest}"
+    }
+}
+"#;
+
+#[cfg(unix)]
+#[test]
+fn rest_patterns_take_products_apart_in_rest_implementations() {
+    let output = run(&format!(
+        "{SHOW}{}",
+        r#"
+use std.io.println
+
+let flat: (I32, Bool, I32) = (1, True, 3)
+println (Show.show flat)
+let nested: (I32, (Bool, I32)) = (1, (False, 2))
+println (Show.show nested)
+let words: (String, String, String) = ("a", "b", "c")
+println (Show.show words)
+let slotted: (I32; Bool; I32) = (4; True; 5)
+println (Show.show slotted)
+"#
+    ));
+    assert_eq!(
+        output,
+        "1 [yes [3]]\n1 [no [2]]\na [b [c]]\n4; yes; 5\n"
+    );
+}
+
+/// In a `let`, the rest of a concrete product is the product of its
+/// remaining positions, keeping their names, or the one remaining value.
+#[cfg(unix)]
+#[test]
+fn rest_patterns_bind_the_rest_of_a_concrete_product() {
+    let output = run(r#"
+use std.io.println
+
+def go = () => {
+    let triple: (I32, Bool, I32) = (1, True, 3)
+    let (first, ...rest) = triple
+    let (second, third) = rest
+    let total: I32 = first + third
+    println "${total} ${second} ${rest:?}"
+    let (a, b, ...last) = triple
+    println "${a} ${b} ${last}"
+    let named: (x: I32, y: String, z: String) = (x: 1, y: "p", z: "q")
+    let (x, ...others) = named
+    println "${x} ${others:?}"
+}
+
+go ()
+"#);
+    assert_eq!(output, "4 True (True, 3)\n1 True 3\n1 (y: \"p\", z: \"q\")\n");
+}
+
+#[test]
+fn rest_patterns_are_rejected_in_match_arms() {
+    let errors = check_errors(
+        "let value: (I32, I32) = (1, 2)\nlet first: I32 = match value {\n    (a, ...rest) => a,\n}\n",
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|message| message.contains("not allowed in a `match` pattern")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn rest_patterns_need_enough_fixed_positions() {
+    let errors = check_errors(
+        "def go = () => {\n    let pair: (I32, I32) = (1, 2)\n    let (a, b, c, ...rest) = pair\n    a\n}\n",
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|message| message.contains("elements before its rest element")),
+        "{errors:?}"
+    );
+}

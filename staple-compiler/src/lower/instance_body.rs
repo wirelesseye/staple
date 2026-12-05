@@ -565,6 +565,48 @@ impl<'a> BodyMaterializer<'a> {
 }
 
 /// Clones one template body into an instance-owned body.
+/// Each pack bound to a single element, mapped to `(...T)`. A pack binds the
+/// product of its elements, never collapsed, so a one-element pack's binding
+/// is a one-position product. A bare use of the pack means `(...T)`, which is
+/// that one element: substituting this map first rewrites bare uses to
+/// `(...T)`, so the instance's substitution splices and collapses them.
+fn one_element_packs(
+    substitution: &HashMap<TypeParameterId, CheckedType>,
+) -> HashMap<TypeParameterId, CheckedType> {
+    substitution
+        .iter()
+        .filter_map(|(id, binding)| match binding {
+            CheckedType::Product(pack)
+                if pack.spreads.is_empty()
+                    && !pack.variadic
+                    && matches!(pack.runs.as_slice(), [run] if run.count == crate::RunCount::Fixed(1)) =>
+            {
+                Some((
+                    *id,
+                    CheckedType::Product(CheckedProductType {
+                        slotted: pack.slotted,
+                        spreads: vec![0],
+                        runs: vec![crate::CheckedTypeRun {
+                            element: crate::CheckedTypeElement {
+                                name: None,
+                                value_type: CheckedType::Parameter {
+                                    id: *id,
+                                    name: String::new(),
+                                    sized: true,
+                                },
+                                default: None,
+                            },
+                            count: crate::RunCount::Fixed(1),
+                        }],
+                        variadic: false,
+                    }),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 struct BodyCloner<'a> {
     program: &'a LoweredProgram,
     owner: FunctionInstanceId,
@@ -572,6 +614,8 @@ struct BodyCloner<'a> {
     instances_by_key: &'a HashMap<InstanceKey, FunctionInstanceId>,
     artifacts_by_key: &'a HashMap<ArtifactRequestKey, ArtifactOrdinal>,
     substitution: HashMap<TypeParameterId, CheckedType>,
+    /// `one_element_packs` of `substitution`.
+    one_element_packs: HashMap<TypeParameterId, CheckedType>,
     body: LoweredInstanceBody,
     active_providers: Vec<LoweredResourceProviderId>,
     diagnostics: Vec<Diagnostic>,
@@ -617,6 +661,7 @@ impl<'a> BodyCloner<'a> {
             enclosing,
             instances_by_key,
             artifacts_by_key,
+            one_element_packs: one_element_packs(&substitution),
             substitution,
             body: LoweredInstanceBody::empty(template, origin),
             active_providers: Vec::new(),
@@ -891,7 +936,12 @@ impl<'a> BodyCloner<'a> {
     // ------------------------------------------------------------------
 
     fn ty(&self, value_type: &CheckedType) -> CheckedType {
-        substitute_type(value_type.clone(), &self.substitution)
+        let value_type = if self.one_element_packs.is_empty() {
+            value_type.clone()
+        } else {
+            substitute_type(value_type.clone(), &self.one_element_packs)
+        };
+        substitute_type(value_type, &self.substitution)
     }
 
     fn effects(&self, effects: &CheckedEffectSet) -> CheckedEffectSet {
@@ -1906,7 +1956,12 @@ impl<'a> BodyCloner<'a> {
                 mutable,
                 moved,
             },
-            LoweredPatternKind::Product { mutable, moved, .. } => {
+            LoweredPatternKind::Product {
+                mutable,
+                moved,
+                rest,
+                ..
+            } => {
                 let elements = child_ids
                     .iter()
                     .enumerate()
@@ -1917,6 +1972,7 @@ impl<'a> BodyCloner<'a> {
                     .collect();
                 LoweredPatternKind::Product {
                     elements,
+                    rest,
                     mutable,
                     moved,
                 }

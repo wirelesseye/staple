@@ -2805,6 +2805,7 @@ impl Grammar {
                 slotted: false,
                 syntax,
                 elements,
+                rest: false,
                 mutable: false,
                 moved: false,
                 annotation: None,
@@ -2868,8 +2869,28 @@ impl Grammar {
         let mut slotted = false;
         let mut slot_start = self.position;
         let mut trailing_comma = false;
+        let mut rest = false;
         if !self.at(TokenKind::RParen) {
             loop {
+                if self.eat(TokenKind::Ellipsis) {
+                    if elements.is_empty() && slots.is_empty() {
+                        return Err(self.error("a rest element must follow another element"));
+                    }
+                    let pattern = self.parse_pattern()?;
+                    if !matches!(pattern, Pattern::Binding(_) | Pattern::Wildcard(_)) {
+                        return Err(self.error("a rest element must be a name or `_`"));
+                    }
+                    if slotted && !elements.is_empty() {
+                        return Err(self.error("a rest element must be a slot of its own"));
+                    }
+                    elements.push(pattern);
+                    rest = true;
+                    trailing_comma = self.eat(TokenKind::Comma);
+                    if !self.at(TokenKind::RParen) {
+                        return Err(self.error("a rest element must end a product pattern"));
+                    }
+                    break;
+                }
                 elements.push(self.parse_pattern()?);
                 trailing_comma = self.at(TokenKind::Comma);
                 if self.at(TokenKind::Semicolon) {
@@ -2912,6 +2933,7 @@ impl Grammar {
                 slotted,
                 syntax: self.syntax(start),
                 elements,
+                rest: false,
                 mutable,
                 moved,
                 annotation,
@@ -2919,6 +2941,9 @@ impl Grammar {
         }
         if slotted && (mutable || moved) {
             return Err(self.error("mark individual slots of a slotted parameter"));
+        }
+        if rest && (mutable || moved) {
+            return Err(self.error("a product pattern with a rest element cannot be marked as a whole"));
         }
         if mutable && elements.iter().any(pattern_element_marks_mutable) {
             return Err(self.error(
@@ -2934,6 +2959,7 @@ impl Grammar {
             slotted,
             syntax: self.syntax(start),
             elements,
+            rest,
             mutable,
             moved,
             annotation: None,
@@ -2976,6 +3002,7 @@ impl Grammar {
                 slotted: false,
                 syntax: self.syntax(start).implied(),
                 elements: Vec::new(),
+                rest: false,
                 mutable: false,
                 moved: false,
                 annotation: None,

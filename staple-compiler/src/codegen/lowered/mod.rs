@@ -1534,6 +1534,38 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             crate::LoweredPatternKind::Product { elements, .. } if elements.len() == 1 => {
                 self.bind_top_level_pattern(owner, elements[0], values, environment)
             }
+            // A rest element binds the slots the others leave: as their
+            // product, or as the one value when one slot is left.
+            crate::LoweredPatternKind::Product {
+                elements,
+                rest: true,
+                ..
+            } if values.len() >= elements.len() - 1 => {
+                let (rest, prefix) = elements.split_last().expect("rest element");
+                for (element, value) in prefix.iter().zip(values.iter().copied()) {
+                    self.bind_pattern(owner, *element, value.as_any_value_enum(), environment)?;
+                }
+                let remaining = &values[prefix.len()..];
+                let rest_type = self
+                    .view
+                    .pattern(owner, *rest)
+                    .map(|rest| rest.value_type.clone())
+                    .unwrap_or(CheckedType::Error);
+                let value = match (&rest_type, remaining) {
+                    (CheckedType::Product(rest_type), _) => {
+                        self.backend
+                            .build_checked_product_value(rest_type, remaining, span)?
+                    }
+                    (_, [only]) => *only,
+                    _ => {
+                        return Err(Diagnostic::new(
+                            span,
+                            "function pattern layout does not match its declared type",
+                        ));
+                    }
+                };
+                self.bind_pattern(owner, *rest, value.as_any_value_enum(), environment)
+            }
             crate::LoweredPatternKind::Product { elements, .. }
                 if elements.len() == values.len() =>
             {
@@ -3584,6 +3616,51 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     value.set_name(name);
                 }
                 self.bind_symbol(owner, *symbol, value, environment, &span)
+            }
+            LoweredPatternKind::Product {
+                elements,
+                rest: true,
+                ..
+            } => {
+                let Some(BasicValueEnum::StructValue(product)) = value_as_basic(value) else {
+                    return Err(Diagnostic::new(
+                        span,
+                        "a product pattern with a rest element requires a product value",
+                    ));
+                };
+                let positions = match &pattern.test.subject {
+                    CheckedType::Product(subject) => subject.position_count(),
+                    _ => return Err(unsupported("rest pattern subject")),
+                };
+                let (rest, prefix) = elements.split_last().expect("rest element");
+                for (index, element) in prefix.iter().enumerate() {
+                    let extracted =
+                        self.backend
+                            .extract_product_element(product, index, "pattern.element")?;
+                    self.bind_pattern(owner, *element, extracted.as_any_value_enum(), environment)?;
+                }
+                let mut values = Vec::with_capacity(positions - prefix.len());
+                for index in prefix.len()..positions {
+                    values.push(self.backend.extract_product_element(
+                        product,
+                        index,
+                        "pattern.rest",
+                    )?);
+                }
+                let rest_type = self
+                    .view
+                    .pattern(owner, *rest)
+                    .map(|rest| rest.value_type.clone())
+                    .unwrap_or(CheckedType::Error);
+                let value = match (&rest_type, values.as_slice()) {
+                    (CheckedType::Product(rest_type), _) => {
+                        self.backend
+                            .build_checked_product_value(rest_type, &values, span)?
+                    }
+                    (_, [only]) => *only,
+                    _ => return Err(unsupported("rest pattern layout")),
+                };
+                self.bind_pattern(owner, *rest, value.as_any_value_enum(), environment)
             }
             LoweredPatternKind::Product { elements, .. } => match elements.len() {
                 0 => Ok(()),

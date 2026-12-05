@@ -4028,8 +4028,51 @@ Rest headers follow the overlap rule above: `(H, ...T)` overlaps
 `(I32, Bool)` and `(A, B, ...U)`. Traits that every product implements
 structurally, such as `Eq`, `Hash`, `Debug`, `Display` and `Default`, cannot
 be implemented with a rest header, as they cannot be implemented for any
-product explicitly. Packs are not available in generic functions, and a rest
-element is not a pattern: `(head, ...tail)` cannot destructure a value yet.
+product explicitly. Packs are not available in generic functions.
+
+#### Rest patterns
+
+A product pattern may end with a **rest element** `...name` (or `..._`),
+which binds every position the elements before it leave, as one value. It
+is how an implementation with a rest header takes its argument apart:
+
+```staple
+trait Show T { show: T -> String }
+
+impl Show I32 { show = n => "${n}" }
+impl Show Bool { show = b => if b { "yes" } else { "no" } }
+
+impl<H, T where Show H, Show T> Show (H, ...T) {
+    show = (head, ...tail) => {
+        let first = Show.show head
+        let rest = Show.show tail
+        "${first} [${rest}]"
+    }
+}
+
+let flat: (I32, Bool, I32) = (1, True, 3)
+Show.show flat        // "1 [yes [3]]"
+```
+
+Against `(H, ...T)`, `tail` has the type `(...T)`. As with any value of that
+type, a one-element pack's value is that element itself, so in
+`Show (I32, (Bool, I32))` the rest is the pair, shown by `Show (Bool, I32)`.
+
+The rest of a concrete product is the product of its remaining positions,
+keeping their names; one remaining position is that position's value, and
+none is `()`:
+
+```staple
+let triple: (x: I32, y: Bool, z: I32) = (x: 1, y: True, z: 3)
+let (first, ...rest) = triple    // rest: (y: Bool, z: I32)
+let (a, b, ...last) = triple     // last: I32
+```
+
+The rest element comes last, after at least one other element, and is a
+name or `_`. In a slotted pattern it is a slot of its own: `(head; ...tail)`.
+The elements before it must match fixed positions. Rest elements are
+allowed in `let` patterns and function parameters, not in `match` arms, and
+a product pattern with one cannot be marked `mut` or `move` as a whole.
 
 ### Subtype bounds
 

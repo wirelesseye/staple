@@ -2039,6 +2039,7 @@ fn merge_slots(value: &mut Expression, slots: usize, next_syntax_id: &mut usize)
         slotted: true,
         syntax,
         elements: patterns,
+        rest: false,
         mutable: false,
         moved: false,
         annotation: None,

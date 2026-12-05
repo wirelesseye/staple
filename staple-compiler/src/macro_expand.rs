@@ -9434,6 +9434,7 @@ impl MacroExpander {
                             slotted: true,
                             syntax: product.syntax.clone(),
                             elements,
+                            rest: false,
                             mutable: false,
                             moved: false,
                             annotation: None,

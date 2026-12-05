@@ -379,7 +379,11 @@ fn render_pattern(pattern: &Pattern) -> String {
                 product
                     .elements
                     .iter()
-                    .map(render_pattern)
+                    .enumerate()
+                    .map(|(index, element)| {
+                        let rest = product.rest && index + 1 == product.elements.len();
+                        format!("{}{}", if rest { "..." } else { "" }, render_pattern(element))
+                    })
                     .collect::<Vec<_>>()
                     .join(if product.slotted { "; " } else { ", " }),
                 trailing

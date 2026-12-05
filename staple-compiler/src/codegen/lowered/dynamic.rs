@@ -7544,6 +7544,10 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     Ok(())
                 }
             }
+            LoweredPatternKind::Product { rest: true, .. } => Err(Diagnostic::new(
+                pattern.origin.span.clone(),
+                "a rest element is not supported in dictionary-passing code",
+            )),
             LoweredPatternKind::Product { elements, .. } if elements.len() == 1 => self
                 .test_dynamic_pattern(
                     owner,
@@ -8238,6 +8242,10 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             Diagnostic::new(staple_syntax::Span::Compiler, "missing dynamic pattern")
         })?;
         match &pattern.kind {
+            LoweredPatternKind::Product { rest: true, .. } => Err(Diagnostic::new(
+                pattern.origin.span.clone(),
+                "a rest element is not supported in dictionary-passing code",
+            )),
             LoweredPatternKind::Product { elements, .. } => {
                 if elements.len() == 1 {
                     return self.bind_dynamic_pattern(

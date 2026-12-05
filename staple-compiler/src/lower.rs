@@ -2447,7 +2447,7 @@ enum PatternPlanShape {
     Structural,
     At,
     Binding { singleton: Option<TypeId> },
-    Product { elements: usize },
+    Product { elements: usize, rest: bool },
     Nominal { target: Option<TypeId> },
     Payload,
     Literal { literal: String },
@@ -2520,7 +2520,18 @@ fn pattern_test_plan(
                 }
             }
         }
-        PatternPlanShape::Product { elements } => {
+        PatternPlanShape::Product {
+            elements,
+            rest: true,
+        } => {
+            let CheckedType::Product(product) = subject else {
+                return Err("checked rest pattern has a non-product value".to_owned());
+            };
+            let (prefix, rest) = crate::rest_pattern_types(product, elements - 1)?;
+            children.extend(prefix);
+            children.push(rest);
+        }
+        PatternPlanShape::Product { elements, .. } => {
             if *elements == 1 {
                 children.push(subject.clone());
             } else {
@@ -2721,8 +2732,9 @@ fn pattern_plan_shape_from_kind(
         LoweredPatternKind::Binding { singleton, .. } => PatternPlanShape::Binding {
             singleton: *singleton,
         },
-        LoweredPatternKind::Product { elements, .. } => PatternPlanShape::Product {
+        LoweredPatternKind::Product { elements, rest, .. } => PatternPlanShape::Product {
             elements: elements.len(),
+            rest: *rest,
         },
         LoweredPatternKind::Nominal { target, .. } => PatternPlanShape::Nominal { target: *target },
         LoweredPatternKind::Literal { literal } => PatternPlanShape::Literal {
@@ -2745,6 +2757,7 @@ fn pattern_plan_shape(
         },
         Pattern::Product(product) => PatternPlanShape::Product {
             elements: product.elements.len(),
+            rest: product.rest,
         },
         Pattern::Nominal(nominal) => PatternPlanShape::Nominal {
             target: resolved.type_for_pattern(nominal.syntax.id),
@@ -2783,6 +2796,9 @@ pub(crate) enum LoweredPatternKind {
     },
     Product {
         elements: Vec<PatternId>,
+        /// Whether the last element is a rest element, binding the positions
+        /// the others leave as one product.
+        rest: bool,
         mutable: bool,
         moved: bool,
     },
@@ -5592,6 +5608,7 @@ impl LoweredProgram {
             value_type: signature.parameter.as_ref().clone(),
             kind: LoweredPatternKind::Product {
                 elements: Vec::new(),
+                rest: false,
                 mutable: product.mutable,
                 moved: product.moved,
             },
@@ -5783,6 +5800,7 @@ impl LoweredProgram {
                 }
                 LoweredPatternKind::Product {
                     elements,
+                    rest: product.rest,
                     mutable: product.mutable,
                     moved: product.moved,
                 }

@@ -4750,3 +4750,48 @@ fn ellipsis_after_a_splice_begins_an_ordinary_spread() {
         .expect_err("a spread needs an operand");
     assert!(error.message.contains("expression"), "{error:?}");
 }
+
+#[test]
+fn parses_rest_elements_at_the_end_of_product_patterns() {
+    for (source, slotted) in [
+        ("let (head, ...tail) = value\n", false),
+        ("let (a, b, ..._,) = value\n", false),
+        ("let (head; ...tail) = value\n", true),
+    ] {
+        let module = parse(source).expect("a rest element should parse");
+        assert_eq!(module.syntax.text(), source);
+        let Item::PatternBinding(binding) = &module.items[0] else {
+            panic!("expected a pattern binding: {source}")
+        };
+        let Pattern::Product(product) = &binding.pattern else {
+            panic!("expected a product pattern: {source}")
+        };
+        assert!(product.rest, "{source}");
+        assert_eq!(product.slotted, slotted, "{source}");
+        assert!(
+            matches!(
+                product.elements.last(),
+                Some(Pattern::Binding(_) | Pattern::Wildcard(_))
+            ),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn rejects_misplaced_rest_elements() {
+    for (source, message) in [
+        ("let (...tail) = value\n", "must follow another element"),
+        ("let (a, ...tail, b) = value\n", "must end a product pattern"),
+        ("let (a, ...(b, c)) = value\n", "must be a name or `_`"),
+        ("let (a; b, ...tail) = value\n", "slot of its own"),
+        ("def f = mut (a, ...tail) => a\n", "cannot be marked as a whole"),
+    ] {
+        let error = parse(source).expect_err("a misplaced rest element should be rejected");
+        assert!(
+            error.message.contains(message),
+            "{source}: {}",
+            error.message
+        );
+    }
+}
