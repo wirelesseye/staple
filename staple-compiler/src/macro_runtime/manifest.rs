@@ -20,7 +20,7 @@ use crate::macro_expand::lower_quote::{Template, TemplateTable};
 use crate::{ModuleId, Program};
 
 const MANIFEST_MAGIC: &[u8; 8] = b"STAPLEMM";
-pub(crate) const MANIFEST_FORMAT_VERSION: u32 = 2;
+pub(crate) const MANIFEST_FORMAT_VERSION: u32 = 3;
 
 /// Stable identifier of a module across compilations, independent of `ModuleId`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -40,10 +40,13 @@ impl ModuleKey {
     }
 }
 
-/// Stable identifier of one macro overload within a compilation.
+/// Stable identifier of one entry within a compilation: a macro overload, or
+/// a `const`, which has no overloads.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct EntryKey {
     pub(crate) module: ModuleKey,
+    /// Whether the entry computes a `const` rather than running a macro.
+    pub(crate) constant: bool,
     pub(crate) macro_name: String,
     pub(crate) overload_index: usize,
 }
@@ -146,8 +149,9 @@ pub(crate) fn module_key(program: &Program, module: ModuleId) -> ModuleKey {
     }
 }
 
-/// Returns the macro name and 0-based overload index of `declaration_id` within
-/// `module`, if that declaration exists in `module`.
+/// Returns the key of the entry for `declaration_id` within `module`: the macro
+/// name and 0-based overload index of a macro declaration, or the name of a
+/// `const`, if that declaration exists in `module`.
 pub(crate) fn macro_overload_key(
     program: &Program,
     module: ModuleId,
@@ -162,30 +166,59 @@ pub(crate) fn macro_overload_key(
             if declaration.syntax.id == declaration_id {
                 return Some(EntryKey {
                     module: module_key(program, module),
+                    constant: false,
                     macro_name: declaration.name.clone(),
                     overload_index: current,
                 });
             }
         }
     }
-    None
+    let binding = module_constants(program, module).find(|binding| binding.syntax.id == declaration_id)?;
+    Some(EntryKey {
+        module: module_key(program, module),
+        constant: true,
+        macro_name: binding.name.clone(),
+        overload_index: 0,
+    })
 }
 
-/// The stable key of the macro overload `declaration_id` in `module`, as
-/// text: package, module path, macro name and overload index. It names the
-/// same overload in every compilation, so a cache can name its library by it.
+/// The `const` bindings written at the top level of `module`.
+pub(crate) fn module_constants(
+    program: &Program,
+    module: ModuleId,
+) -> impl Iterator<Item = &staple_syntax::Binding> {
+    program.module(module).syntax.items.iter().filter_map(|item| {
+        let mut item = item;
+        while let Item::Modified(modified) = item {
+            item = &modified.item;
+        }
+        match item {
+            Item::Binding(binding) if binding.kind == staple_syntax::BindingKind::Const => Some(binding),
+            _ => None,
+        }
+    })
+}
+
+/// The stable key of the macro overload or `const` `declaration_id` in
+/// `module`, as text: package, module path, and the macro name and overload
+/// index or `const` and the constant's name. It names the same entry in every
+/// compilation, so a cache can name its library by it.
 pub fn stable_entry_key(
     program: &Program,
     module: ModuleId,
     declaration_id: SyntaxId,
 ) -> Option<String> {
     let key = macro_overload_key(program, module, declaration_id)?;
-    Some(format!(
-        "{}#{}#{}",
-        key.module.display(),
-        key.macro_name,
-        key.overload_index
-    ))
+    Some(if key.constant {
+        format!("{}#const#{}", key.module.display(), key.macro_name)
+    } else {
+        format!(
+            "{}#{}#{}",
+            key.module.display(),
+            key.macro_name,
+            key.overload_index
+        )
+    })
 }
 
 /// Builds a [`LibraryManifest`] from `(module, declaration_id, shim_symbol)`
@@ -204,7 +237,7 @@ pub fn build_manifest(
     for (module, declaration_id, shim_symbol) in entries {
         let key = macro_overload_key(program, *module, *declaration_id).ok_or_else(|| {
             format!(
-                "internal error: macro declaration {:?} not found in module {:?}",
+                "internal error: no macro declaration or `const` {:?} in module {:?}",
                 declaration_id, module
             )
         })?;
@@ -239,6 +272,7 @@ impl LibraryManifest {
         write_u32(&mut bytes, self.entries.len());
         for entry in &self.entries {
             write_module_key(&mut bytes, &entry.key.module);
+            bytes.push(u8::from(entry.key.constant));
             write_str(&mut bytes, &entry.key.macro_name);
             write_u32(&mut bytes, entry.key.overload_index);
             write_str(&mut bytes, &entry.shim_symbol);
@@ -288,6 +322,10 @@ impl LibraryManifest {
         for _ in 0..entry_count {
             let module = read_module_key(&mut cursor)
                 .map_err(|error| manifest_error(library_path, &error))?;
+            let constant = cursor
+                .read_u8()
+                .map_err(|error| manifest_error(library_path, &error))?
+                != 0;
             let macro_name = read_string(&mut cursor)
                 .map_err(|error| manifest_error(library_path, &error))?;
             let overload_index = cursor
@@ -299,6 +337,7 @@ impl LibraryManifest {
             entries.push(ManifestEntry {
                 key: EntryKey {
                     module,
+                    constant,
                     macro_name,
                     overload_index,
                 },
@@ -367,17 +406,29 @@ impl LibraryManifest {
                     entry.key.module.display()
                 )
             })?;
-            let declaration_id = find_macro_declaration(
-                program,
-                module_id,
-                &entry.key.macro_name,
-                entry.key.overload_index,
-            )
-            .ok_or_else(|| {
-                format!(
-                    "internal error: macro `{}` (overload {}) in `{}` matched no declaration in `{}`",
-                    entry.key.macro_name,
+            let declaration_id = if entry.key.constant {
+                module_constants(program, module_id)
+                    .find(|binding| binding.name == entry.key.macro_name)
+                    .map(|binding| binding.syntax.id)
+            } else {
+                find_macro_declaration(
+                    program,
+                    module_id,
+                    &entry.key.macro_name,
                     entry.key.overload_index,
+                )
+            }
+            .ok_or_else(|| {
+                let what = if entry.key.constant {
+                    format!("`const` `{}`", entry.key.macro_name)
+                } else {
+                    format!(
+                        "macro `{}` (overload {})",
+                        entry.key.macro_name, entry.key.overload_index
+                    )
+                };
+                format!(
+                    "internal error: {what} in `{}` matched no declaration in `{}`",
                     library_path.display(),
                     entry.key.module.display()
                 )
@@ -538,17 +589,32 @@ mod tests {
         let manifest = LibraryManifest {
             format_version: MANIFEST_FORMAT_VERSION,
             wire_version: WIRE_VERSION,
-            entries: vec![ManifestEntry {
-                key: EntryKey {
-                    module: ModuleKey {
-                        package: Some("app".to_owned()),
-                        path: "app.macros".to_owned(),
+            entries: vec![
+                ManifestEntry {
+                    key: EntryKey {
+                        module: ModuleKey {
+                            package: Some("app".to_owned()),
+                            path: "app.macros".to_owned(),
+                        },
+                        constant: false,
+                        macro_name: "twice".to_owned(),
+                        overload_index: 0,
                     },
-                    macro_name: "twice".to_owned(),
-                    overload_index: 0,
+                    shim_symbol: "__staple_entry.0".to_owned(),
                 },
-                shim_symbol: "__staple_entry.0".to_owned(),
-            }],
+                ManifestEntry {
+                    key: EntryKey {
+                        module: ModuleKey {
+                            package: Some("app".to_owned()),
+                            path: "app.macros".to_owned(),
+                        },
+                        constant: true,
+                        macro_name: "Limit".to_owned(),
+                        overload_index: 0,
+                    },
+                    shim_symbol: "__staple_entry.1".to_owned(),
+                },
+            ],
             templates: vec![],
         };
         let bytes = manifest.encode();
@@ -639,6 +705,7 @@ mod tests {
             entries: vec![ManifestEntry {
                 key: EntryKey {
                     module: module_key(&program, program.entry()),
+                    constant: false,
                     macro_name: "missing_macro".to_owned(),
                     overload_index: 0,
                 },

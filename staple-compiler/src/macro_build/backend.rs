@@ -10,7 +10,7 @@ use crate::macro_runtime::manifest::{LibraryManifest, build_manifest, stable_ent
 use crate::macro_runtime::quote::CallContext;
 use crate::macro_runtime::instance_symbol;
 use crate::{
-    ClosureLibraryRequest, CodeGenerator, CompiledCall, EmissionUnit, IrOptimization, LibrarySpec, Lowerer,
+    ClosureLibraryRequest, CodeGenerator, CompiledCall, ConstantCall, EmissionUnit, IrOptimization, LibrarySpec, Lowerer,
     MacroBackend, MacroEffectEntry, NameResolver, PackageLibraryBuild, Program, TypeChecker,
     prepare_package_library,
 };
@@ -1041,6 +1041,23 @@ impl MacroBackend for CompiledMacroBackend {
         self.install_package_library(program, package)
     }
 
+    fn call_constant(&mut self, call: &ConstantCall<'_>) -> Option<Result<(Syntax, u64), String>> {
+        let (handle, shim) = self.entries.get(&call.binding)?.clone();
+        let context = CallContext {
+            definition_module: call.module,
+            next_mark: call.next_mark,
+            call_site: call.call_site.clone(),
+            identifier_mark: None,
+        };
+        let started = Instant::now();
+        let result = self.client.call(handle, &shim, call.name, context, Vec::new());
+        let mut stats = self.stats.lock().expect("macro stats");
+        let entry = stats.calls.entry(format!("const {}", call.name)).or_default();
+        entry.0 += 1;
+        entry.1 += started.elapsed();
+        Some(result)
+    }
+
     fn call(&mut self, call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>> {
         let (handle, shim) = self.entries.get(&call.declaration.syntax.id)?.clone();
         let context = CallContext {
@@ -1596,6 +1613,11 @@ fn entry_meta(
                         Some((decl.name.clone(), decl.syntax.span.clone()))
                     }
                     _ => None,
+                })
+                .or_else(|| {
+                    crate::macro_runtime::manifest::module_constants(program, *module)
+                        .find(|binding| binding.syntax.id == *decl_id)
+                        .map(|binding| (binding.name.clone(), binding.syntax.span.clone()))
                 })
                 .unwrap_or_else(|| (entry_name.clone(), Span::Compiler));
             (*module, *decl_id, entry_name.clone(), name, span)

@@ -528,7 +528,7 @@ example against the compiler.
 | 1. A clean baseline | done | `c657eb21` | Full tier at `ebf815e0` (no compiler change since `60ff57a9`): workspace 2403 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 against the compiled baseline; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2061 with the same 16 differences; ``could not be run as compiled code``: 0 inputs. 131 constants in 39 inputs: the standard library's 42 (all in `std/number/types.sta`) and 89 in 38 test programs; the examples, the fixtures and the expansion corpus have none. Decision 8's fast path covers all 42 of the standard library's and 33 of the test programs' (23 fold, 10 are expected errors); 56 are computed (52 fold, 4 are expected errors). No constant breaks under decision 10, none uses `Bool`, and 8 fold to an `Option`. Inventory, with each constant's folded value today, in `plans/const-baseline/`. See Findings. |
 | 2. `Lift` and its implementations | done | `77c2052c` | Quick tier, `--only` the constant inventory's inputs and `tests/lift.rs`: workspace 2409 passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check clean (232 inputs). The expansion gate first showed 44 timeouts: the changed standard library rebuilt its macros cold under every parallel capture. Captured again with the cache warm, it matched 231/232, and the one difference is `std/syntax.sta` gaining `Lift`. Engines: 39/45; the 6 differences are `tests/lift.rs`'s programs, which the interpreter rejects ("does not implement `Lift`"), as decision 1 expects. ``could not be run as compiled code``: 0 inputs. See Findings. |
 | 3. `@derive_lift` and the impl rule | done | `924400d1` | Quick tier, unscoped, since compile-time impls and closures change for every input: workspace 2414 passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check clean (232 inputs). The gate's own capture timed out on 25 inputs, the changed standard library rebuilding its macros cold under parallel captures; captured again with the cache warm, it matched 231/232, the difference `std/syntax.sta` (`@derive_lift`, the syntax-joining helpers). A first run failed `if_and_when_work_in_parse_members`: `Parse`'s members mention syntax, so `Parse` impls had stopped being expanded for check programs; fixed before this run. Engines not run (no `--only`). See Findings. |
-| 4. Constant entries and libraries | not started | | |
+| 4. Constant entries and libraries | done | | Full tier: workspace 2405 passed, 9 failed; macro-library tests 33 passed, 0 failed; engines: the standard library 45/45, the rest 2037/2080; ``could not be run as compiled code``: 0 inputs. The 43 engine differences: about 10 folded constants spelled `A :: lifted` with suffixes, one pointer-width constant that now folds, one function-valued constant that is now a type error, two that the fixes below cover, and the rest programs the interpreter rejects (`Lift`, splices, step limit against timeout, spans), as decision 1 expects. The expansion gate (188/232) and the closure check (1 input) timed out cold. The 9 failures, all fixed: six tests reading the evaluator's spelling, imports of re-exported names dropped from closures, `coro`/`await` not reaching `std.coroutine`'s types, and two float tests with untyped operands at `F32`, now suffixed by the user's decision. Then the quick tier, unscoped: workspace 2414 passed, 0 failed; macro-library tests 33 passed, 0 failed; closure check clean (232 inputs); the gate timed out on 32 inputs cold, and captured again warm matched 231/232, the difference `std/syntax.sta` (`Lift`, `@derive_lift`). See Findings. |
 | 5. Types | not started | | |
 | 6. The literal fast path | not started | | |
 | 7. Stages, cycles and captures | not started | | |
@@ -784,3 +784,105 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   product, and a sum of derived types. The other checks each rejected kind:
   a `Drop` impl, a field with one, a raw pointer, `Unique`, `Gc`, a function
   and a syntax type.
+
+### Task 4: constant entries and libraries
+
+- **The entry.** `const#<name>#<id>` takes a match and ignores it, as a macro
+  entry would, so the server calls both the same way:
+  `(arguments: MatchNode) => Syntax :: { let result = Lift.lift (A :: e); Splice.splice result }`.
+  `Lift`, `Splice`, `MatchNode` and `Syntax` resolve in `std.syntax` whatever
+  the module imports. The closure of the entry, not of `e` alone, is what the
+  library holds, so it reaches `Lift` and the impls of the value's type.
+- **Manifest keys.** An entry key says whether it is a `const`. A `const` is
+  named by package, module path and name (`app:main.sta#const#Area`), with no
+  overload index. The manifest format is 3. The backend's entries, its
+  library names and its fingerprints are otherwise those of closure
+  libraries, so caching and pruning are the same. A library is named after
+  its first `const`.
+- **Collecting a module's constants.** The first computed `const` the walk
+  reaches opens a batch for its module and expands every other computed
+  `const` of the module ahead of the walk. Each of those is made ready and
+  added to the batch instead of folding, and its expansion is recorded with
+  the initializer still in place. Once all are in, the batch builds one
+  library for every `const` whose closure reaches no other `const` of the
+  batch, runs the entries, and writes each value into the recorded expansion,
+  where the walk picks it up. The rest go into the next library. The `const`
+  that opened the batch is still expanding, so its folded form is recorded
+  for the next library to read, and settling that library's closure is soft:
+  reaching it is not a cycle. A `const` of another module reached on the way
+  opens a batch of its own.
+- **A failed library is built again one `const` at a time,** so each error is
+  reported at its own `const` and the others still fold.
+- **Which constants are computed.** Until task 6, an initializer of decision
+  8's shapes still folds through the evaluator: a literal, `-` on one, a
+  float's `from_bits` of an integer literal, a name or a dotted name, a
+  product of these, and integer `+`, `-` and `*` over these. With no type
+  information the check is syntactic: arithmetic with a float literal in it
+  is computed, and a name is taken to be a folded constant. All of the
+  standard library's constants are of these shapes, so it builds no constant
+  library. Only top-level constants are computed; a block-level `const`
+  still uses the evaluator (task 7).
+- **The value is written back as `A :: lifted`** when the `const` is
+  annotated, and as `lifted` otherwise; `_` and the dropped suffixes are task
+  5. Under the interpreter nothing changes.
+- **Initializers are now type-checked as code,** which the evaluator never
+  did. Untyped literals in an operator don't take their type from an
+  annotation or a parameter: `I16.checked_add (0 - 5) 0`,
+  `const narrow: F32 = 0.0 / 0.0` and `(F32, F32) :: (0.0 / 0.0, 1.0)` fail
+  with "could not infer all trait method arguments", as `let y: I16 = 0 - 5`
+  does in ordinary code. **The user chose to follow ordinary code**: this is
+  decision 10 carried over to floats, a breaking change, and such
+  initializers need suffixes (`0.0f32 / 0.0f32`). Task 1's count looked only
+  at ranges and missed these three. Their tests
+  (`folded_options_check_negative_payloads_at_the_annotated_type`,
+  `folded_float_constants_keep_their_float_type`,
+  `folded_nans_have_the_same_bits_on_every_host`) now write the suffixes.
+  Untyped float arithmetic at `F64` infers.
+- **Closure-only check programs dropped imports of re-exported names.** A
+  module only "defined" the items it held, so `use std.number.(F64 as Real)`
+  was dropped, since `std.number` re-exports the number types with
+  `pub use package.number.types.*`, and the library reported "unknown type
+  `Real`". A module now also defines what its public imports bring in, to a
+  fixpoint. This applied to macro closures as well.
+- **`coro` and `await` reached no closure items.** The type checker needs
+  `std.coroutine`'s `Coroutine`, `Task` and `Wait` types, which nothing named,
+  so a library holding a `coro` reported "`coro` requires
+  `use std.coroutine`" though the source imported it. The scan now refers to
+  them, as operators refer to their traits. `const bad: I32 = await (coro { 1 })`
+  is now the type checker's "`await` is only allowed directly inside a `coro`
+  body", in place of the evaluator's "not available during compile-time
+  macro evaluation".
+- **A value with no `Lift` implementation** fails on the entry's generated
+  `Lift.lift` call with the type checker's "no trait implementation or
+  matching bound is available". Such a failure is reported instead as "the
+  value of `f` cannot be written back as an expression: its type does not
+  implement `Lift`", at the initializer. `const f = () => 1` gets it, in
+  place of the evaluator's "cannot be represented as a compile-time
+  constant".
+- **Pointer-width operations fold.** The evaluator refused
+  `USize.count_ones 255` ("cannot fold a pointer-width integer operation");
+  compiled code computes `8`. Only a lifted `USize` or `ISize` depends on the
+  target (decision 12, task 10). The test now runs it.
+- **The language server** gets no constant library while it analyses: the
+  backend's analysis answer, the newest library or "is being compiled",
+  leaves the initializer as written, with no diagnostic yet (task 10).
+- **`staple expand` still shows most initializers as written.** The renderer
+  prints an item's source text unless part of it carries an expansion mark,
+  and the evaluator's folded nodes carry none, so it never showed a folded
+  value. A lifted value carries marks only where a `Lift` impl quoted
+  (`Some`, `Ok`, a derived constructor), so only those constants now render
+  folded.
+- **Tests that read the folded syntax** now see `A :: lifted` with
+  suffixed literals, a negated literal for a negative float, `1.0f64 / 0.0f64`
+  for an infinity and `F64.from_bits (Nu64)` for a NaN. Until task 6 an
+  initializer of decision 8's shapes keeps the evaluator's spelling, so
+  `compiler.rs`'s float, NaN and slotted-product tests accept both, through
+  `folded_text` and `unascribed` helpers. `tests/integer_operations.rs`
+  looks through the ascription.
+- Tests: `staple-cli/tests/compiled_macros.rs` adds four, run by
+  `scripts/test-macro-libraries.sh`: a computed constant; a module's
+  constants built as one library (`Area, Sum`, though `Sum` is written after
+  `Total`); a constant reading another computed constant, built in the next
+  library (`Total`); and a warm rebuild that builds nothing and runs the
+  entries from the cached libraries. The manifest round-trip test covers a
+  `const` key.

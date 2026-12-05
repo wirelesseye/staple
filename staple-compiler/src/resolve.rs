@@ -2106,6 +2106,7 @@ impl NameResolver {
             index: find_module("std.index"),
             syntax: find_module("std.syntax"),
             drop: find_module("std.drop"),
+            coroutine: find_module("std.coroutine"),
         };
         let memory_handle_modules = [
             (find_module("std.unique"), "Unique"),

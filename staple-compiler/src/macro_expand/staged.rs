@@ -149,7 +149,7 @@ impl MacroExpander {
 
     /// The `@compiled_only` items and the closure items they need. They are
     /// the same for every closure library, so they are expanded once.
-    fn compiled_only(&mut self, call_span: &Span) -> Result<Rc<CompiledOnlyItems>, ()> {
+    pub(super) fn compiled_only(&mut self, call_span: &Span) -> Result<Rc<CompiledOnlyItems>, ()> {
         if let Some(cached) = &self.compiled_only_expanded {
             return Ok(cached.clone());
         }
@@ -303,98 +303,14 @@ impl MacroExpander {
                 return Ok(());
             }
         }
-        let mut groups = HashMap::new();
-        for id in &wanted_items {
-            if groups.contains_key(id) {
-                continue;
-            }
-            let Some(indexed) = self.closure.items.get(id) else {
-                continue;
-            };
-            let (module, position) = (indexed.module, indexed.position);
-            let mut items = self.closure.group_of(*id).as_ref().clone();
-            items.retain(|item| !self.interpreted_only_items.contains(&item.syntax().id));
-            let mut expanded_items = Vec::with_capacity(items.len());
-            for mut item in items {
-                if matches!(item, Item::Modified(_)) {
-                    self.expand_item(module, &mut item, 0);
-                    if let Some(generated) = self.emitted_items.take() {
-                        expanded_items.extend(self.expand_generated_items(module, generated, 1));
-                    } else {
-                        expanded_items.push(item);
-                    }
-                } else {
-                    expanded_items.push(item);
-                }
-            }
-            let mut items = expanded_items;
-            self.expand_compile_time_items(module, &mut items);
-            groups.insert(
-                *id,
-                super::check_program::ClosureGroup {
-                    module,
-                    position,
-                    items,
-                },
-            );
-        }
-        let checked = super::check_program::CheckedMacro {
-            name: definition.key.name.clone(),
-            module: definition.key.module,
-            closure: super::closure::MacroClosure {
-                items: wanted_items,
-                macros_used: closure.macros_used.clone(),
-            },
-        };
-        let package = shell.package_of(definition.key.module);
-        let snapshot = super::check_program::CheckSnapshot {
-            modules: Vec::new(),
-            groups,
-            compile_time: HashMap::new(),
-            macros: vec![checked],
-            added: compiled_only.items.clone(),
-        };
-        let (mut check_program, mut templates) = super::check_program::build_check_program_with(
+        let (check_program, templates) = self.closure_check_program(
             &shell,
-            &snapshot,
-            package,
-            &[&snapshot.macros[0]],
-            &mut self.next_syntax_id,
-            false,
+            definition.key.module,
+            definition.key.name.clone(),
+            wanted_items,
+            closure.macros_used.clone(),
+            compiled_only.items.clone(),
         );
-        if !compiled_only.items.is_empty() {
-            let mut per_module: Vec<Vec<Item>> = vec![Vec::new(); check_program.modules().len()];
-            for (module, item) in &snapshot.added {
-                let mut item = item.clone();
-                // Added after the program's quotations were lowered, so a
-                // quotation in one, as in a `Lift` implementation, is lowered
-                // here.
-                if let Some(syntax_module) = shell.standard_library_syntax() {
-                    super::lower_quote::QuoteLowering {
-                        syntax_module,
-                        module: *module,
-                        next_syntax_id: &mut self.next_syntax_id,
-                        table: &mut templates,
-                    }
-                    .lower_item(&mut item);
-                }
-                per_module[module.0].push(item);
-            }
-            for (module_index, compiled_items) in per_module.into_iter().enumerate() {
-                if compiled_items.is_empty() {
-                    continue;
-                }
-                let (mut parse_impls, rest): (Vec<_>, Vec<_>) =
-                    compiled_items.into_iter().partition(|item| {
-                        matches!(item, Item::TraitImplementation(implementation)
-                            if matches!(implementation.trait_name.name.as_str(), "Parse" | "Splice"))
-                    });
-                let module_items = &mut check_program.modules_mut()[module_index].syntax.items;
-                parse_impls.append(module_items);
-                parse_impls.extend(rest);
-                *module_items = parse_impls;
-            }
-        }
         let result = if compiling {
             let request = super::compiled_call::ClosureLibraryRequest {
                 program: &shell,
@@ -449,6 +365,113 @@ impl MacroExpander {
         Ok(())
     }
 
+    /// The closure-only check program of a closure library: the items of
+    /// `wanted_items` as expansion left them, with `added` put in their
+    /// modules. `name` and `module` name what the library is for.
+    pub(super) fn closure_check_program(
+        &mut self,
+        shell: &Program,
+        module: ModuleId,
+        name: String,
+        wanted_items: std::collections::BTreeSet<ItemId>,
+        macros_used: std::collections::BTreeSet<ItemId>,
+        added: Vec<(ModuleId, Item)>,
+    ) -> (Program, super::lower_quote::TemplateTable) {
+        let mut groups = HashMap::new();
+        for id in &wanted_items {
+            if groups.contains_key(id) {
+                continue;
+            }
+            let Some(indexed) = self.closure.items.get(id) else {
+                continue;
+            };
+            let (module, position) = (indexed.module, indexed.position);
+            let mut items = self.closure.group_of(*id).as_ref().clone();
+            items.retain(|item| !self.interpreted_only_items.contains(&item.syntax().id));
+            let mut expanded_items = Vec::with_capacity(items.len());
+            for mut item in items {
+                if matches!(item, Item::Modified(_)) {
+                    self.expand_item(module, &mut item, 0);
+                    if let Some(generated) = self.emitted_items.take() {
+                        expanded_items.extend(self.expand_generated_items(module, generated, 1));
+                    } else {
+                        expanded_items.push(item);
+                    }
+                } else {
+                    expanded_items.push(item);
+                }
+            }
+            let mut items = expanded_items;
+            self.expand_compile_time_items(module, &mut items);
+            groups.insert(
+                *id,
+                super::check_program::ClosureGroup {
+                    module,
+                    position,
+                    items,
+                },
+            );
+        }
+        let checked = super::check_program::CheckedMacro {
+            name,
+            module,
+            closure: super::closure::MacroClosure {
+                items: wanted_items,
+                macros_used,
+            },
+        };
+        let package = shell.package_of(module);
+        let snapshot = super::check_program::CheckSnapshot {
+            modules: Vec::new(),
+            groups,
+            compile_time: HashMap::new(),
+            macros: vec![checked],
+            added,
+        };
+        let (mut check_program, mut templates) = super::check_program::build_check_program_with(
+            shell,
+            &snapshot,
+            package,
+            &[&snapshot.macros[0]],
+            &mut self.next_syntax_id,
+            false,
+        );
+        if !snapshot.added.is_empty() {
+            let mut per_module: Vec<Vec<Item>> = vec![Vec::new(); check_program.modules().len()];
+            for (owner, item) in &snapshot.added {
+                let mut item = item.clone();
+                // Added after the program's quotations were lowered, so a
+                // quotation in one, as in a `Lift` implementation, is lowered
+                // here.
+                if let Some(syntax_module) = shell.standard_library_syntax() {
+                    super::lower_quote::QuoteLowering {
+                        syntax_module,
+                        module: *owner,
+                        next_syntax_id: &mut self.next_syntax_id,
+                        table: &mut templates,
+                    }
+                    .lower_item(&mut item);
+                }
+                per_module[owner.0].push(item);
+            }
+            for (module_index, compiled_items) in per_module.into_iter().enumerate() {
+                if compiled_items.is_empty() {
+                    continue;
+                }
+                let (mut parse_impls, rest): (Vec<_>, Vec<_>) =
+                    compiled_items.into_iter().partition(|item| {
+                        matches!(item, Item::TraitImplementation(implementation)
+                            if matches!(implementation.trait_name.name.as_str(), "Parse" | "Splice"))
+                    });
+                let module_items = &mut check_program.modules_mut()[module_index].syntax.items;
+                parse_impls.append(module_items);
+                parse_impls.extend(rest);
+                *module_items = parse_impls;
+            }
+        }
+        (check_program, templates)
+    }
+
     /// Whether `module` belongs to the standard library's package.
     pub(super) fn in_standard_library(&self, module: ModuleId) -> bool {
         self.syntax_module.is_some_and(|syntax| {
@@ -489,7 +512,7 @@ impl MacroExpander {
 
     /// Expands everything `compute` says is needed, and the macros it calls,
     /// until a rescan finds nothing new.
-    fn settle(
+    pub(super) fn settle(
         &mut self,
         call_span: &Span,
         mut compute: impl FnMut(&mut Self) -> MacroClosure,

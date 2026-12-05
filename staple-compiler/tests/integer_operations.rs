@@ -580,7 +580,12 @@ fn integer_companion_constants_fold_at_their_declared_width() {
         ("wrapped", "0i8"),
         ("rotated", "128u8"),
     ] {
-        match folded_value(&module, name) {
+        // The value is ascribed the constant's annotation.
+        let value = match folded_value(&module, name) {
+            staple_syntax::Expression::TypeAscription(ascription) => *ascription.value,
+            value => value,
+        };
+        match value {
             staple_syntax::Expression::Integer(integer) => {
                 assert_eq!(integer.literal, expected, "{name}")
             }
@@ -615,7 +620,7 @@ fn folded_options_check_negative_payloads_at_the_annotated_type() {
             "use std.io.println\n",
             "const narrow: Option<I8> = I8.checked_subtract I8.Min 0\n",
             "const wide: Option<I64> = I64.checked_add I64.Min 0\n",
-            "const negative: Option<I16> = I16.checked_add (0 - 5) 0\n",
+            "const negative: Option<I16> = I16.checked_add (0i16 - 5) 0\n",
             "match narrow { Some value => println \"${value}\", None => println \"None\", }\n",
             "match wide { Some value => println \"${value}\", None => println \"None\", }\n",
             "match negative { Some value => println \"${value}\", None => println \"None\", }\n",
@@ -624,15 +629,18 @@ fn folded_options_check_negative_payloads_at_the_annotated_type() {
     );
 }
 
+#[cfg(unix)]
 #[test]
-fn pointer_width_constants_report_a_folding_diagnostic() {
-    let diagnostics = check("const ones: U32 = USize.count_ones 255\n")
-        .expect_err("a pointer-width constant should not fold");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("pointer-width")),
-        "{diagnostics:?}"
+fn a_pointer_width_operation_folds_in_a_constant() {
+    // Compiled code computes it; only a lifted `USize` or `ISize` depends on
+    // the target's width.
+    assert_eq!(
+        run_lines(concat!(
+            "use std.io.println\n",
+            "const ones: U32 = USize.count_ones 255\n",
+            "println \"${ones}\"\n",
+        )),
+        ["8"]
     );
 }
 

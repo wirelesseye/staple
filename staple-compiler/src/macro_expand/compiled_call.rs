@@ -68,6 +68,19 @@ pub struct CompiledCall<'a> {
     pub next_mark: u64,
 }
 
+/// A run of the entry that computes a `const`, which takes no arguments.
+pub struct ConstantCall<'a> {
+    /// The `const` binding, which names its entry.
+    pub binding: SyntaxId,
+    pub name: &'a str,
+    /// The module the `const` is written in.
+    pub module: ModuleId,
+    /// The initializer, where a failure is reported.
+    pub call_site: Span,
+    /// The first expansion mark the result may use.
+    pub next_mark: u64,
+}
+
 /// A closure-only check program ready to be lowered, emitted, linked, and loaded
 /// into a macro library.
 pub struct ClosureLibraryRequest<'a> {
@@ -158,6 +171,13 @@ pub trait MacroBackend: Send {
     /// off, as in the comparison harness).
     fn call(&mut self, call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>>;
 
+    /// Runs the entry of a `const` through compiled code, returning the syntax
+    /// of its lifted value. Returning `None` leaves the `const` to the
+    /// evaluator.
+    fn call_constant(&mut self, _call: &ConstantCall<'_>) -> Option<Result<(Syntax, u64), String>> {
+        None
+    }
+
     /// A backend for retrying a resolution that panicked, which loses the
     /// installed one. Without it, the retry starts a backend of its own.
     fn retry(&self) -> Option<Box<dyn MacroBackend>> {
@@ -229,6 +249,14 @@ pub(super) fn prepare_compiled_library(
     let result = active.backend.prepare(request);
     ENGINE.with(|current| *current.borrow_mut() = Some(active));
     Some(result)
+}
+
+/// Runs a `const`'s entry, if compiled code is making calls and has it.
+pub(super) fn call_compiled_constant(call: &ConstantCall<'_>) -> Option<Result<(Syntax, u64), String>> {
+    let mut active = ENGINE.with(|engine| engine.borrow_mut().take())?;
+    let result = active.backend.call_constant(call);
+    ENGINE.with(|current| *current.borrow_mut() = Some(active));
+    result
 }
 
 /// Makes available the library the backend has for a closure with the same
@@ -436,6 +464,46 @@ impl MacroExpander {
                     message,
                 ));
                 None
+            }
+        })
+    }
+
+    /// Runs the compiled entry of the `const` `binding`, written in `module`,
+    /// and reads the syntax of its lifted value back as an expression. The
+    /// outer `None` means no compiled code has the entry; `Err` is a failure,
+    /// with its diagnostic reported at the initializer.
+    pub(super) fn run_constant_entry(
+        &mut self,
+        module: ModuleId,
+        binding: &staple_syntax::Binding,
+        call_site: &Span,
+    ) -> Option<Result<staple_syntax::Expression, ()>> {
+        let call = ConstantCall {
+            binding: binding.syntax.id,
+            name: &binding.name,
+            module,
+            call_site: call_site.clone(),
+            next_mark: self.next_mark,
+        };
+        let outcome = call_compiled_constant(&call)?;
+        let first_mark = self.next_mark;
+        let result = outcome.and_then(|(syntax, next_mark)| {
+            self.next_mark = next_mark;
+            compiled_result(&MetaType::Expr, syntax, &mut self.next_syntax_id)
+        });
+        Some(match result {
+            Ok(ExpandedSyntax(mut value)) => {
+                // Lifted constructors resolve where the `Lift` implementation
+                // that wrote them is, and the rest where the `const` is.
+                let marks = super::Marks::Quoted(quotation_marks(&value, first_mark..self.next_mark));
+                let mark = self.next_mark;
+                super::alpha_rename_value(&mut value, &marks);
+                self.freshen_by_tokens(&mut value, module, mark);
+                value.into_expression().ok_or(())
+            }
+            Err(message) => {
+                self.diagnostics.push(Diagnostic::new(call_site.clone(), message));
+                Err(())
             }
         })
     }

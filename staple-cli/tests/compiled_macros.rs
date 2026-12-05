@@ -1549,3 +1549,106 @@ fn pruning_keeps_libraries_used_in_the_last_day() {
     assert!(second.is_file(), "a library built just now was pruned");
     assert_eq!(bump_libraries(&package).len(), 2);
 }
+
+/// A package whose module computes three constants: two that read only
+/// functions, and one that reads another computed constant.
+const CONSTANTS: &str = "\
+use std.io.println
+
+def square = (x: I32) => x * x
+
+const Area: I32 = square 7
+const Total: I32 = Area + square 2
+const Sum: Option<U8> = U8.checked_add 1 2
+
+println \"${Area} ${Total}\"
+match Sum {
+    Some value => println \"${value}\",
+    None => println \"none\",
+}
+";
+
+/// Runs the package at `pkg` with the compiled engine, returning what it
+/// printed and the macro stats it reported.
+fn run_constants(pkg: &Path, cache: &Path) -> (String, String) {
+    let run = staple_cmd(pkg, cache)
+        .args(["run", "--macro-engine=compiled", "--stdlib"])
+        .arg(repo_root().join("stdlib"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert!(run.status.success(), "run failed: stdout={stdout} stderr={stderr}");
+    (stdout, stderr)
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn a_computed_constant_folds_through_its_library() {
+    let temp = TempDir::new("computed-constant");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "computed_constant",
+        "\
+use std.io.println
+
+def square = (x: I32) => x * x
+
+const Area: I32 = square 7
+
+println \"${Area}\"
+",
+    );
+    let (stdout, stats) = run_constants(&pkg, &cache);
+    assert_eq!(stdout, "49\n");
+    assert_eq!(closure_libraries(&stats), vec!["Area".to_owned()], "{stats}");
+    assert!(stats.contains("calls: const Area 1"), "{stats}");
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn a_module_s_constants_build_as_one_library() {
+    let temp = TempDir::new("one-constant-library");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(&temp.0, "one_constant_library", CONSTANTS);
+    let (stdout, stats) = run_constants(&pkg, &cache);
+    assert_eq!(stdout, "49 53\n3\n");
+    // `Sum` is written after `Total` but needs nothing it computes, so it is
+    // built with `Area`.
+    let libraries = closure_libraries(&stats);
+    assert_eq!(libraries.first().map(String::as_str), Some("Area, Sum"), "{stats}");
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn a_constant_reading_another_computed_constant_builds_after_it() {
+    let temp = TempDir::new("dependent-constant");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(&temp.0, "dependent_constant", CONSTANTS);
+    let (stdout, stats) = run_constants(&pkg, &cache);
+    assert_eq!(stdout, "49 53\n3\n");
+    assert_eq!(
+        closure_libraries(&stats),
+        vec!["Area, Sum".to_owned(), "Total".to_owned()],
+        "{stats}"
+    );
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn a_warm_rebuild_builds_no_constant_library() {
+    let temp = TempDir::new("warm-constants");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(&temp.0, "warm_constants", CONSTANTS);
+    let (first, first_stats) = run_constants(&pkg, &cache);
+    assert_eq!(closure_libraries(&first_stats).len(), 2, "{first_stats}");
+    let (second, second_stats) = run_constants(&pkg, &cache);
+    assert_eq!(second, first);
+    assert!(
+        closure_libraries(&second_stats).is_empty(),
+        "a warm rebuild should build nothing: {second_stats}"
+    );
+    // The libraries are loaded and their entries run instead.
+    assert!(second_stats.contains("calls: const Total 1"), "{second_stats}");
+}

@@ -1399,11 +1399,17 @@ fn coro_and_await_are_rejected_in_compile_time_evaluation() {
         .expect("source should load");
     let diagnostics = NameResolver::new()
         .resolve_program(program)
-        .expect_err_diagnostics("coroutines are not available at compile time");
+        .expect_err_diagnostics("an `await` outside a `coro` body is rejected");
+    // The initializer is type-checked as code, so this is the type checker's
+    // error, and the import keeps `coro` itself valid.
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.message.contains("compile-time")),
+            .any(|diagnostic| diagnostic.message.contains("`await` is only allowed directly inside a `coro` body")),
+        "unexpected diagnostics: {diagnostics:?}",
+    );
+    assert!(
+        !diagnostics.iter().any(|diagnostic| diagnostic.message.contains("requires `use std.coroutine`")),
         "unexpected diagnostics: {diagnostics:?}",
     );
 }
@@ -13341,6 +13347,26 @@ fn folds_const_strings_and_products() {
     assert!(llvm.contains("hello, const!"));
 }
 
+/// The text of a folded constant's value, without the ascription of its
+/// annotation. A literal is read from the node, since the evaluator's folded
+/// literals have no tokens.
+fn folded_text(value: &staple_syntax::Expression) -> String {
+    match value {
+        staple_syntax::Expression::TypeAscription(ascription) => folded_text(&ascription.value),
+        staple_syntax::Expression::Integer(integer) => integer.literal.clone(),
+        staple_syntax::Expression::Float(float) => float.literal.clone(),
+        value => value.syntax().text().trim().to_owned(),
+    }
+}
+
+/// A folded constant's value without the ascription of its annotation.
+fn unascribed(value: &staple_syntax::Expression) -> &staple_syntax::Expression {
+    match value {
+        staple_syntax::Expression::TypeAscription(ascription) => unascribed(&ascription.value),
+        value => value,
+    }
+}
+
 #[test]
 fn folds_const_float_arithmetic_at_compile_time() {
     let module = type_check(concat!(
@@ -13352,12 +13378,23 @@ fn folds_const_float_arithmetic_at_compile_time() {
     let llvm = CodeGenerator::new(&context)
         .compile_root(&lower(&module))
         .expect("float const bindings should fold and compile");
-    // All three fold directly to literal constants. A negative result is a
-    // compiler-built literal even though source literals cannot carry a
-    // leading `-`.
+    // All three fold to literals. A negative result is written as a negated
+    // literal, since source literals cannot carry a leading `-`.
     assert!(llvm.contains("double 4.000000e+00"));
     assert!(llvm.contains("double 2.500000e+00"));
-    assert!(llvm.contains("double -2.000000e+00"));
+    let value = |name: &str| {
+        module
+            .resolved()
+            .syntax()
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Binding(binding) if binding.name == name => binding.value.clone(),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("binding `{name}` should exist"))
+    };
+    assert_eq!(folded_text(&value("z")), "-2.0f64");
 }
 
 #[test]
@@ -13389,13 +13426,13 @@ fn folds_const_float_operations_at_compile_time() {
             })
             .unwrap_or_else(|| panic!("binding `{name}` should exist"))
     };
-    let literal = |expression: &staple_syntax::Expression| match expression {
+    let literal = |expression: &staple_syntax::Expression| match unascribed(expression) {
         staple_syntax::Expression::Float(float) => float.literal.clone(),
         other => panic!("expected a folded float literal, found {other:?}"),
     };
-    assert_eq!(literal(&value("floored")), "1.0");
-    assert_eq!(literal(&value("rounded")), "2.0");
-    assert_eq!(literal(&value("rooted")), "3.0");
+    assert_eq!(literal(&value("floored")), "1.0f64");
+    assert_eq!(literal(&value("rounded")), "2.0f64");
+    assert_eq!(literal(&value("rooted")), "3.0f64");
 }
 
 #[test]
@@ -13429,7 +13466,7 @@ fn folded_float_constants_keep_their_float_type() {
         "const infinity = F32.Infinity\n",
         "const pi = F32.Pi\n",
         "const ascribed = F32 :: 1.5\n",
-        "const pair: (F32, F32) = (0.0 / 0.0, 1.0)\n",
+        "const pair: (F32, F32) = (0.0f32 / 0.0f32, 1.0)\n",
         "let a: F32 = infinity\n",
         "let b: F32 = pi\n",
         "let c: F32 = ascribed\n",
@@ -13460,8 +13497,9 @@ fn folded_float_constants_read_companions_through_renamed_imports() {
             })
             .unwrap_or_else(|| panic!("binding `{name}` should exist"))
     };
-    for (name, expected) in [("pi", "3.141592653589793"), ("floored", "2.0")] {
-        match value(name) {
+    // `Real.Pi` names a constant, so the evaluator still folds it.
+    for (name, expected) in [("pi", "3.141592653589793"), ("floored", "2.0f64")] {
+        match unascribed(&value(name)) {
             staple_syntax::Expression::Float(float) => assert_eq!(float.literal, expected),
             other => panic!("expected `{name}` to fold to a literal, found {other:?}"),
         }
@@ -13510,11 +13548,8 @@ fn folds_euclidean_float_remainders_inside_their_range() {
             })
             .unwrap_or_else(|| panic!("binding `{name}` should exist"))
     };
-    for (name, expected) in [("tiny", "0.0"), ("quotient", "-4.0"), ("remainder", "1.0")] {
-        match value(name) {
-            staple_syntax::Expression::Float(float) => assert_eq!(float.literal, expected),
-            other => panic!("expected `{name}` to fold to a literal, found {other:?}"),
-        }
+    for (name, expected) in [("tiny", "0.0f64"), ("quotient", "-4.0f64"), ("remainder", "1.0f64")] {
+        assert_eq!(folded_text(&value(name)), expected, "{name}");
     }
 }
 
@@ -13615,23 +13650,10 @@ fn folds_const_float_initializers_with_ieee_non_finite_results() {
             })
             .unwrap_or_else(|| panic!("binding `{name}` should exist"))
     };
-    let bits = |expression: &staple_syntax::Expression| match expression {
-        staple_syntax::Expression::Call(call) => {
-            let staple_syntax::Expression::Name(callee) = call.callee.as_ref() else {
-                panic!("expected a bit-cast call, found {call:?}");
-            };
-            assert_eq!(callee.name, "__f64_from_bits");
-            let staple_syntax::Expression::Integer(integer) = call.argument.as_ref() else {
-                panic!("expected an integer bit pattern, found {call:?}");
-            };
-            integer.literal.clone()
-        }
-        other => panic!("expected a reified non-finite float, found {other:?}"),
-    };
-    // Positive infinity, quiet NaN, and negative infinity, exactly.
-    assert_eq!(bits(&value("infinity")), "9218868437227405312");
-    assert_eq!(bits(&value("nan")), "9221120237041090560");
-    assert_eq!(bits(&value("negative_infinity")), "18442240474082181120");
+    // An infinity is a division, and a NaN its exact bits.
+    assert_eq!(folded_text(&value("infinity")), "1.0f64 / 0.0f64");
+    assert_eq!(folded_text(&value("nan")), "F64.from_bits (9221120237041090560u64)");
+    assert_eq!(folded_text(&value("negative_infinity")), "-1.0f64 / 0.0f64");
 }
 
 #[test]
@@ -13649,7 +13671,7 @@ fn folded_nans_have_the_same_bits_on_every_host() {
                 "const negative: F64 = F64.from_bits 18444492273895866368 * 2.0\n",
                 "const root: F64 = F64.sqrt (-1.0)\n",
                 "const magnitude: F64 = F64.abs (F64.from_bits 18444492273895866368)\n",
-                "const narrow: F32 = 0.0 / 0.0\n",
+                "const narrow: F32 = 0.0f32 / 0.0f32\n",
                 "const narrow_signaling: F32 = F32.from_bits 2139095041\n",
                 "const narrow_propagated: F32 = narrow_signaling * 2.0\n",
             ),
@@ -13669,13 +13691,25 @@ fn folded_nans_have_the_same_bits_on_every_host() {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("binding `{name}` should exist"));
-        let staple_syntax::Expression::Call(call) = value else {
+        // The evaluator writes `__f64_from_bits N`, a lifted value
+        // `F64.from_bits (Nu64)`.
+        let staple_syntax::Expression::Call(call) = unascribed(&value) else {
             panic!("expected `{name}` to reify as a bit cast, found {value:?}");
         };
-        let staple_syntax::Expression::Integer(integer) = call.argument.as_ref() else {
+        let argument = match call.argument.as_ref() {
+            staple_syntax::Expression::Product(product) if product.elements.len() == 1 => {
+                &product.elements[0].value
+            }
+            argument => argument,
+        };
+        let staple_syntax::Expression::Integer(integer) = argument else {
             panic!("expected an integer bit pattern, found {call:?}");
         };
-        integer.literal.clone()
+        integer
+            .literal
+            .trim_end_matches("u64")
+            .trim_end_matches("u32")
+            .to_owned()
     };
     // 0x7FF0000000000001 stays signaling until arithmetic quiets it.
     assert_eq!(bits("signaling"), "9218868437227405313");
@@ -13714,11 +13748,12 @@ fn rejects_const_initializers_that_cannot_be_folded_to_a_compile_time_constant()
     let diagnostics = NameResolver::new()
         .resolve_program(program)
         .expect_err_diagnostics("a function value cannot be a compile-time constant");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic
-            .message
-            .contains("cannot be represented as a compile-time constant")
-    }));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("does not implement `Lift`")),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]
@@ -17354,15 +17389,15 @@ fn slotted_constant_products_fold_and_convert_in_both_directions() {
                 _ => None,
             })
             .expect("folded constant binding");
-        let staple_syntax::Expression::Product(product) = value else {
+        let staple_syntax::Expression::Product(product) = unascribed(value) else {
             panic!("constant must fold to a product literal");
         };
         assert_eq!(product.slotted, slotted);
         assert_eq!(product.elements.len(), 2);
         for (element, literal) in product.elements.iter().zip(["2", "4"]) {
-            assert!(
-                matches!(&element.value, staple_syntax::Expression::Integer(integer) if integer.literal == literal)
-            );
+            // The literal `slots` folds through the evaluator, without
+            // suffixes; the spreads are lifted, with them.
+            assert_eq!(folded_text(&element.value).trim_end_matches("i32"), literal);
         }
     }
     let context = Context::create();

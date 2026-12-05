@@ -519,8 +519,15 @@ impl Scanner {
                 }
             }
             Expression::Loop(loop_) => self.block(&loop_.body),
-            Expression::Coro(coro) => self.block(&coro.body),
-            Expression::Await(await_) => self.expression(&await_.operand),
+            Expression::Coro(coro) => {
+                self.standard("Coroutine", self.modules.coroutine);
+                self.block(&coro.body)
+            }
+            Expression::Await(await_) => {
+                self.standard("Task", self.modules.coroutine);
+                self.standard("Wait", self.modules.coroutine);
+                self.expression(&await_.operand)
+            }
             Expression::Resource(resource) => self.ty(&resource.resource),
             Expression::With(with) => {
                 self.ty(&with.resource);

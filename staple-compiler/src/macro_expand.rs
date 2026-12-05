@@ -8,6 +8,7 @@ use std::{
 pub(crate) mod check_program;
 mod closure;
 pub(crate) mod compiled_call;
+mod constants;
 pub(crate) mod lower_quote;
 mod parse;
 mod scan;
@@ -1137,6 +1138,8 @@ pub(crate) struct StdModules {
     pub syntax: Option<ModuleId>,
     /// `std.drop`, defining `Drop`.
     pub drop: Option<ModuleId>,
+    /// `std.coroutine`, defining the types `coro` and `await` work with.
+    pub coroutine: Option<ModuleId>,
 }
 
 /// The `@compiled_only` items every closure library carries.
@@ -2348,6 +2351,14 @@ struct MacroExpander {
     /// `@compiled_only` items as expanded, with the closure items they
     /// need, worked out for the first closure library and reused by the rest.
     compiled_only_expanded: Option<Rc<CompiledOnlyItems>>,
+    /// What computed `const` bindings folded to, by binding.
+    constant_values: HashMap<SyntaxId, Expression>,
+    /// Computed `const` bindings that failed, whose failure is already
+    /// reported.
+    constant_failures: HashSet<SyntaxId>,
+    /// The modules collecting their computed `const` bindings for one
+    /// library, innermost last, each with the bindings collected so far.
+    constant_batches: Vec<(ModuleId, Vec<constants::PendingConstant>)>,
     /// Helpers and macro declarations the check-program pass expanded, whose
     /// module items replace the raw forms in `CheckSnapshot::compile_time`.
     expanded_check_items: HashSet<SyntaxId>,
@@ -3281,6 +3292,7 @@ impl MacroExpander {
             index: find_module("std.index"),
             syntax: find_module("std.syntax"),
             drop: find_module("std.drop"),
+            coroutine: find_module("std.coroutine"),
         };
         let closure =
             ClosureIndex::build(program, &use_kinds, program.imported_modules(), std_modules);
@@ -3310,6 +3322,9 @@ impl MacroExpander {
             compiled_only_items: Vec::new(),
             interpreted_only_items: HashSet::new(),
             compiled_only_expanded: None,
+            constant_values: HashMap::new(),
+            constant_failures: HashSet::new(),
+            constant_batches: Vec::new(),
             expanded_check_items: HashSet::new(),
             cycles: Vec::new(),
             macro_ready_order: Vec::new(),
@@ -6336,34 +6351,44 @@ impl MacroExpander {
         true
     }
 
+    /// Folds the `const` `binding` with the evaluator, replacing its
+    /// initializer with the value's expression when that succeeds.
+    fn evaluate_constant(&mut self, module: ModuleId, binding: &mut Binding) {
+        let Some(value) = &binding.value else {
+            return;
+        };
+        let span = value.syntax().span.clone();
+        let annotation = binding.annotation_body();
+        let float = annotation.and_then(|annotation| self.named_float_type(module, annotation));
+        let integer = annotation.and_then(|annotation| self.named_integer_type(module, annotation));
+        let folded = self
+            .eval_expression(module, value, &mut Environment::new())
+            .and_then(|result| self.assign_float_type(result, float, span.clone()))
+            .and_then(|result| self.assign_integer_type(result, integer, span.clone()))
+            .and_then(|result| self.value_to_expression(result, span, module, annotation));
+        if let Some(folded) = folded {
+            binding.value = Some(folded);
+        }
+    }
+
     fn expand_block_item_contents(&mut self, module: ModuleId, item: &mut Item, depth: usize) {
         match item {
             Item::Binding(binding) => {
                 if let Some(value) = binding.value.take() {
                     binding.value = Some(self.expand_expression(module, value, depth));
                 }
-                if binding.kind == BindingKind::Const
-                    && let Some(value) = &binding.value
-                {
-                    let span = value.syntax().span.clone();
-                    let annotation = binding.annotation_body();
-                    let float =
-                        annotation.and_then(|annotation| self.named_float_type(module, annotation));
-                    let integer = annotation
-                        .and_then(|annotation| self.named_integer_type(module, annotation));
-                    // What the initializer calls has to be expanded first.
-                    if self.ensure_expression_ready(module, value, &span).is_err() {
-                        return;
-                    }
-                    let folded = self
-                        .eval_expression(module, value, &mut Environment::new())
-                        .and_then(|result| self.assign_float_type(result, float, span.clone()))
-                        .and_then(|result| self.assign_integer_type(result, integer, span.clone()))
-                        .and_then(|result| {
-                            self.value_to_expression(result, span, module, annotation)
+                if binding.kind == BindingKind::Const {
+                    if self.computes_constant(binding) {
+                        self.fold_constant(module, binding);
+                    } else {
+                        // What the initializer calls has to be expanded first.
+                        let ready = binding.value.as_ref().is_some_and(|value| {
+                            let span = value.syntax().span.clone();
+                            self.ensure_expression_ready(module, value, &span).is_ok()
                         });
-                    if let Some(folded) = folded {
-                        binding.value = Some(folded);
+                        if ready {
+                            self.evaluate_constant(module, binding);
+                        }
                     }
                 }
             }

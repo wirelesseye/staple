@@ -418,6 +418,50 @@ fn build_check_program_scoped(
                 .map(|name| (name, module.id))
         })
         .collect::<Vec<_>>();
+    // A module also defines what it re-exports, as `std.number` does the
+    // number types with `pub use package.number.types.*`, so an import of a
+    // re-exported name is kept. Re-exports chain, so this runs to a fixpoint.
+    let mut defined = defined;
+    loop {
+        let mut grew = false;
+        for module in program.modules() {
+            for item in expanded_of(module.id) {
+                let Item::UseDeclaration(declaration) = item else {
+                    continue;
+                };
+                if declaration.visibility == Visibility::Private {
+                    continue;
+                }
+                let Some(target) = check_import_target(program, module.id, declaration, &module_names)
+                else {
+                    continue;
+                };
+                let target_defined = program
+                    .companion_blocks(target)
+                    .iter()
+                    .flat_map(|block| defined[block.0].iter().cloned())
+                    .collect::<HashSet<_>>();
+                let names: Vec<String> = match &declaration.kind {
+                    UseKind::Glob => target_defined.into_iter().collect(),
+                    UseKind::Selected(selected) => selected
+                        .iter()
+                        .filter(|import| target_defined.contains(&import.name))
+                        .map(|import| import.alias.clone().unwrap_or_else(|| import.name.clone()))
+                        .collect(),
+                    UseKind::Renamed { item, alias } if target_defined.contains(item) => {
+                        vec![alias.clone()]
+                    }
+                    _ => Vec::new(),
+                };
+                for name in names {
+                    grew |= defined[module.id.0].insert(name);
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
     for module in program.modules() {
         let expanded = expanded_of(module.id);
         let owner = program.package_of(module.id);
@@ -857,61 +901,114 @@ fn entry_function(
         }
     };
     items.push(builder.bind("result", call));
-    let splice = builder.member("Splice", "splice");
-    let result = builder.local("result");
-    items.push(Item::Expression(builder.call(splice, result)));
-    let body = Expression::Block(staple_syntax::BlockExpression {
-        syntax: builder.syntax(),
-        items,
-    });
-    let pattern = Pattern::Binding(staple_syntax::BindingPattern {
-        syntax: builder.syntax(),
-        mutable: false,
-        moved: false,
-        name: "arguments".to_owned(),
-        resolution_name: None,
-        ty: staple_syntax::Type::Inferred(staple_syntax::InferredType::default()),
-    });
-    // A signature makes it a function of its own rather than a template that
-    // is only instantiated where it is used.
-    let parameter_type = builder.library_type("MatchNode");
-    let result_type = builder.library_type("Syntax");
-    let effects = staple_syntax::EffectSet {
-        syntax: builder.syntax(),
-        variable: None,
-        resources: Vec::new(),
-        state: Vec::new(),
+    Some(builder.entry(entry_function_name(declaration), items))
+}
+
+/// The name of a `const`'s entry function.
+pub(crate) fn constant_entry_name(binding: &Binding) -> String {
+    format!("const#{}#{}", binding.name, binding.syntax.id.0)
+}
+
+/// The entry function of a `const` whose initializer is `value`: it lifts the
+/// value, ascribed the binding's annotation when it has one, and splices the
+/// result. It takes a match like a macro's entry, so the server calls both
+/// the same way, and ignores it.
+pub(crate) fn constant_entry_function(
+    binding: &Binding,
+    value: &Expression,
+    next_syntax_id: &mut usize,
+    syntax_module: ModuleId,
+) -> Binding {
+    let mut builder = EntryBuilder {
+        like: binding.syntax.clone(),
+        syntax_module,
+        next_syntax_id,
     };
-    let annotation = staple_syntax::Type::Function(staple_syntax::FunctionType {
-        syntax: builder.syntax(),
-        parameter: Box::new(parameter_type),
-        mutable_marker: None,
-        moved_marker: None,
-        effects,
-        result: Box::new(result_type),
-    });
-    let value = Expression::Function(Box::new(staple_syntax::FunctionExpression {
-        syntax: builder.syntax(),
-        generics: None,
-        pattern,
-        effect_lower_bound: None,
-        body: Box::new(body),
-    }));
-    Some(Binding {
-        syntax: builder.syntax(),
-        docs: Vec::new(),
-        member_modifiers: Vec::new(),
-        visibility: Visibility::Private,
-        kind: BindingKind::Def,
-        mutable: false,
-        signal: false,
-        name: entry_function_name(declaration),
-        annotation: Some(annotation),
-        companion_target: None,
-        companion_generics: None,
-        track_caller: false,
-        value: Some(value),
-    })
+    let mut value = value.clone();
+    if let Some(annotation) = binding.annotation_body() {
+        // Read again from its own tokens, so it has fresh ids and resolves
+        // where the `const` is written.
+        let ty = staple_syntax::parse_type_fragment(annotation.syntax(), false, builder.next_syntax_id)
+            .unwrap_or_else(|_| annotation.clone());
+        // At the initializer, so a mismatch is reported there.
+        let mut syntax = builder.syntax();
+        syntax.span = value.syntax().span.clone();
+        value = Expression::TypeAscription(Box::new(staple_syntax::TypeAscriptionExpression {
+            syntax,
+            value: Box::new(value),
+            ty,
+        }));
+    }
+    let lift = builder.member("Lift", "lift");
+    let lifted = builder.call(lift, value);
+    let items = vec![builder.bind("result", lifted)];
+    builder.entry(constant_entry_name(binding), items)
+}
+
+impl EntryBuilder<'_> {
+    /// `def name = (arguments: MatchNode) => Syntax :: { items; Splice.splice result }`.
+    fn entry(&mut self, name: String, mut items: Vec<Item>) -> Binding {
+        let splice = self.member("Splice", "splice");
+        let result = self.local("result");
+        items.push(Item::Expression(self.call(splice, result)));
+        self.function(name, items)
+    }
+
+    /// The entry function `name` with a block of `items` as its body.
+    fn function(&mut self, name: String, items: Vec<Item>) -> Binding {
+        let body = Expression::Block(staple_syntax::BlockExpression {
+            syntax: self.syntax(),
+            items,
+        });
+        let pattern = Pattern::Binding(staple_syntax::BindingPattern {
+            syntax: self.syntax(),
+            mutable: false,
+            moved: false,
+            name: "arguments".to_owned(),
+            resolution_name: None,
+            ty: staple_syntax::Type::Inferred(staple_syntax::InferredType::default()),
+        });
+        // A signature makes it a function of its own rather than a template that
+        // is only instantiated where it is used.
+        let parameter_type = self.library_type("MatchNode");
+        let result_type = self.library_type("Syntax");
+        let effects = staple_syntax::EffectSet {
+            syntax: self.syntax(),
+            variable: None,
+            resources: Vec::new(),
+            state: Vec::new(),
+        };
+        let annotation = staple_syntax::Type::Function(staple_syntax::FunctionType {
+            syntax: self.syntax(),
+            parameter: Box::new(parameter_type),
+            mutable_marker: None,
+            moved_marker: None,
+            effects,
+            result: Box::new(result_type),
+        });
+        let value = Expression::Function(Box::new(staple_syntax::FunctionExpression {
+            syntax: self.syntax(),
+            generics: None,
+            pattern,
+            effect_lower_bound: None,
+            body: Box::new(body),
+        }));
+        Binding {
+            syntax: self.syntax(),
+            docs: Vec::new(),
+            member_modifiers: Vec::new(),
+            visibility: Visibility::Private,
+            kind: BindingKind::Def,
+            mutable: false,
+            signal: false,
+            name,
+            annotation: Some(annotation),
+            companion_target: None,
+            companion_generics: None,
+            track_caller: false,
+            value: Some(value),
+        }
+    }
 }
 
 /// The names `items` define at module level, as items or submodules.
