@@ -819,6 +819,37 @@ breaks; a greedy slot swallows later slots' arguments, and a top-level
 `Sequence` can't back off into it; where leftover arguments start, which are
 applied as an ordinary call, would depend on user parsing code.
 
+### Syntax types by resolved type
+
+Whether code is compile-time is decided from its signature: a `def` whose
+signature mentions syntax is a compile-time helper, and since Phase 5a so is
+an implementation of a trait one of whose members mentions syntax, as
+`Lift`'s `T -> Expr` does. The expander decides it from names, with a fixed
+list of `std.syntax` type names (`type_contains_syntax`). A user type that
+holds syntax, such as `Tagged wrap pub (name: Ident<String>)` with a `Parse`
+impl, isn't on the list. A `def` or a trait whose signature mentions only
+`Tagged` is therefore run-time code, where it can't quote ("only available in
+a macro body or compile-time helper") or build an `Ident` ("syntax values are
+compile-time-only"). A name check also misfires on a user type that happens
+to share a syntax type's name, which is why a trait's parameters and
+associated types (`Iterator`'s `Item`) must shadow the list.
+
+**Proposal: classify by resolved type.** A type is a syntax type if it is
+declared by `std.syntax` or holds one: a field, a representation, a product
+element or a sum alternative that is one. A `def` or trait signature that
+mentions a syntax type makes the code compile-time, wherever the type is
+declared.
+
+- The answer needs name resolution, which happens after expansion today, and
+  the expander needs it while walking. Either the expander resolves the type
+  names it needs (it already follows hygiene and imports for closures), or
+  resolution of type declarations moves ahead of the walk.
+- A generic type holds syntax only for some arguments (`Option<Expr>`, not
+  `Option<I32>`), so the check is on the written signature with its
+  arguments, as the name check is now.
+- Helpers and impls change together, and the user `Parse` types above would
+  reuse the same notion of a syntax type.
+
 ## Risks
 
 - **Build time for user macros.** Every new or edited user macro costs a full

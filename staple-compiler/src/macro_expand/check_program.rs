@@ -148,7 +148,12 @@ impl MacroExpander {
         if !self.is_compile_time_parse_item(module, item) {
             return;
         }
-        if let Item::TraitImplementation(implementation) = item {
+        if let Item::TraitImplementation(implementation) = item
+            // The module walk expands the rest, as `Lift` impls (see
+            // `expand_item`).
+            && (self.names_parse_trait(module, &implementation.trait_name)
+                || implementation.arguments.iter().any(super::type_contains_syntax))
+        {
             let saved = self.save_state();
             self.compile_time_depth += 1;
             for member in &mut implementation.members {

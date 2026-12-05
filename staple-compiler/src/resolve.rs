@@ -781,6 +781,11 @@ pub struct ResolvedModule {
     /// The public values of `std.syntax`, by name: the helpers compiled code
     /// such as a structural `Lift` calls.
     standard_syntax_values: HashMap<String, SymbolId>,
+    /// The types `std.syntax` declares.
+    standard_syntax_types: HashSet<TypeId>,
+    /// `Unique`, `Shared`, `Gc` and `Buffer`, the standard library's handles
+    /// to memory.
+    standard_memory_handles: HashSet<TypeId>,
     checked_initialization_symbols: HashSet<SymbolId>,
     checked_initialization_reads: HashSet<SyntaxId>,
     mutable_symbols: HashSet<SymbolId>,
@@ -1437,6 +1442,16 @@ impl ResolvedModule {
         self.standard_syntax_values.get(name).copied()
     }
 
+    /// Whether `std.syntax` declares the type `id`.
+    pub fn is_standard_syntax_type(&self, id: TypeId) -> bool {
+        self.standard_syntax_types.contains(&id)
+    }
+
+    /// Whether `id` is `Unique`, `Shared`, `Gc` or `Buffer`.
+    pub fn is_standard_memory_handle(&self, id: TypeId) -> bool {
+        self.standard_memory_handles.contains(&id)
+    }
+
     pub fn requires_initialization_state(&self, symbol: SymbolId) -> bool {
         self.checked_initialization_symbols.contains(&symbol)
     }
@@ -2090,7 +2105,14 @@ impl NameResolver {
             fmt: find_module("std.fmt"),
             index: find_module("std.index"),
             syntax: find_module("std.syntax"),
+            drop: find_module("std.drop"),
         };
+        let memory_handle_modules = [
+            (find_module("std.unique"), "Unique"),
+            (find_module("std.shared"), "Shared"),
+            (find_module("std.alloc"), "Gc"),
+            (find_module("std.buffer"), "Buffer"),
+        ];
         self.standard_library_ops = ops_module.ops;
         self.standard_library_cmp = ops_module.cmp;
         self.standard_library_operator_modules = [
@@ -2356,6 +2378,14 @@ impl NameResolver {
             .standard_library_syntax
             .map(|syntax| self.interfaces[syntax.0].values.clone())
             .unwrap_or_default();
+        let standard_syntax_types = self
+            .standard_library_syntax
+            .map(|syntax| self.interfaces[syntax.0].types.values().copied().collect())
+            .unwrap_or_default();
+        let standard_memory_handles = memory_handle_modules
+            .into_iter()
+            .filter_map(|(module, name)| self.interfaces[module?.0].types.get(name).copied())
+            .collect();
         let mut compile_time_bindings =
             analyze_compile_time_bindings(&program, &macro_analysis.helpers);
         for info in compile_time_bindings.values_mut() {
@@ -2563,6 +2593,8 @@ impl NameResolver {
             trait_implementations: self.trait_implementations,
             standard_traits,
             standard_syntax_values,
+            standard_syntax_types,
+            standard_memory_handles,
             checked_initialization_symbols: HashSet::new(),
             checked_initialization_reads: HashSet::new(),
             mutable_symbols: self.mutable_symbols,

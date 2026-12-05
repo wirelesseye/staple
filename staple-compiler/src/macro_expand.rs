@@ -1135,6 +1135,8 @@ pub(crate) struct StdModules {
     pub index: Option<ModuleId>,
     /// `std.syntax`, defining `__quote`, `Parse`, `Splice`, and `Sequence`.
     pub syntax: Option<ModuleId>,
+    /// `std.drop`, defining `Drop`.
+    pub drop: Option<ModuleId>,
 }
 
 /// The `@compiled_only` items every closure library carries.
@@ -3278,6 +3280,7 @@ impl MacroExpander {
             fmt: find_module("std.fmt"),
             index: find_module("std.index"),
             syntax: find_module("std.syntax"),
+            drop: find_module("std.drop"),
         };
         let closure =
             ClosureIndex::build(program, &use_kinds, program.imported_modules(), std_modules);
@@ -5174,6 +5177,12 @@ impl MacroExpander {
                 if self.names_parse_trait(module, &implementation.trait_name)
                     || implementation.arguments.iter().any(type_contains_syntax) => {}
             Item::TraitImplementation(implementation) => {
+                // An implementation of a trait with syntax in a member's
+                // signature, such as `Lift`, is compile-time code too, so it
+                // may quote. It is expanded here, as normal code is, so the
+                // macros it calls are ready when a macro's closure reaches it.
+                let compile_time = self.is_syntax_trait(module, &implementation.trait_name);
+                self.compile_time_depth += usize::from(compile_time);
                 for associated in &mut implementation.associated_types {
                     self.apply_member_modifiers(
                         &mut associated.modifiers,
@@ -5189,6 +5198,7 @@ impl MacroExpander {
                     );
                     member.value = self.expand_expression(module, member.value.clone(), depth);
                 }
+                self.compile_time_depth -= usize::from(compile_time);
             }
             Item::TraitDeclaration(declaration) => {
                 for associated in &mut declaration.associated_types {

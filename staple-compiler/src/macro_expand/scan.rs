@@ -286,6 +286,12 @@ impl Scanner {
                         &implementation.equality_bounds,
                     );
                     scanner.named_type(&implementation.trait_name);
+                    // Whether `Lift` may be implemented depends on the `Drop`
+                    // implementations of the type and its fields, so they
+                    // join a closure that holds the implementation.
+                    if implementation.trait_name.name == "Lift" {
+                        scanner.standard("Drop", scanner.modules.drop);
+                    }
                     for argument in &implementation.arguments {
                         scanner.ty(argument);
                     }

@@ -9,19 +9,50 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use inkwell::context::Context;
 use staple_compiler::{CodeGenerator, Lowerer, NameResolver, ProgramLoader, TypeChecker};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+fn workspace_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+}
+
+/// A fresh directory for one test's files.
+fn scratch_directory() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "staple-lift-{}-{nonce}-{sequence}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
 
 /// Compiles `source` with its macros as compiled code, runs it and returns
 /// what it printed.
 #[cfg(unix)]
 fn run(source: &str) -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    run_with_modules(source, &[])
+}
+
+/// Like [`run`], with `modules` (a file name and its source each) beside the
+/// program, where it can `use` them.
+#[cfg(unix)]
+fn run_with_modules(source: &str, modules: &[(&str, &str)]) -> String {
+    let directory = scratch_directory();
+    for (name, module) in modules {
+        std::fs::write(directory.join(name), module).unwrap();
+    }
     let program = ProgramLoader::new()
-        .with_standard_library_root(root.join("stdlib"))
-        .load_source(source, root)
+        .with_standard_library_root(workspace_root().join("stdlib"))
+        .load_source(source, &directory)
         .unwrap_or_else(|error| panic!("load: {error}"));
     let resolved = NameResolver::new()
         .resolve_program(program)
@@ -32,11 +63,7 @@ fn run(source: &str) -> String {
     let lowered = Lowerer::new()
         .lower(&typed)
         .unwrap_or_else(|errors| panic!("lower: {errors:?}"));
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let base = std::env::temp_dir().join(format!("staple-lift-{}-{nonce}", std::process::id()));
+    let base = directory.join("program");
     let object = base.with_extension("o");
     let context = Context::create();
     CodeGenerator::new(&context)
@@ -49,8 +76,7 @@ fn run(source: &str) -> String {
         String::from_utf8_lossy(&link.stderr)
     );
     let output = Command::new(&base).output().unwrap();
-    let _ = std::fs::remove_file(object);
-    let _ = std::fs::remove_file(base);
+    let _ = std::fs::remove_dir_all(&directory);
     assert!(
         output.status.success(),
         "execution: {:?}\n{}\n{}",
@@ -59,6 +85,28 @@ fn run(source: &str) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// The diagnostics that compiling `source` reports, one per line.
+fn errors(source: &str) -> String {
+    let directory = scratch_directory();
+    let program = ProgramLoader::new()
+        .with_standard_library_root(workspace_root().join("stdlib"))
+        .load_source(source, &directory)
+        .unwrap_or_else(|error| panic!("load: {error}"));
+    let diagnostics = match NameResolver::new().resolve_program(program) {
+        Err(errors) => errors,
+        Ok(resolved) => match TypeChecker::new().check(resolved) {
+            Err(errors) => errors,
+            Ok(_) => Vec::new(),
+        },
+    };
+    let _ = std::fs::remove_dir_all(&directory);
+    diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(unix)]
@@ -233,4 +281,148 @@ println (match pair { Some (number, flag) => "Some ${number} ${flag:?}", None =>
         run(source),
         "True False Ok 5 error False Some 9 None\nSome 9 False\n"
     );
+}
+
+/// A module whose derived types have private constructors, so only their own
+/// module can name them.
+#[cfg(unix)]
+const DERIVED_TYPES: &str = r#"pub mod
+
+use std.syntax.(Lift, derive_lift)
+
+@derive_lift
+pub type UserId wrap I32
+
+@derive_lift
+pub type Tag from String
+
+@derive_lift
+pub type Pair<A, B> wrap (A, B)
+
+@derive_lift
+pub type Enabled
+
+@derive_lift
+pub type Circle wrap I32
+
+@derive_lift
+pub type Square wrap U8
+
+pub type Shape = Circle | Square
+
+pub def user = (number: I32) => UserId :: UserId number
+pub def user_number = (id: UserId) => I32 :: { let UserId number = id; number }
+pub def tag = (text: String) => Tag :: Tag text
+pub def tag_text = (tag: Tag) => String :: { let Tag text = tag; text }
+pub def pair = (number: I32, flag: Bool) => Pair<I32, Bool> :: Pair (number, flag)
+pub def pair_parts = (pair: Pair<I32, Bool>) => (I32, Bool) :: { let Pair parts = pair; parts }
+pub def circle = (radius: I32) => Shape :: Circle radius
+pub def square = (side: U8) => Shape :: Square side
+pub def describe = (shape: Shape) => String :: match shape {
+    Circle radius => "circle ${radius}",
+    Square side => "square ${side}",
+}
+"#;
+
+#[cfg(unix)]
+#[test]
+fn derived_types_lift_with_their_own_module_s_constructors() {
+    // The constructors are private to `shapes`, and this module declares a
+    // `UserId` of its own: the lifted constructor still resolves in `shapes`,
+    // directly, inside an `Option` and inside a product. A sum of derived
+    // types lifts through the structural implementation.
+    let source = r#"
+use std.syntax.(Expr, Lift)
+use std.io.println
+use std.option.(Option, Some, None)
+use shapes
+
+type UserId wrap String
+
+def some_user = () => Option<shapes.UserId> :: Some (shapes.user 7)
+macro lifted_user: () -> Expr = () => Lift.lift (shapes.user 42)
+macro lifted_some: () -> Expr = () => Lift.lift (some_user ())
+macro lifted_users: () -> Expr = () => Lift.lift (shapes.user 1, shapes.user 2)
+macro lifted_others: () -> Expr = () => Lift.lift (shapes.tag "t", shapes.pair (3, True), shapes.Enabled)
+macro lifted_shapes: () -> Expr = () => Lift.lift (shapes.circle 4, shapes.square 5u8)
+
+let user = shapes.UserId :: lifted_user ()
+println "${shapes.user_number user}"
+let some = Option<shapes.UserId> :: lifted_some ()
+println (match some { Some user => "Some ${shapes.user_number user}", None => "None" })
+let users = (shapes.UserId, shapes.UserId) :: lifted_users ()
+println "${shapes.user_number users.0} ${shapes.user_number users.1}"
+let (tag, pair, enabled) = (shapes.Tag, shapes.Pair<I32, Bool>, shapes.Enabled) :: lifted_others ()
+let parts = shapes.pair_parts pair
+println "${shapes.tag_text tag} ${parts.0} ${parts.1:?}"
+let (circle, square) = (shapes.Shape, shapes.Shape) :: lifted_shapes ()
+println "${shapes.describe circle} ${shapes.describe square}"
+"#;
+    assert_eq!(
+        run_with_modules(source, &[("shapes.sta", DERIVED_TYPES)]),
+        "42\nSome 7\n1 2\nt 3 True\ncircle 4 square 5\n"
+    );
+}
+
+/// A program whose macro reaches `Lift` for `Target`, declared by
+/// `declarations`.
+fn lifting(declarations: &str) -> String {
+    format!(
+        r#"
+use std.syntax.(Expr, Lift, derive_lift)
+use std.ptr.RawMutPtr
+use std.unique.Unique
+use std.alloc.Gc
+
+{declarations}
+
+def lifted = (value: Target) => Expr :: Lift.lift value
+macro probe: () -> Expr = () => {{
+    let _ = lifted
+    Lift.lift 0i32
+}}
+let _ = probe ()
+"#
+    )
+}
+
+#[test]
+fn lift_is_rejected_for_values_with_no_expression() {
+    let cases = [
+        (
+            "pub type Target wrap pub I32\nimpl Drop Target { cleanup = _ => () }\nimpl Lift Target { lift = _ => Lift.lift 0i32 }",
+            "`Lift` cannot be implemented for `Target`, which has a `Drop` implementation",
+        ),
+        (
+            "pub type Handle wrap pub I32\nimpl Drop Handle { cleanup = _ => () }\n@derive_lift\npub type Target wrap pub (count: I32, handle: Handle)",
+            "`Lift` cannot be implemented for `Target`, which holds `Handle`, which has a `Drop` implementation",
+        ),
+        (
+            "@derive_lift\npub type Target wrap pub RawMutPtr<U8>",
+            "`Lift` cannot be implemented for `Target`, which holds `RawMutPtr<U8>`, a raw pointer",
+        ),
+        (
+            "@derive_lift\npub type Target wrap pub Unique<I32>",
+            "`Lift` cannot be implemented for `Target`, which holds `Unique<I32>`, a memory handle",
+        ),
+        (
+            "@derive_lift\npub type Target wrap pub (Gc, I32)",
+            "`Lift` cannot be implemented for `Target`, which holds `Gc`, a memory handle",
+        ),
+        (
+            "@derive_lift\npub type Target wrap pub (I32 -> I32)",
+            "`Lift` cannot be implemented for `Target`, which holds `I32 -> I32`, a function type",
+        ),
+        (
+            "@derive_lift\npub type Target wrap pub Expr",
+            "a syntax type",
+        ),
+    ];
+    for (declarations, expected) in cases {
+        let reported = errors(&lifting(declarations));
+        assert!(
+            reported.contains(expected),
+            "{declarations}\nexpected: {expected}\nreported:\n{reported}"
+        );
+    }
 }

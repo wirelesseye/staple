@@ -1283,8 +1283,12 @@ pub(crate) enum StructuralBody {
         /// The exact literal/element steps in order. Each element's delegate
         /// is its `Lift.lift`.
         steps: Vec<DebugStep>,
+        /// The `std.syntax` helper that starts the syntax, empty.
+        begin: PlannedInstance,
+        /// The concrete type of `begin`.
+        begin_type: CheckedFunctionType,
         /// The `std.syntax` helper that adds a literal and an element's lifted
-        /// expression to the text.
+        /// expression to the syntax.
         append: PlannedInstance,
         /// The concrete type of `append`.
         append_type: CheckedFunctionType,
@@ -1423,8 +1427,13 @@ impl StructuralMethodPlan {
                 }
             }
             StructuralBody::ProductLift {
-                steps, append, finish, ..
+                steps,
+                begin,
+                append,
+                finish,
+                ..
             } => {
+                visit(PlannedCalleeRef::Instance(begin));
                 visit(PlannedCalleeRef::Instance(append));
                 visit(PlannedCalleeRef::Instance(finish));
                 for step in steps {
@@ -1488,8 +1497,13 @@ impl StructuralMethodPlan {
                 }
             }
             StructuralBody::ProductLift {
-                steps, append, finish, ..
+                steps,
+                begin,
+                append,
+                finish,
+                ..
             } => {
+                visit(PlannedCalleeRefMut::Instance(begin));
                 visit(PlannedCalleeRefMut::Instance(append));
                 visit(PlannedCalleeRefMut::Instance(finish));
                 for step in steps {

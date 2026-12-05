@@ -928,6 +928,12 @@ fn structural_lift_body(
             Ok((StructuralBody::SumLift { alternatives }, requests))
         }
         CheckedType::Product(product) => {
+            let (begin, begin_type, begin_request) = standard_function_instance(
+                program,
+                program.semantic_ids.lift_begin,
+                origin,
+                "std.syntax.__lift_begin",
+            )?;
             let (append, append_type, append_request) = standard_function_instance(
                 program,
                 program.semantic_ids.lift_append,
@@ -940,6 +946,7 @@ fn structural_lift_body(
                 origin,
                 "std.syntax.__lift_finish",
             )?;
+            requests.push(begin_request);
             requests.push(append_request);
             requests.push(finish_request);
             let mut steps = vec![DebugStep::Write("(".to_string())];
@@ -961,6 +968,8 @@ fn structural_lift_body(
             Ok((
                 StructuralBody::ProductLift {
                     steps,
+                    begin,
+                    begin_type,
                     append,
                     append_type,
                     finish,

@@ -158,10 +158,18 @@ pub trait Lift T {
   calls `lift`.
 - An impl writes each literal with its type as a suffix (decision 4). The
   compiler adds the constant's whole type around the result (decision 3).
-- The impls build the expression's text and read it as an `Expr` through
-  `syntax_from_string`. `std.syntax` gets no integer or float node, so the set
-  of syntax node types stays as it is. They don't use `quote` or
-  `parse_quote`, which an impl member or a `@compiled_only` helper can't use.
+- The literal impls build the expression's text and read it as an `Expr`
+  through `syntax_from_string`. `std.syntax` gets no integer or float node, so
+  the set of syntax node types stays as it is.
+- An implementation of a trait with syntax in a member's signature, as
+  `Lift`'s `T -> Expr`, is compile-time code, like a `def` with a syntax type
+  and like a `Parse` impl: it may use `quote` and `parse_quote`, and normal
+  code never calls it, so it is dropped from the program after expansion.
+  Task 3 changed this, so a derived impl can quote its constructor (see
+  Findings).
+- A lifted constructor keeps the hygiene of the module that wrote it. Impls
+  that wrap another lifted value (`Some`, `Ok`, a derived type, a product)
+  splice it as syntax, never through its text.
 
 ### 3. The compiler ascribes the type, and `Lift` writes suffixes
 
@@ -519,7 +527,7 @@ example against the compiler.
 |---|---|---|---|
 | 1. A clean baseline | done | `c657eb21` | Full tier at `ebf815e0` (no compiler change since `60ff57a9`): workspace 2403 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 against the compiled baseline; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2061 with the same 16 differences; ``could not be run as compiled code``: 0 inputs. 131 constants in 39 inputs: the standard library's 42 (all in `std/number/types.sta`) and 89 in 38 test programs; the examples, the fixtures and the expansion corpus have none. Decision 8's fast path covers all 42 of the standard library's and 33 of the test programs' (23 fold, 10 are expected errors); 56 are computed (52 fold, 4 are expected errors). No constant breaks under decision 10, none uses `Bool`, and 8 fold to an `Option`. Inventory, with each constant's folded value today, in `plans/const-baseline/`. See Findings. |
 | 2. `Lift` and its implementations | done | `77c2052c` | Quick tier, `--only` the constant inventory's inputs and `tests/lift.rs`: workspace 2409 passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check clean (232 inputs). The expansion gate first showed 44 timeouts: the changed standard library rebuilt its macros cold under every parallel capture. Captured again with the cache warm, it matched 231/232, and the one difference is `std/syntax.sta` gaining `Lift`. Engines: 39/45; the 6 differences are `tests/lift.rs`'s programs, which the interpreter rejects ("does not implement `Lift`"), as decision 1 expects. ``could not be run as compiled code``: 0 inputs. See Findings. |
-| 3. `@derive_lift` and the impl rule | not started | | |
+| 3. `@derive_lift` and the impl rule | done | | Quick tier, unscoped, since compile-time impls and closures change for every input: workspace 2414 passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check clean (232 inputs). The gate's own capture timed out on 25 inputs, the changed standard library rebuilding its macros cold under parallel captures; captured again with the cache warm, it matched 231/232, the difference `std/syntax.sta` (`@derive_lift`, the syntax-joining helpers). A first run failed `if_and_when_work_in_parse_members`: `Parse`'s members mention syntax, so `Parse` impls had stopped being expanded for check programs; fixed before this run. Engines not run (no `--only`). See Findings. |
 | 4. Constant entries and libraries | not started | | |
 | 5. Types | not started | | |
 | 6. The literal fast path | not started | | |
@@ -689,3 +697,86 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   NaN payloads by bits, escapes in `Char` and `String`, nested, named and
   slotted products, a twelve-element product, `Bool`, `Option` and `Result`
   values of each alternative, `Option` of a product, and `()`.
+
+### Task 3: `@derive_lift` and the impl rule
+
+- **A derived constructor resolves where the value is spliced.** `lift`
+  returns syntax that the macro's caller reads, so a constructor written as
+  text, `UserId (42i32)`, resolved in the caller's module: "unknown name
+  `UserId`" for a private constructor of another module. Only a quotation
+  gives a name the hygiene of the module that holds it, and `quote` was
+  refused in an impl member. The user chose to make an implementation of a
+  trait with syntax in a member's signature compile-time code (decision 2).
+  The expander treats it as it treats a `Parse` impl: its members are
+  expanded during the module walk with quotations allowed, it is dropped from
+  the normal program, and macro libraries lower its quotations. A trait's
+  parameters and associated types shadow syntax type names, so `Iterator`'s
+  `Item` doesn't count.
+- **The derived impl.** `@derive_lift` writes
+  `lift = Name inner => __lift_wrap (quote { Name }, Lift.lift inner)`. The
+  inner quotation has no splices of its own, so the derive's quotation passes
+  it through with the user's `Name` spliced in, and when it runs it stamps
+  `Name` with the hygiene of the module the impl is in. A singleton's impl is
+  `lift = _ => parse_quote { Name }`.
+- **Text also lost a nested constructor's hygiene.** `Some (x)`, `Ok (x)` and
+  a product joined their parts' text, so `Option<UserId>` and
+  `(UserId, UserId)` failed the same way. `Some` and `Ok` now quote, and a
+  product's structural body builds `Syntax`: a third helper,
+  `__lift_begin`, starts it, and `__lift_append` and `__lift_finish` join
+  syntax with the `__join_*` intrinsics.
+- **A quotation's template belongs to the library that compiled it.**
+  Generic code from the standard library is compiled again into each closure
+  library, with that library's templates, but a non-generic standard-library
+  function is called from the standard library's own package library. A
+  quotation in one, as a first `__lift_append` had, ran against the calling
+  library's table: "there is no quotation template 49". The non-generic
+  helpers (`__lift_append`, `__lift_finish`, `__lift_wrap`) therefore join
+  syntax instead of quoting. Template ids that name their library would lift
+  this limit.
+- **`@compiled_only` items were added after quotations were lowered.** A
+  closure library appends the `@compiled_only` items to its check program
+  after building it, so their quotations reached the resolver unlowered.
+  They are lowered as they are added.
+- **Compile-time impls must be expanded during the walk.** Skipping them as
+  `Parse` impls are skipped left the macros in their bodies (`if`, `when`)
+  first readied after the closure index was released, which panicked in
+  `ClosureIndex::impls_of`.
+- **Where the rule is checked.** The impl rule is in the type checker, after
+  the structural-impl check. A compile-time impl is not in the normal
+  program, so the rule runs where the impl is type-checked: in a macro
+  library whose closure reaches it, or in a package library, which checks its
+  whole package. An impl no macro reaches is not checked by `staple check` on
+  a single file, as with a `Parse` impl or a compile-time helper.
+- **`Drop` joins a closure that holds a `Lift` impl.** Closures didn't
+  include `Drop` impls, so the rule couldn't see one. A `Lift` impl now
+  refers to `std.drop.Drop`, and a type's `Drop` impl joins once the trait
+  and the type are in the closure.
+- **Standard types by id.** Type names aren't uniformly qualified (`Gc` is
+  `Gc`, `Char` is `std.char.Char`), so the resolver records the types
+  `std.syntax` declares and the ids of `Unique`, `Shared`, `Gc` and `Buffer`.
+  `SharedBuffer`, and anything else that wraps a raw pointer, is caught by
+  its field.
+- **Only the standard library's syntax types count.** Whether a signature
+  mentions syntax is decided by a fixed list of `std.syntax` type names
+  (`type_contains_syntax`). A user type that holds syntax and implements
+  `Parse` or `Splice`, such as `Tagged wrap pub (name: Ident<String>)`, isn't
+  on it, so a trait whose members mention only `Tagged` is not a syntax
+  trait and its impls stay run-time code. That can't work today in any form:
+  an impl that quotes is refused ("`parse_quote` is only available in a
+  macro body or compile-time helper"), one that builds `Ident "x"` is
+  refused ("`Ident` syntax values are compile-time-only"), and a `def` whose
+  signature mentions only `Tagged` is not a compile-time helper either and
+  is refused the same way. Impls follow the rule helpers already had.
+  Classifying by resolved type, a type that holds a syntax type, would
+  cover helpers and impls together; that belongs in the resolver or type
+  checker rather than in the expander's name check. It is future work in the
+  umbrella plan ("Syntax types by resolved type").
+- **Diagnostics in a derived impl have no position.** The impl's syntax comes
+  from the derive's quotation, so a rejected derived type is reported "at
+  byte 0", as other derived impls' errors are.
+- Tests: `tests/lift.rs` adds two. One lifts derived `wrap`, `from`, generic
+  and singleton types with private constructors from another module, whose
+  caller declares a `UserId` of its own, directly, in an `Option`, in a
+  product, and a sum of derived types. The other checks each rejected kind:
+  a `Drop` impl, a field with one, a raw pointer, `Unique`, `Gc`, a function
+  and a syntax type.

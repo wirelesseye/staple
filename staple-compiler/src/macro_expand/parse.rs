@@ -637,6 +637,7 @@ impl MacroExpander {
                     || (Some(module) == self.syntax_module
                         && matches!(implementation.trait_name.name.as_str(), "Splice" | "Clone"))
                     || implementation.arguments.iter().any(type_contains_syntax)
+                    || self.is_syntax_trait(module, &implementation.trait_name)
             }
             Item::ExternBlock(block) => {
                 // A block whose bindings the host implements is compile-time
@@ -652,6 +653,32 @@ impl MacroExpander {
             Item::Modified(modified) => self.is_compile_time_parse_item(module, &modified.item),
             _ => false,
         }
+    }
+
+    /// Whether `named` names a trait one of whose members has syntax in its
+    /// signature, as `Lift`'s `T -> Expr` does. Its implementations are
+    /// compile-time code: they may quote, and normal code never calls them.
+    pub(super) fn is_syntax_trait(
+        &self,
+        module: ModuleId,
+        named: &staple_syntax::NamedType,
+    ) -> bool {
+        self.trait_key(module, named)
+            .and_then(|key| self.trait_registry.declarations.get(&key))
+            .is_some_and(|declaration| {
+                // The trait's parameters, its associated types among them,
+                // may share a syntax type's name, as `Iterator`'s `Item` does.
+                let declared = declaration
+                    .type_parameters
+                    .iter()
+                    .flat_map(|parameter| parameter.names())
+                    .chain(declaration.associated_types.iter().map(|associated| associated.name.as_str()))
+                    .collect();
+                declaration
+                    .members
+                    .iter()
+                    .any(|member| super::type_contains_unshadowed_syntax(&member.annotation, &declared))
+            })
     }
 
     pub(super) fn is_parse_trait(&self, helper: &HelperDefinition) -> bool {

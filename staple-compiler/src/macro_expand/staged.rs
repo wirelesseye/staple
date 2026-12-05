@@ -354,7 +354,7 @@ impl MacroExpander {
             macros: vec![checked],
             added: compiled_only.items.clone(),
         };
-        let (mut check_program, templates) = super::check_program::build_check_program_with(
+        let (mut check_program, mut templates) = super::check_program::build_check_program_with(
             &shell,
             &snapshot,
             package,
@@ -365,7 +365,20 @@ impl MacroExpander {
         if !compiled_only.items.is_empty() {
             let mut per_module: Vec<Vec<Item>> = vec![Vec::new(); check_program.modules().len()];
             for (module, item) in &snapshot.added {
-                per_module[module.0].push(item.clone());
+                let mut item = item.clone();
+                // Added after the program's quotations were lowered, so a
+                // quotation in one, as in a `Lift` implementation, is lowered
+                // here.
+                if let Some(syntax_module) = shell.standard_library_syntax() {
+                    super::lower_quote::QuoteLowering {
+                        syntax_module,
+                        module: *module,
+                        next_syntax_id: &mut self.next_syntax_id,
+                        table: &mut templates,
+                    }
+                    .lower_item(&mut item);
+                }
+                per_module[module.0].push(item);
             }
             for (module_index, compiled_items) in per_module.into_iter().enumerate() {
                 if compiled_items.is_empty() {

@@ -2349,8 +2349,10 @@ pub(crate) struct CheckedSemanticIds {
     pub hash_write_usize: Option<FunctionId>,
     /// `std.syntax.Lift`, derived structurally for products and sums.
     pub lift_trait: Option<TraitId>,
-    /// The `std.syntax` helpers a structural product `Lift` calls: one adds a
-    /// literal and an element's lifted text, the other reads the text back.
+    /// The `std.syntax` helpers a structural product `Lift` calls: one starts
+    /// the syntax, one adds a literal and an element's lifted expression, and
+    /// the last reads the syntax back as an expression.
+    pub lift_begin: Option<FunctionId>,
     pub lift_append: Option<FunctionId>,
     pub lift_finish: Option<FunctionId>,
     pub index_trait: Option<TraitId>,
@@ -2745,6 +2747,7 @@ pub struct TypedModule {
     into_iterator_trait: Option<TraitId>,
     iterator_trait: Option<TraitId>,
     hash_write_usize: Option<FunctionId>,
+    lift_begin: Option<FunctionId>,
     lift_append: Option<FunctionId>,
     lift_finish: Option<FunctionId>,
     io_type: Option<TypeId>,
@@ -3351,6 +3354,7 @@ impl TypedModule {
             hash_trait: self.resolved.standard_trait("Hash"),
             hash_write_usize: self.hash_write_usize,
             lift_trait: self.resolved.standard_trait("Lift"),
+            lift_begin: self.lift_begin,
             lift_append: self.lift_append,
             lift_finish: self.lift_finish,
             index_trait: self.index_trait,
@@ -4576,6 +4580,7 @@ pub struct TypeChecker {
     hash_trait: Option<TraitId>,
     hash_write_usize: Option<FunctionId>,
     lift_trait: Option<TraitId>,
+    lift_begin: Option<FunctionId>,
     lift_append: Option<FunctionId>,
     lift_finish: Option<FunctionId>,
     index_trait: Option<TraitId>,
@@ -4642,6 +4647,11 @@ pub struct TypeChecker {
     /// it is not cached: resolved again later, it gets the real type instead.
     open_self_references: Vec<TypeId>,
     ordinary_syntax_types: bool,
+    /// The types `std.syntax` declares, which `Lift` can't be implemented for.
+    standard_syntax_types: HashSet<TypeId>,
+    /// `Unique`, `Shared`, `Gc` and `Buffer`, which `Lift` can't be
+    /// implemented for.
+    standard_memory_handles: HashSet<TypeId>,
     /// Memoized `type_parameters_are_indirect` answers: whether every type
     /// parameter of a represented type occurs in its representation only
     /// behind an out-of-line indirection, so an application of that type
@@ -4795,6 +4805,18 @@ impl TypeChecker {
     ) -> Result<(TypedModule, Vec<Diagnostic>), Vec<Diagnostic>> {
         self.next_implicit_function = module.functions().len();
         self.ordinary_syntax_types = module.ordinary_syntax_types();
+        self.standard_syntax_types = module
+            .type_declarations()
+            .keys()
+            .copied()
+            .filter(|id| module.is_standard_syntax_type(*id))
+            .collect();
+        self.standard_memory_handles = module
+            .type_declarations()
+            .keys()
+            .copied()
+            .filter(|id| module.is_standard_memory_handle(*id))
+            .collect();
         self.io_type = module
             .type_declarations()
             .keys()
@@ -4832,6 +4854,9 @@ impl TypeChecker {
         self.hash_trait = module.standard_trait("Hash");
         self.hash_write_usize = standard_hash_function(&module, "write_usize");
         self.lift_trait = module.standard_trait("Lift");
+        self.lift_begin = module
+            .standard_syntax_value("__lift_begin")
+            .and_then(|symbol| module.function_for_symbol(symbol));
         self.lift_append = module
             .standard_syntax_value("__lift_append")
             .and_then(|symbol| module.function_for_symbol(symbol));
@@ -5038,6 +5063,7 @@ impl TypeChecker {
             into_iterator_trait: self.into_iterator_trait,
             iterator_trait: self.iterator_trait,
             hash_write_usize: self.hash_write_usize,
+            lift_begin: self.lift_begin,
             lift_append: self.lift_append,
             lift_finish: self.lift_finish,
             io_type: self.io_type,
@@ -5965,6 +5991,12 @@ impl TypeChecker {
                         _ => "indexing and iteration traits are derived structurally for this type and cannot be implemented explicitly",
                     },
                 ));
+                continue;
+            }
+            if Some(implementation.trait_id) == self.lift_trait
+                && let Some(message) = self.lift_rejection(target)
+            {
+                self.diagnostics.push(Diagnostic::new(span, message));
                 continue;
             }
             let declared_parameters: HashSet<TypeParameterId> =
@@ -18304,6 +18336,71 @@ impl TypeChecker {
         self.expression_types
             .insert(product.syntax.id, value_type.clone());
         Some(value_type)
+    }
+
+    /// Why `Lift` can't be implemented for `target`, if it can't: a value that
+    /// owns or points at memory, runs code, or is syntax has no expression
+    /// that reads back as the same value. The type's fields are checked too.
+    fn lift_rejection(&self, target: &CheckedType) -> Option<String> {
+        let mut visiting = HashSet::new();
+        let (found, kind) = self.lift_rejected_part(target, &mut visiting)?;
+        Some(if &found == target {
+            format!("`Lift` cannot be implemented for `{target}`, {kind}")
+        } else {
+            format!("`Lift` cannot be implemented for `{target}`, which holds `{found}`, {kind}")
+        })
+    }
+
+    /// The first part of `value_type`, itself or a field, that can't be
+    /// lifted, and what kind of type it is.
+    fn lift_rejected_part(
+        &self,
+        value_type: &CheckedType,
+        visiting: &mut HashSet<TypeId>,
+    ) -> Option<(CheckedType, &'static str)> {
+        let rejected = |kind| Some((value_type.clone(), kind));
+        match value_type.desugared() {
+            CheckedType::RawPtr { .. }
+            | CheckedType::RawMutPtr { .. }
+            | CheckedType::RawOpaquePtr
+            | CheckedType::RawOpaqueMutPtr => rejected("a raw pointer"),
+            CheckedType::Function(_) | CheckedType::Forall(_) => rejected("a function type"),
+            CheckedType::Product(product) => product
+                .iter_positions()
+                .find_map(|element| self.lift_rejected_part(&element.value_type, visiting)),
+            CheckedType::Sum(sum) => sum
+                .alternatives
+                .iter()
+                .find_map(|alternative| self.lift_rejected_part(alternative, visiting)),
+            CheckedType::Opaque { id, .. } | CheckedType::TypeConstructor { id, .. }
+                if self.standard_syntax_types.contains(id) =>
+            {
+                rejected("a syntax type")
+            }
+            CheckedType::Wrapper {
+                id, representation, ..
+            } => {
+                if self.standard_syntax_types.contains(id) {
+                    return rejected("a syntax type");
+                }
+                if self.standard_memory_handles.contains(id) {
+                    return rejected("a memory handle");
+                }
+                if self
+                    .drop_trait
+                    .is_some_and(|drop| self.trait_obligation_available(drop, std::slice::from_ref(value_type)))
+                {
+                    return rejected("which has a `Drop` implementation");
+                }
+                if !visiting.insert(*id) {
+                    return None;
+                }
+                let found = self.lift_rejected_part(representation, visiting);
+                visiting.remove(id);
+                found
+            }
+            _ => None,
+        }
     }
 
     fn trait_obligation_available(&self, trait_id: TraitId, arguments: &[CheckedType]) -> bool {

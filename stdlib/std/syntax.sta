@@ -3388,16 +3388,6 @@ def lift_text = text: String => Expr :: match (Parse.parse_all.<Expr> (syntax_fr
     ParseError (message) => compile_error message,
 }
 
-/// The text of a lifted expression.
-@compiled_only
-def lift_source = value: Expr => String :: string_from_syntax (Splice.splice value)
-
-/// `callee (argument)`, with the argument parenthesized so it stays one
-/// operand whatever its precedence.
-@compiled_only
-def lift_call = (callee: String; argument: Expr) => Expr ::
-    lift_text (callee + " (" + lift_source argument + ")")
-
 /// A negative integer, written `0 - m - 1` with `m = -n - 1`, the zero carrying
 /// the type's suffix: a literal has no leading `-`, and subtracting one more
 /// keeps the smallest value of a narrow type spelled with a literal that fits.
@@ -3414,7 +3404,7 @@ def lift_float = (text: String; by_bits: Bool; infinite: Bool; negative: Bool; f
     let suffix = if (float_type == "F32") { "f32" } else { "f64" }
     let bits_suffix = if (float_type == "F32") { "u32" } else { "u64" }
     if (by_bits) {
-        lift_call ...(float_type + ".from_bits"; lift_text (bits + bits_suffix))
+        lift_text (float_type + ".from_bits (" + bits + bits_suffix + ")")
     } else if (infinite) {
         let one = if (negative) { "-1.0" } else { "1.0" }
         lift_text (one + suffix + " / 0.0" + suffix)
@@ -3524,21 +3514,145 @@ impl Lift False { lift = _ => lift_text "False" }
 @compiled_only
 impl Lift None { lift = _ => lift_text "None" }
 
+// The payload is spliced as syntax, so a constructor it names keeps the
+// hygiene of the module that wrote it.
 @compiled_only
-impl<T where Lift T> Lift Some<T> { lift = value => lift_call ...("Some"; Lift.lift value.*) }
+impl<T where Lift T> Lift Some<T> {
+    lift = value => {
+        let payload = Lift.lift value.*
+        parse_quote { Some ($payload) }
+    }
+}
 
 @compiled_only
-impl<T where Lift T> Lift Ok<T> { lift = value => lift_call ...("Ok"; Lift.lift value.*) }
+impl<T where Lift T> Lift Ok<T> {
+    lift = value => {
+        let payload = Lift.lift value.*
+        parse_quote { Ok ($payload) }
+    }
+}
+
+/// `constructor (value)`, for a derived implementation. The constructor is the
+/// syntax its quotation wrote, so it keeps the hygiene of the module that
+/// declared the type and a private constructor still resolves.
+@compiled_only
+pub def __lift_wrap = (constructor: Syntax, value: Expr) => Expr :: {
+    let join = __join_begin (syntax_from_string "")
+    let _ = __join_push (join, constructor)
+    let _ = __join_push (join, syntax_from_string " (")
+    let _ = __join_push (join, Splice.splice value)
+    let _ = __join_push (join, syntax_from_string ")")
+    match (Parse.parse_all.<Expr> (__join_end (join, 0))) {
+        Ok value => value,
+        ParseError (message) => compile_error message,
+    }
+}
+
+/// Inspects a declaration without consuming its pending modifiers.
+def derived_lift_declaration = item: Item => Item :: match (Clone.clone item) {
+    ModifiedItem (_, nested) => derived_lift_declaration nested,
+    _ => Clone.clone item,
+}
+
+/// The `Lift` implementation of a `wrap` or `from` type: its constructor
+/// applied to its lifted contents.
+def derived_lift_implementation = (
+    name_syntax: Ident<String>,
+    target: Type,
+    parameters: Sequence<Ident<String>>,
+    representation: Type,
+) => Item :: {
+    let inner_name = Ident "inner"
+    let value_pattern = NominalPattern (name: Clone.clone name_syntax, argument: BindingPattern (Clone.clone inner_name))
+    match parameters {
+        Sequence () => parse_quote {
+            impl Lift $target {
+                lift = $value_pattern => __lift_wrap (quote { $name_syntax }, Lift.lift $inner_name)
+            }
+        },
+        _ => {
+            let parameter_list = Separated (separator: Comma, elements: Clone.clone parameters, trailing: False)
+            parse_quote {
+                impl<$parameter_list where Lift $representation> Lift $target {
+                    lift = $value_pattern => __lift_wrap (quote { $name_syntax }, Lift.lift $inner_name)
+                }
+            }
+        },
+    }
+}
+
+/// Derives `Lift` for a `wrap` or `from` type, writing its constructor applied
+/// to its lifted contents, or for a bodyless singleton type, writing its name.
+/// The contents must be `Lift`. The constructor is written with the hygiene of
+/// the module that declares the type, so a private one resolves wherever the
+/// value is spliced. Pending modifiers are preserved, so derive modifiers can
+/// be stacked.
+///
+/// # Example
+///
+/// ```staple
+/// @derive_lift
+/// pub type UserId wrap I32
+///
+/// @derive_lift
+/// type Enabled
+/// ```
+pub macro @derive_lift: Item -> Sequence<Item> = item => match (derived_lift_declaration item) {
+    TypeDeclarationItem (name_syntax, target, parameters, Some (WrapperBody (_, representation)), _) => Sequence (
+        first: Clone.clone item,
+        rest: Sequence (
+            first: derived_lift_implementation (name_syntax, target, parameters, representation),
+            rest: Sequence (),
+        ),
+    ),
+    TypeDeclarationItem (name_syntax, target, parameters, Some (FromBody (_, representation)), _) => Sequence (
+        first: Clone.clone item,
+        rest: Sequence (
+            first: derived_lift_implementation (name_syntax, target, parameters, representation),
+            rest: Sequence (),
+        ),
+    ),
+    TypeDeclarationItem (name_syntax, target, _, None, _) => {
+        let implementation: Item = parse_quote {
+            impl Lift $target {
+                lift = _ => parse_quote { $name_syntax }
+            }
+        }
+        Sequence (first: Clone.clone item, rest: Sequence (first: implementation, rest: Sequence ()))
+    },
+    _ => panic "derive_lift item is unsupported",
+}
 
 // Products and sums have structural implementations. A product is written with
-// its names and separators; each element's text goes through the two functions
-// below. A sum lifts whichever alternative it holds.
+// its names and separators; its syntax is built by the three functions below,
+// which splice each element's lifted expression as syntax, so a constructor it
+// names keeps its hygiene. A sum lifts whichever alternative it holds.
 
-/// `text`, then `literal`, then the text of `value`.
+/// The syntax of `literal`, where a product's syntax starts.
 @compiled_only
-pub def __lift_append = (text: String; literal: String; value: Expr) => String ::
-    text + literal + lift_source value
+pub def __lift_begin = literal: String => Syntax :: syntax_from_string literal
 
-/// `text` and then `literal`, read as one expression.
+// They join syntax rather than quote: a quotation's template belongs to the
+// library that compiled it, and these are called from other libraries.
+
+/// `written`, then `literal`, then `value`.
 @compiled_only
-pub def __lift_finish = (text: String; literal: String) => Expr :: lift_text (text + literal)
+pub def __lift_append = (written: Syntax; literal: String; value: Expr) => Syntax :: {
+    let join = __join_begin (syntax_from_string "")
+    let _ = __join_push (join, written)
+    let _ = __join_push (join, syntax_from_string literal)
+    let _ = __join_push (join, Splice.splice value)
+    __join_end (join, 0)
+}
+
+/// `written` and then `literal`, read as one expression.
+@compiled_only
+pub def __lift_finish = (written: Syntax; literal: String) => Expr :: {
+    let join = __join_begin (syntax_from_string "")
+    let _ = __join_push (join, written)
+    let _ = __join_push (join, syntax_from_string literal)
+    match (Parse.parse_all.<Expr> (__join_end (join, 0))) {
+        Ok value => value,
+        ParseError (message) => compile_error message,
+    }
+}

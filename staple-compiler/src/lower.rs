@@ -3306,6 +3306,7 @@ pub(crate) struct LoweredSemanticIds {
     /// `std.syntax.Lift`, derived structurally for products and sums.
     pub lift_trait: Option<TraitId>,
     /// The `std.syntax` helpers a structural product `Lift` calls.
+    pub lift_begin: Option<FunctionId>,
     pub lift_append: Option<FunctionId>,
     pub lift_finish: Option<FunctionId>,
     pub index_trait: Option<TraitId>,
@@ -3553,6 +3554,7 @@ impl LoweredProgram {
             hash_trait: ids.hash_trait,
             hash_write_usize: ids.hash_write_usize,
             lift_trait: ids.lift_trait,
+            lift_begin: ids.lift_begin,
             lift_append: ids.lift_append,
             lift_finish: ids.lift_finish,
             index_trait: ids.index_trait,

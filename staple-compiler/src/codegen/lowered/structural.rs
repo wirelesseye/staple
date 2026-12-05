@@ -576,6 +576,8 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             }
             StructuralBody::ProductLift {
                 steps,
+                begin,
+                begin_type,
                 append,
                 append_type,
                 finish,
@@ -591,9 +593,21 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                             Diagnostic::new(span.clone(), format!("missing {name} declaration"))
                         })
                 };
+                let begin = instance(begin, "std.syntax.__lift_begin")?;
                 let append = instance(append, "std.syntax.__lift_append")?;
                 let finish = instance(finish, "std.syntax.__lift_finish")?;
-                let mut text = self.backend.build_string_literal("").into();
+                let empty = self.backend.build_string_literal("").into();
+                let arguments =
+                    self.backend
+                        .build_trait_arguments(begin_type, &[empty], span.clone())?;
+                let mut text = self
+                    .backend
+                    .builder
+                    .build_direct_call(begin, &arguments, "lift.begin")
+                    .map_err(compiler_diagnostic)?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| Diagnostic::new(span.clone(), "Lift begin has no result"))?;
                 let mut pending = String::new();
                 for step in steps {
                     match step {
