@@ -625,30 +625,12 @@ impl Random () {
     random = mut rng => () :: ()
 }
 
-impl<A, B where Random A, Random B> Random (A, B) {
-    random = mut rng => (A, B) :: {
-        let first: A = Random.random rng
-        let second: B = Random.random rng
-        (first, second)
-    }
-}
-
-impl<A, B, C where Random A, Random B, Random C> Random (A, B, C) {
-    random = mut rng => (A, B, C) :: {
-        let first: A = Random.random rng
-        let second: B = Random.random rng
-        let third: C = Random.random rng
-        (first, second, third)
-    }
-}
-
-impl<A, B, C, D where Random A, Random B, Random C, Random D> Random (A, B, C, D) {
-    random = mut rng => (A, B, C, D) :: {
-        let first: A = Random.random rng
-        let second: B = Random.random rng
-        let third: C = Random.random rng
-        let fourth: D = Random.random rng
-        (first, second, third, fourth)
+// Every product of `Random` elements, generated first to last. The last
+// element uses its own implementation, which ends the recursion.
+impl<H, T where Random H, Random T> Random (H, ...T) {
+    random = mut rng => (H, ...T) :: {
+        let head: H = Random.random rng
+        (head, ...Random.random.<T> rng)
     }
 }
 

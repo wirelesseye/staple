@@ -965,6 +965,24 @@ impl<'a> BodyCloner<'a> {
     }
 
     fn product_type(&self, product: &CheckedProductType) -> CheckedProductType {
+        if !product.spreads.is_empty() {
+            // Substitution splices each pack into the product.
+            return match self.ty(&CheckedType::Product(product.clone())) {
+                CheckedType::Product(product) => crate::normalize_checked_product_runs(product),
+                element => {
+                    crate::normalize_checked_product_runs(CheckedProductType::from_elements_raw(
+                        product.slotted,
+                        Vec::new(),
+                        vec![crate::CheckedTypeElement {
+                            name: None,
+                            value_type: element,
+                            default: None,
+                        }],
+                        false,
+                    ))
+                }
+            };
+        }
         let runs = product
             .runs
             .iter()
@@ -991,6 +1009,146 @@ impl<'a> BodyCloner<'a> {
             runs,
             variadic: product.variadic,
         })
+    }
+
+    /// The number of positions the pack parameter `id` stands for in this
+    /// instance. A pack binds the product of its elements, never collapsed,
+    /// so a one-element pack whose element is itself a product counts once.
+    fn pack_positions(&self, id: TypeParameterId) -> usize {
+        match self.substitution.get(&id) {
+            Some(CheckedType::Product(pack)) if pack.spreads.is_empty() => pack
+                .runs
+                .iter()
+                .map(|run| run.positions().unwrap_or(1))
+                .sum(),
+            _ => 1,
+        }
+    }
+
+    /// Clones a product expression whose template type spreads a pack, such as
+    /// `(head, ...tail)` with `tail: (...T)`. The template laid each pack out
+    /// as one position, so slots and spread mappings are laid out again for
+    /// this instance's packs. A spread operand that is a single pack position
+    /// holds that element itself, not a product, so it becomes a positional
+    /// step.
+    fn clone_pack_product(&mut self, mut product: super::LoweredProduct) -> super::LoweredProduct {
+        // For each template position: its first concrete position and how
+        // many concrete positions it stands for.
+        let mut layout = Vec::new();
+        let mut next = 0usize;
+        for (index, run) in product.final_type.runs.iter().enumerate() {
+            let pack = match (
+                &run.element.value_type,
+                product.final_type.spreads.contains(&index),
+            ) {
+                (CheckedType::Parameter { id, .. }, true) => Some(*id),
+                _ => None,
+            };
+            match pack {
+                Some(id) => {
+                    let width = self.pack_positions(id);
+                    layout.push((next, width));
+                    next += width;
+                }
+                None => {
+                    for _ in 0..run.positions().unwrap_or(1) {
+                        layout.push((next, 1));
+                        next += 1;
+                    }
+                }
+            }
+        }
+        let start = |slot: usize| layout.get(slot).map_or(slot, |(start, _)| *start);
+        product.final_type = self.product_type(&product.final_type);
+        let mut fields = vec![None; next];
+        let template_fields = std::mem::take(&mut product.fields);
+        for (slot, field) in template_fields.into_iter().enumerate() {
+            let field = self.clone_expression(field);
+            if let Some((first, width)) = layout.get(slot).copied() {
+                for target in fields.iter_mut().skip(first).take(width) {
+                    *target = Some(field);
+                }
+            }
+        }
+        let mut steps = Vec::new();
+        for step in std::mem::take(&mut product.steps) {
+            steps.push(match step {
+                super::LoweredProductStep::Positional { expression, slot } => {
+                    super::LoweredProductStep::Positional {
+                        expression: self.clone_expression(expression),
+                        slot: start(slot),
+                    }
+                }
+                super::LoweredProductStep::Designated {
+                    name,
+                    expression,
+                    slot,
+                } => super::LoweredProductStep::Designated {
+                    name,
+                    expression: self.clone_expression(expression),
+                    slot: start(slot),
+                },
+                super::LoweredProductStep::Default {
+                    slot,
+                    expression,
+                    expected,
+                } => super::LoweredProductStep::Default {
+                    slot: start(slot),
+                    expression: self.clone_expression(expression),
+                    expected: self.ty(&expected),
+                },
+                super::LoweredProductStep::NamedSpread {
+                    expression,
+                    mappings,
+                } => super::LoweredProductStep::NamedSpread {
+                    expression: self.clone_expression(expression),
+                    mappings,
+                },
+                super::LoweredProductStep::PositionalSpread {
+                    expression,
+                    mappings,
+                } => {
+                    let expression = self.clone_expression(expression);
+                    let Some(first) = mappings.first() else {
+                        steps.push(super::LoweredProductStep::PositionalSpread {
+                            expression,
+                            mappings,
+                        });
+                        continue;
+                    };
+                    let base = start(first.slot);
+                    let mut concrete = Vec::new();
+                    for mapping in &mappings {
+                        let (first, width) = layout
+                            .get(mapping.slot)
+                            .copied()
+                            .unwrap_or((mapping.slot, 1));
+                        for slot in first..first + width {
+                            concrete.push(super::LoweredSpreadMapping {
+                                source: slot - base,
+                                slot,
+                            });
+                        }
+                    }
+                    match concrete.as_slice() {
+                        [only] => super::LoweredProductStep::Positional {
+                            expression,
+                            slot: only.slot,
+                        },
+                        _ => super::LoweredProductStep::PositionalSpread {
+                            expression,
+                            mappings: concrete,
+                        },
+                    }
+                }
+            });
+        }
+        product.steps = steps;
+        product.fields = fields
+            .into_iter()
+            .map(|field| field.unwrap_or_else(|| self.error_expression()))
+            .collect();
+        product
     }
 
     fn substitutions(&self, substitutions: &CallSubstitutions) -> CallSubstitutions {
@@ -1335,6 +1493,9 @@ impl<'a> BodyCloner<'a> {
                     }
                 };
                 LoweredExpressionKind::Access(access)
+            }
+            LoweredExpressionKind::Product(product) if !product.final_type.spreads.is_empty() => {
+                LoweredExpressionKind::Product(self.clone_pack_product(product))
             }
             LoweredExpressionKind::Product(mut product) => {
                 product.final_type = self.product_type(&product.final_type);

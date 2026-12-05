@@ -1000,12 +1000,12 @@ debug_pair 5
                     // move-into-closure shape is covered by `extern_values` and
                     // `constructors`.
                     "def keeper: <T where Copy T> T -> (() -> T) = <T where Copy T> value => () => value\n",
-                    "def counter: <T where Copy T> T -> (() -> T) = <T where Copy T> start => {\n",
+                    "def counter: <T where Copy T> T -> (() ->{state.read} T) = <T where Copy T> start => {\n",
                     "    let mut total = start\n",
                     "    let current = () => total\n",
                     "    current\n",
                     "}\n",
-                    "def reader: <T> (() -> T) -> T = <T> callback => callback ()\n",
+                    "def reader: <T, effect E> (() ->{E} T) ->{E} T = <T, effect E> callback => callback ()\n",
                     "def consume: MoveOnly -> I32 = value => 1\n",
                     "def borrowed: MoveOnly -> I32 = value => {\n",
                     "    let peek = () => consume value\n",
@@ -1606,7 +1606,7 @@ debug_pair 5
                     "\n",
                     "def make_shared: () -> Shared<Payload> = () => Shared (Payload (c_string \"shared\"))\n",
                     "\n",
-                    "def cell_finalizer: () -> (() -> I32) = () => {\n",
+                    "def cell_finalizer: () -> (() ->{state.read} I32) = () => {\n",
                     "    let mut cell = c_string \"cell\"\n",
                     "    cell = c_string \"cell again\"\n",
                     "    () => puts cell\n",

@@ -501,3 +501,40 @@ let uniform = Uniform.new (5..5)
     assert!(stderr.contains("Uniform.new: range cannot be sampled"), "{stderr}");
     assert!(stderr.contains("<stdin>.sta:3:"), "{stderr}");
 }
+
+/// Tuples are generated element by element, first to last. The expected
+/// values were recorded from the fixed-arity tuple implementations that the
+/// product-pack implementation replaced, so a seed gives the same tuples.
+#[cfg(unix)]
+#[test]
+fn tuples_generate_first_to_last() {
+    let output = run(r#"
+use std.rand.*
+use std.io.println
+
+let mut rng = Rng.seeded 42
+let two: (U8, Bool) = Rng.random rng
+let three: (U32, I8, Bool) = Rng.random rng
+let four: (U64, U16, Bool, I32) = Rng.random rng
+println "${two:?}"
+println "${three:?}"
+println "${four:?}"
+let six: (U8, U8, U8, U8, U8, Bool) = Rng.random rng
+let nested: (I8, (Bool, U8)) = Rng.random rng
+let with_unit: ((), U8) = Rng.random rng
+println "${six:?}"
+println "${nested:?}"
+println "${with_unit:?}"
+"#);
+    assert_eq!(
+        output,
+        concat!(
+            "(22, False)\n",
+            "(971282849, -95, False)\n",
+            "(14199186830065750584, 56754, True, 1855415422)\n",
+            "(61, 113, 101, 182, 66, True)\n",
+            "(-6, (True, 212))\n",
+            "((), 119)\n",
+        )
+    );
+}

@@ -105,8 +105,8 @@ fn resource_names(effects: &staple_compiler::CheckedEffectSet) -> Vec<String> {
 #[cfg(unix)]
 fn body_with_database_uses_logger_in_both_provider_orders() {
     let output = run(r#"
-use std.io.println
-type Logger wrap (write: String -> ())
+use std.io.(IO, println)
+type Logger wrap (write: String ->{IO} ())
 type Database with {Logger} wrap (path: String)
 def log = (message: String) =>{Logger} () :: (resource Logger).write message
 def query = (sql: String) =>{Database} () :: log "query: $sql"
@@ -167,8 +167,8 @@ let narrowed: () ->{Database} () = inferred
 #[cfg(unix)]
 fn an_inner_logger_provider_shadows_the_outer_one() {
     let output = run(r#"
-use std.io.println
-type Logger wrap (write: String -> ())
+use std.io.(IO, println)
+type Logger wrap (write: String ->{IO} ())
 type Database with {Logger} wrap ()
 def log = (message: String) =>{Logger} () :: (resource Logger).write message
 def query = () =>{Database} () :: log "query"
@@ -219,8 +219,8 @@ println "${logger.calls}"
 #[cfg(unix)]
 fn effect_polymorphism_passes_dependency_parameters() {
     let output = run(r#"
-use std.io.println
-type Logger wrap (write: String -> ())
+use std.io.(IO, println)
+type Logger wrap (write: String ->{IO} ())
 type Database with {Logger} wrap ()
 def log = (message: String) =>{Logger} () :: (resource Logger).write message
 def query = () =>{Database} () :: log "query"
@@ -393,17 +393,17 @@ fn trait_method_signatures_imply_dependencies() {
     // Trait signatures are resolved before most other passes, so this fails
     // if closing ever depends on dependency templates collected later.
     let output = run(r#"
-use std.io.println
-type Logger wrap (write: String -> ())
+use std.io.(IO, println)
+type Logger wrap (write: String ->{IO} ())
 type Database with {Logger} wrap ()
 trait Query T {
-    run: T ->{Database} ()
+    run: T ->{Database, IO} ()
 }
 type Q wrap ()
 impl Query Q {
     run = q => (resource Logger).write "trait"
 }
-def go: () ->{Database} () = () => run (Q ())
+def go: () ->{Database, IO} () = () => run (Q ())
 with Logger = Logger (write: message => println message) {
     with Database = Database () {
         go ()

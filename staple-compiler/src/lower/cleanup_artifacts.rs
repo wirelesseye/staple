@@ -3151,7 +3151,7 @@ mod tests {
         "  copy[0] = c_string \"b\"\n",
         "  copy\n",
         "}\n",
-        "def cell_finalizer: () -> (() -> I32) = () => {\n",
+        "def cell_finalizer: () -> (() ->{state.read} I32) = () => {\n",
         "  let mut cell = c_string \"a\"\n",
         "  cell = c_string \"b\"\n",
         "  () => inspect cell\n",

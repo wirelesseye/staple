@@ -2175,7 +2175,9 @@ let (a; b, c; d) = p
 
 A trailing `;` is formatting only. `(A;)` and `(A)` normalize to `A`,
 including dropping a singleton slot's name. `()` is unit; there is no
-zero-slot product. Slotted products cannot be variadic.
+zero-slot product. Slotted products cannot be variadic: they cannot end
+with the C-variadic `...` marker. A slotted implementation header may still
+end with a rest element (see [Product packs](#product-packs)).
 
 A slotted product is a regular value type and may occur in bindings,
 fields, lists, results, and type arguments. It has the same layout and
@@ -3968,6 +3970,66 @@ therefore applies to
 (`E = String | Bool`), and it overlaps a concrete implementation for any of
 those types, whatever order their alternatives are written in. It does not
 overlap `impl Try (Bool | String)`, which has no `Ok` alternative.
+
+#### Product packs
+
+A product that is an implementation argument may end with a **rest
+element** `...T`, where `T` is a compile-time parameter of the
+implementation. `T` is
+then a **pack**: it stands for the list of element types that the rest of the
+header leaves unmatched, not for a single type. One implementation then
+covers products of every length by recursing on a head and a tail:
+
+```staple
+trait Zero T { zero: () -> T }
+
+impl Zero I32 { zero = () => 0 }
+impl Zero Bool { zero = () => False }
+
+impl<H, T where Zero H, Zero T> Zero (H, ...T) {
+    zero = () => (Zero.zero.<H> (), ...Zero.zero.<T> ())
+}
+
+let z: (I32, Bool, I32) = Zero.zero ()    // (0, False, 0)
+```
+
+A rest element is the last element of a plain or slotted product that is
+itself an argument of the implementation, not nested inside another type:
+`impl<T> Trait List<(I32, ...T)>` is rejected. It is unnamed and has no
+`mut`, `move` or default, and the elements before it have fixed counts. A pack
+parameter may not appear anywhere else in the header.
+
+A header `(P1, ..., Pk, ...T)` matches a product of the same kind (plain or
+slotted) with at least `k` positions **and at least two positions**; `P1`
+through `Pk` match its first `k` positions and `T` binds the rest, keeping
+their names. The two-position minimum is what keeps `(H, ...T)` from matching
+every type: `(H)` is `H`, so without it the header would also match `I32`. As
+a result `(H, ...T)` always binds at least one element, and the last element
+of a product is handled by that element's own implementation, not by
+another round of the recursive one.
+
+Inside the implementation, `...T` splices the pack's elements into a product
+type or value, and a bare `T` means the product `(...T)` of the header's kind.
+So in `Zero (I32, Bool, I32)`, `T` is the pack `[Bool, I32]`, and the bound
+`Zero T` asks for `Zero (Bool, I32)`; one level down, `T` is `[I32]` and
+`Zero T` asks for `Zero I32`. Because a pack is a list and not a type, a
+nested product stays nested: `Zero (I32, (Bool, I32))` binds `T` to the
+one-element pack `[(Bool, I32)]`, and `(H, ...T)` is again
+`(I32, (Bool, I32))`.
+
+A value whose type is `(...T)` may be bound with `let` and spread into a
+product with `...value`, as `Zero.zero.<T> ()` is above. It contributes one
+position per element of the pack, whatever its own type looks like after
+substitution: with the pack `[(Bool, I32)]` the value is one pair and
+contributes one position. It cannot be spread into call arguments, because
+the number of slots it fills is not known until specialization.
+
+Rest headers follow the overlap rule above: `(H, ...T)` overlaps
+`(I32, Bool)` and `(A, B, ...U)`. Traits that every product implements
+structurally, such as `Eq`, `Hash`, `Debug`, `Display` and `Default`, cannot
+be implemented with a rest header, as they cannot be implemented for any
+product explicitly. Packs are not available in generic functions, and a rest
+element is not a pattern: `(head, ...tail)` cannot destructure a value yet.
 
 ### Subtype bounds
 
