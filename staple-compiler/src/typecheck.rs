@@ -4087,7 +4087,7 @@ impl TypedModule {
                         .zip(arguments)
                         .all(|(template, actual)| {
                             contains_inferred_type(actual)
-                                || infer_type_parameters(template, actual, &mut substitutions)
+                                || infer_impl_argument(template, actual, &mut substitutions)
                         });
                 if !unifies {
                     return None;
@@ -4211,6 +4211,12 @@ pub struct TypeChecker {
     juxtaposed_call_plans: HashMap<SyntaxId, CheckedJuxtaposedCallPlan>,
     continued_juxtaposed_calls: HashSet<SyntaxId>,
     checked_product_defaults: HashSet<SyntaxId>,
+    /// Pack parameters of trait implementations: each parameter bound by a
+    /// trailing `...T` rest element of a header argument, with whether that
+    /// product is slotted. A pack only ever appears as a spread run, so a
+    /// bare `T` resolves to `(...T)` in its header's kind (see
+    /// `collect_pack_parameters`).
+    pack_parameters: Arc<HashMap<TypeParameterId, bool>>,
     /// Field defaults met while top-level bindings were still unseeded, with
     /// their field types. A default may name a global, which has no type
     /// until then, so these are checked once seeding finishes.
@@ -4528,6 +4534,7 @@ impl TypeChecker {
         self.string_formatting.formatter_new = standard_formatter_function(&module, "new");
         self.string_formatting.formatter_write = standard_formatter_function(&module, "write");
         self.string_formatting.formatter_finish = standard_formatter_function(&module, "finish");
+        self.collect_pack_parameters(&module);
         self.collect_type_declarations(&module);
         self.collect_string_representation(&module);
         self.collect_traits(&module);
@@ -5522,6 +5529,27 @@ impl TypeChecker {
         }
     }
 
+    /// Records every pack parameter before any type in the program is
+    /// resolved: a pack's bare uses resolve to `(...T)`, so its header,
+    /// bounds and member types must all see the same set.
+    fn collect_pack_parameters(&mut self, module: &ResolvedModule) {
+        let mut packs = HashMap::new();
+        for implementation in module.trait_implementations() {
+            for argument in &implementation.arguments {
+                if let Type::Product(product) = argument
+                    && let Some(last) = product.elements.last()
+                    && last.spread
+                    && let Type::Named(named) = &last.ty
+                    && let Some(id) = module.type_parameter_for(named.syntax.id)
+                    && implementation.parameters.contains(&id)
+                {
+                    packs.insert(id, product.slotted);
+                }
+            }
+        }
+        self.pack_parameters = Arc::new(packs);
+    }
+
     fn collect_trait_implementations(&mut self, module: &ResolvedModule) {
         // Canonical header of each collected implementation, index-aligned with
         // `self.trait_implementations`. Every new header is compared against all
@@ -5625,9 +5653,13 @@ impl TypeChecker {
             }
             let declared_parameters: HashSet<TypeParameterId> =
                 implementation.parameters.iter().copied().collect();
+            if let Some(message) = invalid_pack_header(&arguments, &self.pack_parameters) {
+                self.diagnostics.push(Diagnostic::new(span, message));
+                continue;
+            }
             if arguments.iter().any(|argument| {
                 contains_inferred_type(argument)
-                    || !argument.is_fully_known()
+                    || !rest_header_prefix(argument).is_fully_known()
                     || type_parameter_ids(argument)
                         .iter()
                         .any(|id| !declared_parameters.contains(id))
@@ -11696,7 +11728,9 @@ impl TypeChecker {
                 format!("binding `{}` has an unsized type", binding.name),
             ));
         }
-        if !checked_type.is_fully_known() && checked_type != CheckedType::Error {
+        if !without_pack_spreads(&checked_type, &self.pack_parameters).is_fully_known()
+            && checked_type != CheckedType::Error
+        {
             self.diagnostics.push(Diagnostic::new(
                 binding.syntax.span.clone(),
                 format!("could not fully infer the type of `{}`", binding.name),
@@ -12747,6 +12781,7 @@ impl TypeChecker {
                 // Runs, so spreading a large array appends one run instead of
                 // one element per position.
                 let mut runs: Vec<CheckedTypeRun> = Vec::new();
+                let mut spreads: Vec<usize> = Vec::new();
                 let mut positions = 0usize;
                 let mut names = HashSet::new();
                 for element in &product.elements {
@@ -12791,6 +12826,10 @@ impl TypeChecker {
                                     }
                                 }
                                 positions += offset;
+                                // A pack spread `...T` stays symbolic until
+                                // specialization substitutes the pack.
+                                let at = runs.len();
+                                spreads.extend(product.spreads.iter().map(|index| at + index));
                                 runs.extend(product.runs.iter().cloned());
                             }
                             CheckedType::Error => {}
@@ -12915,7 +12954,7 @@ impl TypeChecker {
                 } else {
                     normalize_checked_product(CheckedProductType {
                         slotted: product.slotted,
-                        spreads: Vec::new(),
+                        spreads,
                         runs,
                         variadic: false,
                     })
@@ -17658,7 +17697,7 @@ impl TypeChecker {
                         let unifies = implementation.arguments.iter().zip(arguments).all(
                             |(template, actual)| {
                                 contains_inferred_type(actual)
-                                    || infer_type_parameters(template, actual, &mut substitutions)
+                                    || infer_impl_argument(template, actual, &mut substitutions)
                             },
                         );
                         if !unifies {
@@ -17869,7 +17908,7 @@ impl TypeChecker {
                         .iter()
                         .zip(arguments)
                         .all(|(template, actual)| {
-                            infer_type_parameters(template, actual, &mut substitutions)
+                            infer_impl_argument(template, actual, &mut substitutions)
                         });
                 if !unifies {
                     return None;
@@ -18466,7 +18505,12 @@ impl TypeChecker {
         // cannot complete is left to ordinary inference.
         if !partial.is_empty() {
             for (parameter, _, actual) in &arguments {
-                infer_type_parameters_mode(true, parameter, actual, &mut substitutions);
+                infer_type_parameters_mode(
+                    InferMode::SCHEMES,
+                    parameter,
+                    actual,
+                    &mut substitutions,
+                );
             }
             // A callee's expected result is the caller's context; its
             // expected parameter may still be an uninstantiated argument type,
@@ -18513,7 +18557,12 @@ impl TypeChecker {
             }
         }
         for (parameter, argument, actual) in arguments {
-            if !infer_type_parameters_mode(true, parameter, &actual, &mut substitutions) {
+            if !infer_type_parameters_mode(
+                InferMode::SCHEMES,
+                parameter,
+                &actual,
+                &mut substitutions,
+            ) {
                 self.diagnostics.push(Diagnostic::new(
                     argument.syntax().span.clone(),
                     format!(
@@ -20008,10 +20057,14 @@ impl TypeChecker {
                         ));
                         return CheckedType::Error;
                     }
-                    CheckedType::Parameter {
+                    let parameter = CheckedType::Parameter {
                         id,
                         name: named.name.clone(),
                         sized: module.type_parameter_is_sized(id),
+                    };
+                    match self.pack_parameters.get(&id) {
+                        Some(&slotted) => pack_product(parameter, slotted),
+                        None => parameter,
                     }
                 } else {
                     let resolved = self.resolve_named_type(module, named);
@@ -23931,6 +23984,12 @@ fn unify_impl_headers(
                         unify_impl_headers(left, right, free_parameters, substitutions)
                     })
         }
+        (CheckedType::Product(left_product), CheckedType::Product(right_product))
+            if rest_header(&left).is_some() || rest_header(&right).is_some() =>
+        {
+            left_product.slotted == right_product.slotted
+                && unify_rest_headers(&left, &right, free_parameters, substitutions)
+        }
         (CheckedType::Product(left), CheckedType::Product(right)) => {
             left.slotted == right.slotted
                 && left.spreads == right.spreads
@@ -23956,6 +24015,58 @@ fn unify_impl_headers(
         }
         _ => left == right,
     }
+}
+
+/// Unifies two implementation header products when at least one ends with a
+/// rest element. A rest header `(P1, ..., Pk, ...T)` stands for every product
+/// with at least `k` and at least two positions that starts with `P1` to
+/// `Pk`, so the two unify when their common leading positions do and some
+/// length suits both. Pack bindings are left unrecorded, which can only
+/// over-report overlap.
+fn unify_rest_headers(
+    left: &CheckedType,
+    right: &CheckedType,
+    free_parameters: &HashSet<TypeParameterId>,
+    substitutions: &mut HashMap<TypeParameterId, CheckedType>,
+) -> bool {
+    // The fixed positions of a header product and whether a rest element
+    // follows them. `None` when a position count is symbolic.
+    fn positions(value_type: &CheckedType) -> Option<(Vec<CheckedType>, bool)> {
+        let (runs, rest) = match rest_header(value_type) {
+            Some((product, _)) => (&product.runs[..product.runs.len() - 1], true),
+            None => match value_type {
+                CheckedType::Product(product) if product.spreads.is_empty() => {
+                    (product.runs.as_slice(), false)
+                }
+                _ => return None,
+            },
+        };
+        let mut positions = Vec::new();
+        for run in runs {
+            let RunCount::Fixed(count) = run.count else {
+                return None;
+            };
+            positions.extend(std::iter::repeat_n(run.element.value_type.clone(), count));
+        }
+        Some((positions, rest))
+    }
+
+    let (Some((left, left_rest)), Some((right, right_rest))) = (positions(left), positions(right))
+    else {
+        // A symbolic length could be anything: assume the headers overlap.
+        return true;
+    };
+    // A fixed product fits a rest header when it is at least as long as the
+    // header's prefix and has at least two positions.
+    let fits = |fixed: &[CheckedType], rest: bool, header: &[CheckedType]| {
+        rest || fixed.len() >= header.len().max(2)
+    };
+    if !fits(&left, left_rest, &right) || !fits(&right, right_rest, &left) {
+        return false;
+    }
+    left.iter()
+        .zip(&right)
+        .all(|(left, right)| unify_impl_headers(left, right, free_parameters, substitutions))
 }
 
 /// Unifies two implementation header types when at least one is a sum.
@@ -24096,7 +24207,7 @@ fn dispatch_matching_implementations<'a>(
                     .iter()
                     .zip(arguments)
                     .all(|(template, actual)| {
-                        infer_type_parameters(template, actual, &mut substitutions)
+                        infer_impl_argument(template, actual, &mut substitutions)
                     });
             if !unifies {
                 return None;
@@ -24293,7 +24404,7 @@ fn consume_fixed_run_positions(
     mut runs: Vec<CheckedTypeRun>,
     count: usize,
     element: &CheckedTypeElement,
-    allow_schemes: bool,
+    allow_schemes: InferMode,
     substitutions: &mut HashMap<TypeParameterId, CheckedType>,
 ) -> Option<Vec<CheckedTypeRun>> {
     let mut remaining = count;
@@ -24332,7 +24443,7 @@ fn consume_fixed_run_positions(
 fn infer_product_runs(
     template: &[CheckedTypeRun],
     actual: Vec<CheckedTypeRun>,
-    allow_schemes: bool,
+    allow_schemes: InferMode,
     substitutions: &mut HashMap<TypeParameterId, CheckedType>,
 ) -> bool {
     let Some((first, rest_template)) = template.split_first() else {
@@ -24433,12 +24544,103 @@ fn infer_product_runs(
     }
 }
 
+/// Infers an implementation's parameters from one header argument. A header
+/// product ending in a rest element `(P1, ..., Pk, ...T)` matches a product of
+/// the same kind with at least `k` and at least two positions: `P1` through
+/// `Pk` match its first `k` positions and the pack `T` binds the rest, as a
+/// product that is never collapsed to a singleton. Any other header argument
+/// is inferred as usual.
+pub(crate) fn infer_impl_argument(
+    template: &CheckedType,
+    actual: &CheckedType,
+    substitutions: &mut HashMap<TypeParameterId, CheckedType>,
+) -> bool {
+    infer_type_parameters_with_packs(template, actual, substitutions)
+}
+
+/// Matches a rest header `(P1, ..., Pk, ...T)` against `actual`.
+fn infer_rest_product(
+    mode: InferMode,
+    header: &CheckedProductType,
+    pack: TypeParameterId,
+    actual: &CheckedType,
+    substitutions: &mut HashMap<TypeParameterId, CheckedType>,
+) -> bool {
+    let CheckedType::Product(actual) = actual.desugared() else {
+        return false;
+    };
+    if actual.slotted != header.slotted || actual.variadic {
+        return false;
+    }
+    // The same rest product, as in a member signature checked against its
+    // own instantiation inside the implementation.
+    if !actual.spreads.is_empty() {
+        if actual.spreads != [actual.runs.len() - 1] || actual.runs.len() != header.runs.len() {
+            return false;
+        }
+        let mut trial = substitutions.clone();
+        let matches = header
+            .runs
+            .iter()
+            .zip(&actual.runs)
+            .all(|(template, actual)| {
+                template.count == actual.count
+                    && infer_type_parameters_mode(
+                        mode,
+                        &template.element.value_type,
+                        &actual.element.value_type,
+                        &mut trial,
+                    )
+            });
+        if matches {
+            *substitutions = trial;
+        }
+        return matches;
+    }
+    let prefix = &header.runs[..header.runs.len() - 1];
+    let (Some(total), Some(required)) = (
+        product_run_positions(&actual.runs),
+        product_run_positions(prefix),
+    ) else {
+        return false;
+    };
+    if total < required.max(2) {
+        return false;
+    }
+    let mut trial = substitutions.clone();
+    let mut rest = actual.runs.clone();
+    for run in prefix {
+        let RunCount::Fixed(count) = run.count else {
+            return false;
+        };
+        match consume_fixed_run_positions(rest, count, &run.element, mode, &mut trial) {
+            Some(remaining) => rest = remaining,
+            None => return false,
+        }
+    }
+    let tail = CheckedType::Product(CheckedProductType {
+        slotted: header.slotted,
+        spreads: Vec::new(),
+        runs: rest,
+        variadic: false,
+    });
+    match trial.get(&pack) {
+        Some(existing) if !types_equivalent(existing, &tail) => return false,
+        Some(_) => {}
+        None => {
+            trial.insert(pack, tail);
+        }
+    }
+    *substitutions = trial;
+    true
+}
+
 pub(crate) fn infer_type_parameters(
     template: &CheckedType,
     actual: &CheckedType,
     substitutions: &mut HashMap<TypeParameterId, CheckedType>,
 ) -> bool {
-    infer_type_parameters_mode(false, template, actual, substitutions)
+    infer_type_parameters_mode(InferMode::default(), template, actual, substitutions)
 }
 
 /// Lowering may recover explicitly written impredicative instantiations.
@@ -24447,11 +24649,47 @@ pub(crate) fn infer_type_parameters_with_schemes(
     actual: &CheckedType,
     substitutions: &mut HashMap<TypeParameterId, CheckedType>,
 ) -> bool {
-    infer_type_parameters_mode(true, template, actual, substitutions)
+    infer_type_parameters_mode(InferMode::SCHEMES, template, actual, substitutions)
+}
+
+/// Lowering recovers an implementation member's parameters, packs included,
+/// from its checked signature.
+pub(crate) fn infer_type_parameters_with_packs(
+    template: &CheckedType,
+    actual: &CheckedType,
+    substitutions: &mut HashMap<TypeParameterId, CheckedType>,
+) -> bool {
+    infer_type_parameters_mode(
+        InferMode {
+            schemes: false,
+            packs: true,
+        },
+        template,
+        actual,
+        substitutions,
+    )
+}
+
+/// What `infer_type_parameters_mode` may bind beyond ordinary parameters.
+#[derive(Debug, Clone, Copy, Default)]
+struct InferMode {
+    /// Whether a parameter may bind an impredicative scheme.
+    schemes: bool,
+    /// Whether a product ending in a spread of a parameter binds that
+    /// parameter to the remaining positions, as a rest header does. Only
+    /// implementation headers and members hold such products.
+    packs: bool,
+}
+
+impl InferMode {
+    const SCHEMES: Self = Self {
+        schemes: true,
+        packs: false,
+    };
 }
 
 fn infer_type_parameters_mode(
-    allow_schemes: bool,
+    allow_schemes: InferMode,
     template: &CheckedType,
     actual: &CheckedType,
     substitutions: &mut HashMap<TypeParameterId, CheckedType>,
@@ -24466,7 +24704,7 @@ fn infer_type_parameters_mode(
             types_equivalent(&substitute_type(template.clone(), substitutions), actual)
         }
         CheckedType::Parameter { id, .. } => {
-            if !allow_schemes && matches!(actual_view, CheckedType::Forall(_)) {
+            if !allow_schemes.schemes && matches!(actual_view, CheckedType::Forall(_)) {
                 return substitutions
                     .get(id)
                     .is_some_and(|existing| types_equivalent(existing, actual));
@@ -24515,6 +24753,12 @@ fn infer_type_parameters_mode(
                     .all(|(template, actual)| {
                         infer_type_parameters_mode(allow_schemes, template, actual, substitutions)
                     })
+        }
+        CheckedType::Product(_)
+            if allow_schemes.packs
+                && let Some((header, pack)) = rest_header(template) =>
+        {
+            infer_rest_product(allow_schemes, header, pack, actual_view, substitutions)
         }
         CheckedType::Product(template) => {
             let actual = match actual_view {
@@ -24649,7 +24893,7 @@ fn infer_type_parameters_mode(
             // Match concrete shapes before bare parameters so `Ok<T> | Error`
             // infers T from Ok and Error from the remaining alternatives.
             fn match_one<'a>(
-                allow_schemes: bool,
+                allow_schemes: InferMode,
                 alternative: &CheckedType,
                 remaining: &mut Vec<&'a CheckedType>,
                 candidate: &mut HashMap<TypeParameterId, CheckedType>,
@@ -24875,7 +25119,7 @@ fn infer_type_parameters_for_expected(
             && matches!(template.parameter.as_ref(), CheckedType::Parameter { .. })
         {
             return infer_type_parameters_mode(
-                true,
+                InferMode::SCHEMES,
                 &CheckedType::Function(template.clone()),
                 &CheckedType::Function(expected.clone()),
                 substitutions,
@@ -24885,7 +25129,7 @@ fn infer_type_parameters_for_expected(
             && template.is_slotted() == expected.is_slotted()
             && template.mutations == expected.mutations
             && infer_type_parameters_mode(
-                true,
+                InferMode::SCHEMES,
                 &template.parameter,
                 &expected.parameter,
                 substitutions,
@@ -24900,7 +25144,7 @@ fn infer_type_parameters_for_expected(
     // representation, so inference falls back to the representation.
     if let Some(representation) = implicit_wrapper_representation(expected_view) {
         let mut candidate = substitutions.clone();
-        if infer_type_parameters_mode(true, template, expected, &mut candidate) {
+        if infer_type_parameters_mode(InferMode::SCHEMES, template, expected, &mut candidate) {
             *substitutions = candidate;
             return true;
         }
@@ -24915,11 +25159,17 @@ fn infer_type_parameters_for_expected(
         // its alternatives below.
         if let CheckedType::Parameter { id, .. } = template_view {
             if substitutions.contains_key(id) {
-                if infer_type_parameters_mode(true, template, expected, substitutions) {
+                if infer_type_parameters_mode(InferMode::SCHEMES, template, expected, substitutions)
+                {
                     return true;
                 }
             } else {
-                return infer_type_parameters_mode(true, template, expected, substitutions);
+                return infer_type_parameters_mode(
+                    InferMode::SCHEMES,
+                    template,
+                    expected,
+                    substitutions,
+                );
             }
         }
         let matches = sum
@@ -24927,8 +25177,13 @@ fn infer_type_parameters_for_expected(
             .iter()
             .filter_map(|alternative| {
                 let mut candidate = substitutions.clone();
-                infer_type_parameters_mode(true, template_view, alternative, &mut candidate)
-                    .then_some(candidate)
+                infer_type_parameters_mode(
+                    InferMode::SCHEMES,
+                    template_view,
+                    alternative,
+                    &mut candidate,
+                )
+                .then_some(candidate)
             })
             .collect::<Vec<_>>();
         if let [candidate] = matches.as_slice() {
@@ -24937,7 +25192,7 @@ fn infer_type_parameters_for_expected(
         }
         return false;
     }
-    infer_type_parameters_mode(true, template, expected, substitutions)
+    infer_type_parameters_mode(InferMode::SCHEMES, template, expected, substitutions)
 }
 
 #[cfg(test)]
@@ -24955,6 +25210,151 @@ fn normalize_product_type_kind(
         spreads: Vec::new(),
         runs: elements.into_iter().map(CheckedTypeRun::fixed).collect(),
         variadic,
+    })
+}
+
+/// The pack parameter of an implementation header argument that ends with a
+/// rest element `...T`, with the header product. In a collected header the
+/// only spread a product can hold is its rest element, so any trailing spread
+/// of a parameter is one.
+pub(crate) fn rest_header(
+    argument: &CheckedType,
+) -> Option<(&CheckedProductType, TypeParameterId)> {
+    let CheckedType::Product(product) = argument else {
+        return None;
+    };
+    let last = product.runs.len().checked_sub(1)?;
+    if product.variadic || product.spreads != [last] {
+        return None;
+    }
+    let run = &product.runs[last];
+    match (&run.count, &run.element.value_type) {
+        (RunCount::Fixed(1), CheckedType::Parameter { id, .. }) => Some((product, *id)),
+        _ => None,
+    }
+}
+
+/// A header argument without its rest element, for checks that apply to the
+/// rest of the header.
+fn rest_header_prefix(argument: &CheckedType) -> CheckedType {
+    match rest_header(argument) {
+        Some((product, _)) => {
+            let mut prefix = product.clone();
+            prefix.runs.pop();
+            prefix.spreads.clear();
+            CheckedType::Product(prefix)
+        }
+        None => argument.clone(),
+    }
+}
+
+/// Why an implementation header uses its pack parameters wrongly: a pack
+/// may appear only as the rest element of one top-level header product, and
+/// that product's other positions must be fixed.
+fn invalid_pack_header(
+    arguments: &[CheckedType],
+    packs: &HashMap<TypeParameterId, bool>,
+) -> Option<&'static str> {
+    let mut rests = HashSet::new();
+    for argument in arguments {
+        if let Some((product, id)) = rest_header(argument)
+            && packs.contains_key(&id)
+        {
+            if !rests.insert(id) {
+                return Some("a pack parameter may appear only once in an implementation header");
+            }
+            if product.runs[..product.runs.len() - 1]
+                .iter()
+                .any(|run| !matches!(run.count, RunCount::Fixed(_)))
+            {
+                return Some("the elements before a rest element must have fixed counts");
+            }
+        }
+    }
+    for argument in arguments {
+        let prefix = rest_header_prefix(argument);
+        if contains_type_spread(&prefix) {
+            return Some(
+                "a rest element `...T` must end a top-level product of an implementation header",
+            );
+        }
+        if type_parameter_ids(&prefix)
+            .iter()
+            .any(|id| packs.contains_key(id))
+        {
+            return Some(
+                "a pack parameter may appear only as the rest element `...T` at the end of an implementation header product",
+            );
+        }
+    }
+    None
+}
+
+/// Whether `ty` holds a product with an unresolved type-level spread.
+fn contains_type_spread(ty: &CheckedType) -> bool {
+    match ty.desugared() {
+        CheckedType::Product(product) => {
+            !product.spreads.is_empty()
+                || product.runs.iter().any(|run| {
+                    contains_type_spread(&run.element.value_type)
+                        || matches!(&run.count, RunCount::Symbolic(count) if contains_type_spread(count))
+                })
+        }
+        CheckedType::Function(function) => {
+            contains_type_spread(&function.parameter) || contains_type_spread(&function.result)
+        }
+        CheckedType::Sum(sum) => sum.alternatives.iter().any(contains_type_spread),
+        CheckedType::Wrapper { arguments, .. } | CheckedType::Opaque { arguments, .. } => {
+            arguments.iter().any(contains_type_spread)
+        }
+        CheckedType::RawPtr { pointee } | CheckedType::RawMutPtr { pointee } => {
+            contains_type_spread(pointee)
+        }
+        _ => false,
+    }
+}
+
+/// `ty` with every spread of a pack parameter marked as an ordinary element.
+/// A value of type `(...T)` is as fully known as one of type `T`: only the
+/// pack's length waits for specialization.
+fn without_pack_spreads(ty: &CheckedType, packs: &HashMap<TypeParameterId, bool>) -> CheckedType {
+    match ty {
+        CheckedType::Product(product) if !product.spreads.is_empty() => {
+            let mut product = product.clone();
+            product.spreads.retain(|&index| {
+                !matches!(
+                    &product.runs[index].element.value_type,
+                    CheckedType::Parameter { id, .. } if packs.contains_key(id)
+                )
+            });
+            for run in &mut product.runs {
+                run.element.value_type = without_pack_spreads(&run.element.value_type, packs);
+            }
+            CheckedType::Product(product)
+        }
+        CheckedType::Product(product) => {
+            let mut product = product.clone();
+            for run in &mut product.runs {
+                run.element.value_type = without_pack_spreads(&run.element.value_type, packs);
+            }
+            CheckedType::Product(product)
+        }
+        other => other.clone(),
+    }
+}
+
+/// The product `(...T)` that a bare use of the pack parameter `parameter`
+/// stands for, in the kind of the header that declared it.
+fn pack_product(parameter: CheckedType, slotted: bool) -> CheckedType {
+    CheckedType::Product(CheckedProductType {
+        slotted,
+        spreads: vec![0],
+        runs: vec![CheckedTypeRun::fixed(CheckedTypeElement {
+            name: None,
+            value_type: parameter,
+            default: None,
+        })],
+        variadic: false,
     })
 }
 

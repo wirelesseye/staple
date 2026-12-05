@@ -21,8 +21,9 @@ use crate::{
     CheckedTraitImplementation, CheckedType, FunctionId, StructuralTraitMethod, TraitEvidence,
     TraitId, TraitMethodId, TypeParameterId, contains_inferred_type, contains_type_parameter,
     drop_implementation_applies, effect_substitution_type, effect_substitution_value,
-    infer_type_parameters, is_copy_type, is_default_type, merge_types, structural_trait_arguments,
-    substitute_effect_set, substitute_type,
+    infer_impl_argument, infer_type_parameters, infer_type_parameters_with_packs, is_copy_type,
+    is_default_type, merge_types, structural_trait_arguments, substitute_effect_set,
+    substitute_type,
 };
 
 use super::*;
@@ -1302,7 +1303,7 @@ impl<'a> TraitSelectionContext<'a> {
                     .iter()
                     .zip(arguments)
                     .all(|(template, actual)| {
-                        infer_type_parameters(template, actual, &mut substitutions)
+                        infer_impl_argument(template, actual, &mut substitutions)
                     });
             if !unifies {
                 continue;
@@ -1439,7 +1440,7 @@ impl<'a> TraitSelectionContext<'a> {
                     .zip(arguments)
                     .all(|(template, actual)| {
                         let mut substitutions = HashMap::new();
-                        infer_type_parameters(template, actual, &mut substitutions)
+                        infer_impl_argument(template, actual, &mut substitutions)
                     })
         })
     }
@@ -1505,7 +1506,7 @@ impl<'a> TraitSelectionContext<'a> {
                     .zip(arguments)
                     .all(|(template, actual)| {
                         contains_inferred_type(actual)
-                            || infer_type_parameters(template, actual, &mut substitutions)
+                            || infer_impl_argument(template, actual, &mut substitutions)
                     });
             if !unifies || !self.implementation_bounds_hold(implementation, &substitutions) {
                 continue;
@@ -1534,7 +1535,7 @@ impl<'a> TraitSelectionContext<'a> {
             .arguments
             .iter()
             .zip(arguments)
-            .all(|(template, actual)| infer_type_parameters(template, actual, &mut substitutions));
+            .all(|(template, actual)| infer_impl_argument(template, actual, &mut substitutions));
         unifies.then(|| {
             implementation
                 .arguments
@@ -1769,14 +1770,11 @@ impl LoweredProgram {
                 continue;
             }
             let mut substitution = HashMap::new();
-            let forward =
-                implementation
-                    .arguments
-                    .iter()
-                    .zip(&bound.arguments)
-                    .all(|(template, actual)| {
-                        infer_type_parameters(template, actual, &mut substitution)
-                    });
+            let forward = implementation
+                .arguments
+                .iter()
+                .zip(&bound.arguments)
+                .all(|(template, actual)| infer_impl_argument(template, actual, &mut substitution));
             if forward {
                 // A `where` clause over concrete types that fails excludes the
                 // candidate; one over run-time types stays unknown.
@@ -2359,7 +2357,7 @@ pub(crate) fn complete_bound_from_implementations(
             .zip(arguments)
             .all(|(template, actual)| {
                 contains_inferred_type(actual)
-                    || infer_type_parameters(template, actual, &mut substitutions)
+                    || infer_impl_argument(template, actual, &mut substitutions)
             });
         if matches {
             let candidate = implementation
@@ -4007,7 +4005,8 @@ impl LoweredProgram {
         let map = pre_resolved.substitution_map();
         let actual = substitute_type(CheckedType::Function(function_type.clone()), &map);
         let mut inferred = HashMap::new();
-        if !infer_type_parameters(
+        // Implementation members may have rest products in their signatures.
+        if !infer_type_parameters_with_packs(
             &CheckedType::Function(signature.clone()),
             &actual,
             &mut inferred,

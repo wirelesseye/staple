@@ -34,8 +34,8 @@ use crate::{
     IntegerType, IntrinsicFunction, ModuleId, RecursiveConstruction, ResolvedFunction,
     ResolvedModule, SourceModule, StructuralTraitMethod, SymbolId, TraitId, TraitMethodId, TypeId,
     TypeParameterId, TypedModule, bool_sum, contains_type_parameter,
-    implicit_wrapper_representation, infer_type_parameters, infer_type_parameters_with_schemes,
-    select_sum_alternative_with, sum_through_implicit_wrapper,
+    implicit_wrapper_representation, infer_impl_argument, infer_type_parameters,
+    infer_type_parameters_with_schemes, select_sum_alternative_with, sum_through_implicit_wrapper,
 };
 
 mod artifact_closure;
@@ -7837,7 +7837,7 @@ impl LoweredProgram {
                             .iter()
                             .zip(arguments)
                             .all(|(template, argument)| {
-                                infer_type_parameters(template, argument, &mut substitutions)
+                                infer_impl_argument(template, argument, &mut substitutions)
                             })
                     }
                     && metadata
