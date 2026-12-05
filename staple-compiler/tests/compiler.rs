@@ -17971,25 +17971,58 @@ fn function_value_type_parameters_reject_unknown_subtype_bound_parameters() {
 }
 
 #[test]
-fn closures_over_mutable_locals_keep_contextual_state_effects() {
-    // Captured-state effects stay contextual until effect inference, so these
-    // pre-existing programs keep checking.
+fn closures_over_mutable_locals_have_state_effects() {
+    // A closure reading a captured `let mut` has `state.read`, whether it is
+    // returned or passed on, so its function type must say so.
     type_check(concat!(
-        "def counter: I32 -> (() -> I32) = start => {\n",
+        "def counter: I32 -> (() ->{state.read} I32) = start => {\n",
         "    let mut total = start\n",
         "    () => total\n",
         "}\n",
-        "def generic_counter = <T where Copy T> start: T => (() -> T) :: {\n",
+        "def generic_counter = <T where Copy T> start: T => (() ->{state.read} T) :: {\n",
         "    let mut total = start\n",
         "    () => total\n",
         "}\n",
-        "def call: (() -> I32) -> I32 = f => f ()\n",
+        "def call: (() ->{state.read} I32) ->{state.read} I32 = f => f ()\n",
         "def run = () => {\n",
         "    let mut total = 3\n",
         "    let g = () => total\n",
         "    call g\n",
         "}\n",
     ));
+
+    for (source, message) in [
+        (
+            concat!(
+                "def counter: I32 -> (() -> I32) = start => {\n",
+                "    let mut total = start\n",
+                "    () => total\n",
+                "}\n",
+            ),
+            "a returned closure over a `let mut` is not pure",
+        ),
+        (
+            concat!(
+                "def call: (() -> I32) -> I32 = f => f ()\n",
+                "def run = () => {\n",
+                "    let mut total = 3\n",
+                "    let g = () => total\n",
+                "    call g\n",
+                "}\n",
+            ),
+            "a let-bound closure over a `let mut` is not pure",
+        ),
+    ] {
+        let diagnostics = TypeChecker::new()
+            .check(resolve(source))
+            .expect_err_diagnostics(message);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("{state.read}")),
+            "{message}: {diagnostics:?}",
+        );
+    }
 }
 
 #[test]

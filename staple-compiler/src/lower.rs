@@ -17616,7 +17616,7 @@ mod tests {
     #[test]
     fn symbol_storage_classifies_captured_cells_and_borrowed_captures() {
         let module = checked_program(concat!(
-            "def counter: () -> () -> I32 = () => {\n",
+            "def counter: () -> () ->{state} I32 = () => {\n",
             "  let mut count: I32 = 0\n",
             "  () => { count = count + 1; count }\n",
             "}\n",
@@ -20005,7 +20005,7 @@ mod tests {
             "companion MyString {\n",
             "  pub def concat = a: MyString => b: MyString => MyString (a.* + b.*)\n",
             "}\n",
-            "def cell_capture: () -> () -> I32 = () => {\n",
+            "def cell_capture: () -> () ->{state} I32 = () => {\n",
             "  let mut count: I32 = 0\n",
             "  () => { count = count + 1; count }\n",
             "}\n",
@@ -23348,7 +23348,7 @@ mod tests {
                 "  batch { counter = 1 }\n",
                 "  let observed = snapshot counter\n",
                 "}\n",
-                "def captured: () -> () -> I32 = () => {\n",
+                "def captured: () -> () ->{state} I32 = () => {\n",
                 "  let mut count: I32 = 0\n",
                 "  () => { count = count + 1; count }\n",
                 "}\n",

@@ -175,7 +175,6 @@ fn lazy_adapters_reject_effectful_functions() {
 }
 
 #[test]
-#[ignore = "the checker accepts any effectful inline lambda for a pure function parameter"]
 fn lazy_adapters_reject_effectful_inline_lambdas() {
     let errors = check(concat!(
         "use std.io.println\n",

@@ -4412,6 +4412,12 @@ pub struct TypeChecker {
     /// expected row is their declared effect set, an upper bound on the body,
     /// exactly as a function declaration's row bounds its body.
     declared_coroutine_rows: HashMap<FunctionId, CheckedEffectSet>,
+    /// Unannotated lambdas checked against an expected function type with a
+    /// concrete row their body fits in: that row is their declared effect
+    /// set, re-checked by `infer_effects` like a `coro` body's.
+    declared_lambda_rows: HashMap<FunctionId, CheckedEffectSet>,
+    /// The rows unannotated lambdas' bodies require when they are checked.
+    lambda_body_rows: HashMap<FunctionId, CheckedEffectSet>,
     derived_symbols: HashSet<SymbolId>,
     derived_evaluators: HashMap<SymbolId, SyntaxId>,
     next_implicit_function: usize,
@@ -9083,6 +9089,78 @@ impl TypeChecker {
         }
     }
 
+    /// Gives an unannotated lambda the row its body requires, so it is
+    /// compared by its real effects where it is checked, as a block argument
+    /// is. A concrete expected row the body fits in becomes the lambda's
+    /// declared row, which `infer_effects` re-checks once effects converge,
+    /// so effects of calls whose rows are not known yet are still bounded.
+    /// A row with an effect variable is a placeholder to infer, not a
+    /// declaration, so the body's own row stands.
+    fn settle_lambda_row(
+        &mut self,
+        module: &ResolvedModule,
+        function_id: FunctionId,
+        expected: Option<&CheckedType>,
+    ) {
+        if !self.checked_functions.contains(&function_id)
+            || self.function_schemes.contains_key(&function_id)
+            || self.impl_function_types.contains_key(&function_id)
+        {
+            return;
+        }
+        let Some(function) = module
+            .functions()
+            .iter()
+            .find(|function| function.id == function_id)
+            .cloned()
+        else {
+            return;
+        };
+        if function.binding_annotation.is_some() {
+            return;
+        }
+        // A lambda may be visited more than once, first without the expected
+        // type its call later supplies; its body's row is computed once.
+        let mut effects = if let Some(row) = self.lambda_body_rows.get(&function.id) {
+            row.clone()
+        } else {
+            let outer_effect_function = self.current_effect_function.replace(Some(function.id));
+            let outer_accesses = self
+                .current_state_accesses
+                .replace(StateAccesses::default());
+            let target_parameters = self.parameter_positions(function.id);
+            let body = self.expression_effects_now(module, &function.body, &target_parameters);
+            self.current_effect_function.set(outer_effect_function);
+            self.current_state_accesses.replace(outer_accesses);
+            let mut effects = CheckedEffectSet::canonical(body.resources).with_state(body.state);
+            effects.variable = body.variable;
+            let effects = self.merge_function_effect_lower_bound(&function, effects);
+            self.lambda_body_rows.insert(function.id, effects.clone());
+            effects
+        };
+        if let Some(CheckedType::Function(expected)) = expected.map(CheckedType::desugared)
+            && expected.effects.variable.is_none()
+            && effects.variable.is_none()
+            && effects.is_subset_of(&expected.effects)
+        {
+            effects = expected.effects.clone();
+            self.declared_lambda_rows
+                .insert(function.id, effects.clone());
+        } else {
+            self.declared_lambda_rows.remove(&function.id);
+        }
+        let Some(function_type) = self.function_types.get_mut(&function.id) else {
+            return;
+        };
+        function_type.effects = effects;
+        let function_type = function_type.clone();
+        if let Some(binding_syntax) = function.binding_syntax
+            && let Some(symbol) = module.symbol_for(binding_syntax)
+        {
+            self.replace_symbol_value_type(symbol, CheckedType::Function(function_type));
+        }
+    }
+
     fn join_return_contributions(
         &mut self,
         contributions: &[ReturnContribution],
@@ -9702,7 +9780,8 @@ impl TypeChecker {
             .chain(
                 self.declared_coroutine_rows
                     .iter()
-                    .map(|(thunk, row)| (*thunk, row.clone())),
+                    .chain(&self.declared_lambda_rows)
+                    .map(|(function, row)| (*function, row.clone())),
             )
             .collect::<HashMap<_, _>>();
 
@@ -12457,8 +12536,13 @@ impl TypeChecker {
                 );
             }
             // Anything else is passed as written. A value that would only fit
-            // as the callback's result gets a hint to brace it.
-            let direct = self.check_expression(module, expression);
+            // as the callback's result gets a hint to brace it. A lambda is
+            // the callback, so it is checked against it, as elsewhere.
+            let direct = if is_grouped_lambda(expression) {
+                self.check_expression_expected(module, expression, expected)
+            } else {
+                self.check_expression(module, expression)
+            };
             if direct != CheckedType::Error
                 && !matches!(direct, CheckedType::Function(_))
                 && merge_types(direct.clone(), CheckedType::Function(callback.clone())).is_none()
@@ -12583,17 +12667,24 @@ impl TypeChecker {
                         ));
                     }
                 }
+                // The expectation supplies parameter and result types here;
+                // the lambda's row comes from its body (`settle_lambda_row`),
+                // so an effectful expected row must not block the merge.
                 if !self.checked_functions.contains(&function_id)
                     && let Some(CheckedType::Function(expected)) = &merge_expected
                     && let Some(current) = self.function_types.get(&function_id).cloned()
                     && let Some(CheckedType::Function(merged)) = merge_types(
-                        CheckedType::Function(current),
-                        CheckedType::Function(expected.clone()),
+                        CheckedType::Function(current.clone()),
+                        CheckedType::Function(CheckedFunctionType {
+                            effects: current.effects,
+                            ..expected.clone()
+                        }),
                     )
                 {
                     self.function_types.insert(function_id, merged);
                 }
                 self.ensure_function_checked(module, function_id);
+                self.settle_lambda_row(module, function_id, merge_expected.as_ref());
                 self.function_types
                     .get(&function_id)
                     .cloned()
@@ -23045,6 +23136,17 @@ fn erase_type_parameters(value_type: &CheckedType) -> CheckedType {
 /// function types. A call's own quantified parameters are still being
 /// inferred, so the function-typed slots they appear in cannot constrain the
 /// argument; enclosing (rigid) parameters inside function types are kept.
+/// Whether `expression` is a lambda, possibly in grouping parentheses.
+fn is_grouped_lambda(expression: &Expression) -> bool {
+    match expression {
+        Expression::Function(_) => true,
+        Expression::Product(product) if product.is_grouping() => {
+            is_grouped_lambda(&product.elements[0].value)
+        }
+        _ => false,
+    }
+}
+
 /// The expectation for a call's argument. A parameter that is itself a function
 /// type keeps its parameters: a function-valued argument then decides between
 /// the callback and the block-argument reading against the declared type.
