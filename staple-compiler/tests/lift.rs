@@ -230,9 +230,10 @@ println "${nested.a} ${inner}"
 
 #[cfg(unix)]
 #[test]
-fn lifted_products_keep_their_names_and_any_length() {
-    // No ascription: the lifted text itself carries the names, the separators
-    // and every element, past the lengths a library could list by hand.
+fn lifted_products_have_any_length_and_take_their_names_from_the_ascription() {
+    // A product is written by position, one element after another, however
+    // long it is: the ascription gives it its names, checked element by
+    // element, and a last element that is itself a product stays one element.
     let source = r#"
 use std.syntax.(Expr, Lift)
 use std.io.println
@@ -241,13 +242,19 @@ macro lifted_point: () -> Expr = () => Lift.lift (x: 3i32, y: (inner: 4u8; flag:
 macro lifted_long: () -> Expr = () => Lift.lift (
     1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32, 8i32, 9i32, 10i32, 11i32, 12i32,
 )
+macro lifted_slots: () -> Expr = () => Lift.lift (1i32; False; 3i64; 4u8)
+macro lifted_nested: () -> Expr = () => Lift.lift (1i32, 2i32, (3u8, 4u8))
 
-let point = lifted_point ()
+let point = (x: I32, y: (inner: U8; flag: Bool)) :: lifted_point ()
 println "${point.x} ${point.y.inner} ${point.y.flag:?}"
-let long = lifted_long ()
+let long: (I32 ^ 12) = lifted_long ()
 println "${long.0} ${long.8} ${long.11}"
+let slots = (a: I32; b: Bool; c: I64; d: U8) :: lifted_slots ()
+println "${slots.a} ${slots.b:?} ${slots.c} ${slots.d}"
+let (first, second, (third, fourth)) = (I32, I32, (U8, U8)) :: lifted_nested ()
+println "${first} ${second} ${third} ${fourth}"
 "#;
-    assert_eq!(run(source), "3 4 True\n1 9 12\n");
+    assert_eq!(run(source), "3 4 True\n1 9 12\n1 False 3 4\n1 2 3 4\n");
 }
 
 #[cfg(unix)]

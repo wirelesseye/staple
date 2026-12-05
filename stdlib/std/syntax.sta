@@ -3532,6 +3532,91 @@ impl<T where Lift T> Lift Ok<T> {
     }
 }
 
+// Products are written by position; the ascription the compiler writes around
+// a lifted value gives a product its names. A product's elements are written
+// first, without parentheses, so a longer product writes its first element and
+// then the elements of the rest: the text stays one flat product, which the
+// ascription can check element by element. Sums have a structural
+// implementation from the compiler, which lifts the alternative a sum holds.
+
+@compiled_only
+impl Lift () { lift = _ => lift_text "()" }
+
+/// The elements of a product with at least two positions, written as `Lift`
+/// writes them and separated as the product separates them, without the
+/// parentheses around them.
+pub trait LiftElements T {
+    lift_elements: T -> Syntax
+}
+
+@compiled_only
+impl<A, B where Lift A, Lift B> LiftElements (A, B) {
+    lift_elements = (a, b) => {
+        let first = Lift.lift a
+        let second = Lift.lift b
+        quote { $first, $second }
+    }
+}
+
+@compiled_only
+impl<A, B, C, T where Lift A, LiftElements (B, C, ...T)> LiftElements (A, B, C, ...T) {
+    lift_elements = (a, ...rest) => {
+        let first = Lift.lift a
+        let others = LiftElements.lift_elements rest
+        quote { $first, $others }
+    }
+}
+
+@compiled_only
+impl<A, B where Lift A, Lift B> LiftElements (A; B) {
+    lift_elements = (a; b) => {
+        let first = Lift.lift a
+        let second = Lift.lift b
+        quote { $first; $second }
+    }
+}
+
+@compiled_only
+impl<A, B, C, T where Lift A, LiftElements (B; C; ...T)> LiftElements (A; B; C; ...T) {
+    lift_elements = (a; ...rest) => {
+        let first = Lift.lift a
+        let others = LiftElements.lift_elements rest
+        quote { $first; $others }
+    }
+}
+
+@compiled_only
+impl<A, B where LiftElements (A, B)> Lift (A, B) {
+    lift = value => {
+        let elements = LiftElements.lift_elements value
+        parse_quote { ($elements) }
+    }
+}
+
+@compiled_only
+impl<A, B, C, T where LiftElements (A, B, C, ...T)> Lift (A, B, C, ...T) {
+    lift = value => {
+        let elements = LiftElements.lift_elements value
+        parse_quote { ($elements) }
+    }
+}
+
+@compiled_only
+impl<A, B where LiftElements (A; B)> Lift (A; B) {
+    lift = value => {
+        let elements = LiftElements.lift_elements value
+        parse_quote { ($elements) }
+    }
+}
+
+@compiled_only
+impl<A, B, C, T where LiftElements (A; B; C; ...T)> Lift (A; B; C; ...T) {
+    lift = value => {
+        let elements = LiftElements.lift_elements value
+        parse_quote { ($elements) }
+    }
+}
+
 /// `constructor (value)`, for a derived implementation. The constructor is the
 /// syntax its quotation wrote, so it keeps the hygiene of the module that
 /// declared the type and a private constructor still resolves.
@@ -3621,38 +3706,4 @@ pub macro @derive_lift: Item -> Sequence<Item> = item => match (derived_lift_dec
         Sequence (first: Clone.clone item, rest: Sequence (first: implementation, rest: Sequence ()))
     },
     _ => panic "derive_lift item is unsupported",
-}
-
-// Products and sums have structural implementations. A product is written with
-// its names and separators; its syntax is built by the three functions below,
-// which splice each element's lifted expression as syntax, so a constructor it
-// names keeps its hygiene. A sum lifts whichever alternative it holds.
-
-/// The syntax of `literal`, where a product's syntax starts.
-@compiled_only
-pub def __lift_begin = literal: String => Syntax :: syntax_from_string literal
-
-// They join syntax rather than quote: a quotation's template belongs to the
-// library that compiled it, and these are called from other libraries.
-
-/// `written`, then `literal`, then `value`.
-@compiled_only
-pub def __lift_append = (written: Syntax; literal: String; value: Expr) => Syntax :: {
-    let join = __join_begin (syntax_from_string "")
-    let _ = __join_push (join, written)
-    let _ = __join_push (join, syntax_from_string literal)
-    let _ = __join_push (join, Splice.splice value)
-    __join_end (join, 0)
-}
-
-/// `written` and then `literal`, read as one expression.
-@compiled_only
-pub def __lift_finish = (written: Syntax; literal: String) => Expr :: {
-    let join = __join_begin (syntax_from_string "")
-    let _ = __join_push (join, written)
-    let _ = __join_push (join, syntax_from_string literal)
-    match (Parse.parse_all.<Expr> (__join_end (join, 0))) {
-        Ok value => value,
-        ParseError (message) => compile_error message,
-    }
 }

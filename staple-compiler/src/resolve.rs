@@ -778,9 +778,6 @@ pub struct ResolvedModule {
     pipe_local_references: HashMap<SyntaxId, SymbolId>,
     trait_implementations: Vec<ResolvedTraitImplementation>,
     standard_traits: HashMap<String, TraitId>,
-    /// The public values of `std.syntax`, by name: the helpers compiled code
-    /// such as a structural `Lift` calls.
-    standard_syntax_values: HashMap<String, SymbolId>,
     /// The types `std.syntax` declares.
     standard_syntax_types: HashSet<TypeId>,
     /// `Unique`, `Shared`, `Gc` and `Buffer`, the standard library's handles
@@ -1435,11 +1432,6 @@ impl ResolvedModule {
 
     pub fn standard_trait(&self, name: &str) -> Option<TraitId> {
         self.standard_traits.get(name).copied()
-    }
-
-    /// A public value of `std.syntax` by name.
-    pub fn standard_syntax_value(&self, name: &str) -> Option<SymbolId> {
-        self.standard_syntax_values.get(name).copied()
     }
 
     /// Whether `std.syntax` declares the type `id`.
@@ -2375,10 +2367,6 @@ impl NameResolver {
         if let Some(syntax) = self.standard_library_syntax {
             standard_traits.extend(self.interfaces[syntax.0].traits.clone());
         }
-        let standard_syntax_values = self
-            .standard_library_syntax
-            .map(|syntax| self.interfaces[syntax.0].values.clone())
-            .unwrap_or_default();
         let standard_syntax_types = self
             .standard_library_syntax
             .map(|syntax| self.interfaces[syntax.0].types.values().copied().collect())
@@ -2593,7 +2581,6 @@ impl NameResolver {
             pipe_local_references: self.pipe_local_references,
             trait_implementations: self.trait_implementations,
             standard_traits,
-            standard_syntax_values,
             standard_syntax_types,
             standard_memory_handles,
             checked_initialization_symbols: HashSet::new(),

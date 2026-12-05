@@ -338,6 +338,74 @@ println (Show.show slotted)
     );
 }
 
+/// A pair has its own implementation, so the rest of `(A, B, C, ...T)` is at
+/// least a pair, passed on as one value. Its pack may be empty, in a slotted
+/// header too.
+#[cfg(unix)]
+#[test]
+fn rest_implementations_with_more_fixed_positions_pass_their_rest_on() {
+    let output = run(r#"
+use std.io.println
+
+trait Show T {
+    show: T -> String
+}
+
+impl Show I32 {
+    show = n => "${n}"
+}
+
+impl Show Bool {
+    show = b => if b { "yes" } else { "no" }
+}
+
+impl<A, B where Show A, Show B> Show (A, B) {
+    show = (a, b) => {
+        let first = Show.show a
+        let second = Show.show b
+        "(${first}, ${second})"
+    }
+}
+
+impl<A, B, C, T where Show A, Show (B, C, ...T)> Show (A, B, C, ...T) {
+    show = (a, ...rest) => {
+        let first = Show.show a
+        let others = Show.show rest
+        "${first} then ${others}"
+    }
+}
+
+impl<A, B where Show A, Show B> Show (A; B) {
+    show = (a; b) => {
+        let first = Show.show a
+        let second = Show.show b
+        "(${first}; ${second})"
+    }
+}
+
+impl<A, B, C, T where Show A, Show (B; C; ...T)> Show (A; B; C; ...T) {
+    show = (a; ...rest) => {
+        let first = Show.show a
+        let others = Show.show rest
+        "${first} then ${others}"
+    }
+}
+
+let three: (I32, Bool, I32) = (1, True, 3)
+println (Show.show three)
+let four: (I32, Bool, I32, Bool) = (1, True, 3, False)
+println (Show.show four)
+let slotted_three: (I32; Bool; I32) = (1; False; 3)
+println (Show.show slotted_three)
+let slotted_four: (I32; Bool; I32; Bool) = (1; False; 3; True)
+println (Show.show slotted_four)
+"#);
+    assert_eq!(
+        output,
+        "1 then (yes, 3)\n1 then yes then (3, no)\n1 then (no; 3)\n1 then no then (3; yes)\n"
+    );
+}
+
 /// In a `let`, the rest of a concrete product is the product of its
 /// remaining positions, keeping their names, or the one remaining value.
 #[cfg(unix)]

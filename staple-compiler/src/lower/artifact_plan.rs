@@ -659,8 +659,7 @@ impl LoweredArtifactPlan {
                 visit(Function(callable_type));
                 match body {
                     StructuralBody::Unexpanded => {}
-                    StructuralBody::ProductDebug { steps, write: _ }
-                    | StructuralBody::ProductLift { steps, .. } => {
+                    StructuralBody::ProductDebug { steps, write: _ } => {
                         for step in steps {
                             match step {
                                 DebugStep::Write(_) => {}
@@ -1276,28 +1275,6 @@ pub(crate) enum StructuralBody {
         /// The per-alternative delegates in tag order.
         alternatives: Vec<DebugDelegate>,
     },
-    /// Product `Lift`: build the product's text from the recorded literal
-    /// steps and each element's lifted expression, then read it back as one
-    /// expression.
-    ProductLift {
-        /// The exact literal/element steps in order. Each element's delegate
-        /// is its `Lift.lift`.
-        steps: Vec<DebugStep>,
-        /// The `std.syntax` helper that starts the syntax, empty.
-        begin: PlannedInstance,
-        /// The concrete type of `begin`.
-        begin_type: CheckedFunctionType,
-        /// The `std.syntax` helper that adds a literal and an element's lifted
-        /// expression to the syntax.
-        append: PlannedInstance,
-        /// The concrete type of `append`.
-        append_type: CheckedFunctionType,
-        /// The `std.syntax` helper that adds the last literal and reads the
-        /// text as an expression.
-        finish: PlannedInstance,
-        /// The concrete type of `finish`.
-        finish_type: CheckedFunctionType,
-    },
     /// Sum `Lift`: delegate the payload to the alternative's `Lift.lift`.
     SumLift {
         /// The per-alternative delegates in tag order.
@@ -1426,22 +1403,6 @@ impl StructuralMethodPlan {
                     visit_planned(&delegate.callee, visit);
                 }
             }
-            StructuralBody::ProductLift {
-                steps,
-                begin,
-                append,
-                finish,
-                ..
-            } => {
-                visit(PlannedCalleeRef::Instance(begin));
-                visit(PlannedCalleeRef::Instance(append));
-                visit(PlannedCalleeRef::Instance(finish));
-                for step in steps {
-                    if let DebugStep::Element { delegate, .. } = step {
-                        visit_planned(&delegate.callee, visit);
-                    }
-                }
-            }
             StructuralBody::SumHash {
                 alternatives,
                 write_tag,
@@ -1494,22 +1455,6 @@ impl StructuralMethodPlan {
             } => {
                 for delegate in alternatives {
                     visit_planned_mut(&mut delegate.callee, visit);
-                }
-            }
-            StructuralBody::ProductLift {
-                steps,
-                begin,
-                append,
-                finish,
-                ..
-            } => {
-                visit(PlannedCalleeRefMut::Instance(begin));
-                visit(PlannedCalleeRefMut::Instance(append));
-                visit(PlannedCalleeRefMut::Instance(finish));
-                for step in steps {
-                    if let DebugStep::Element { delegate, .. } = step {
-                        visit_planned_mut(&mut delegate.callee, visit);
-                    }
                 }
             }
             StructuralBody::SumHash {

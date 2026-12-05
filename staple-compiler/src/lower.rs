@@ -3319,12 +3319,8 @@ pub(crate) struct LoweredSemanticIds {
     /// The standard `Hasher.write_usize` companion, used to prefix a structural
     /// sum hash with its tag.
     pub hash_write_usize: Option<FunctionId>,
-    /// `std.syntax.Lift`, derived structurally for products and sums.
+    /// `std.syntax.Lift`, derived structurally for sums.
     pub lift_trait: Option<TraitId>,
-    /// The `std.syntax` helpers a structural product `Lift` calls.
-    pub lift_begin: Option<FunctionId>,
-    pub lift_append: Option<FunctionId>,
-    pub lift_finish: Option<FunctionId>,
     pub index_trait: Option<TraitId>,
     pub mutate_index_trait: Option<TraitId>,
     pub into_iterator_trait: Option<TraitId>,
@@ -3570,9 +3566,6 @@ impl LoweredProgram {
             hash_trait: ids.hash_trait,
             hash_write_usize: ids.hash_write_usize,
             lift_trait: ids.lift_trait,
-            lift_begin: ids.lift_begin,
-            lift_append: ids.lift_append,
-            lift_finish: ids.lift_finish,
             index_trait: ids.index_trait,
             mutate_index_trait: ids.mutate_index_trait,
             into_iterator_trait: ids.into_iterator_trait,
@@ -15440,6 +15433,10 @@ fn call_argument_step(
 /// the type itself for every other shape.
 fn flattened_parameter_types(parameter: &CheckedType) -> Vec<CheckedType> {
     match parameter {
+        // A product that spreads a pack has no slot layout until an instance
+        // binds the pack, so it passes as one value, which the instance's call
+        // takes apart into its concrete slots.
+        CheckedType::Product(product) if !product.spreads.is_empty() => vec![parameter.clone()],
         CheckedType::Product(product) => product
             .runs
             .iter()

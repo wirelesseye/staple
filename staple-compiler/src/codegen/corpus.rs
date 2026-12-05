@@ -4770,7 +4770,6 @@ mod tests {
                             StructuralBody::SumEquality { .. } => "SumEquality",
                             StructuralBody::ProductHash { .. } => "ProductHash",
                             StructuralBody::SumHash { .. } => "SumHash",
-                            StructuralBody::ProductLift { .. } => "ProductLift",
                             StructuralBody::SumLift { .. } => "SumLift",
                             StructuralBody::ProductDefault { .. } => "ProductDefault",
                             StructuralBody::ProductDebug { .. } => "ProductDebug",
