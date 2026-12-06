@@ -457,3 +457,191 @@ fn rest_patterns_need_enough_fixed_positions() {
         "{errors:?}"
     );
 }
+
+/// `Loud` reports when it is dropped, so a test can count each element's
+/// drop.
+const LOUD: &str = r#"
+use std.cinterop.*
+use std.ptr.*
+use std.io.println
+
+extern "c" {
+    printf: (RawPtr<CChar>, ...) -> I32
+}
+
+type Loud wrap I32
+
+impl Drop Loud {
+    cleanup = Loud tag => {
+        printf (c_string "drop %d\n", tag)
+        ()
+    }
+}
+"#;
+
+/// A trait member that takes its argument owned has rest implementations
+/// whose parameter is marked `move`: as a whole for a plain product, slot by
+/// slot for a slotted one. Each element moves into its binding and is
+/// dropped once.
+#[cfg(unix)]
+#[test]
+fn owned_rest_implementations_move_each_element_once() {
+    let output = run(&format!(
+        "{LOUD}{}",
+        r#"
+trait Encode T {
+    encode: move T -> String
+}
+
+impl Encode Loud {
+    encode = move value => "loud"
+}
+
+impl Encode I32 {
+    encode = move value => "${value}"
+}
+
+impl<H, T where Encode H, Encode T> Encode (H, ...T) {
+    encode = move (head, ...tail) => {
+        let first = Encode.encode head
+        let others = Encode.encode tail
+        "${first}, ${others}"
+    }
+}
+
+impl<H, T where Encode H, Encode T> Encode (H; ...T) {
+    encode = (move head; ...move tail) => {
+        let first = Encode.encode head
+        let others = Encode.encode tail
+        "${first}; ${others}"
+    }
+}
+
+def plain = () => {
+    let value: (Loud, I32, Loud) = (Loud 1, 2, Loud 3)
+    println (Encode.encode value)
+}
+
+def slotted = () => {
+    let value: (Loud; I32; Loud) = (Loud 4; 5; Loud 6)
+    println (Encode.encode value)
+}
+
+plain ()
+slotted ()
+"#
+    ));
+    assert_eq!(
+        output,
+        "drop 1\ndrop 3\nloud, 2, loud\ndrop 4\ndrop 6\nloud; 5; loud\n"
+    );
+}
+
+/// A rest in a borrowed parameter borrows the value, so the same value can
+/// be passed to the recursion twice and is dropped once, by its owner,
+/// which drops its elements last to first.
+#[cfg(unix)]
+#[test]
+fn borrowed_rest_recursions_leave_the_value_with_its_owner() {
+    let output = run(&format!(
+        "{LOUD}{SHOW}{}",
+        r#"
+impl Show Loud {
+    show = value => "loud"
+}
+
+def go = () => {
+    let value: (Loud, I32, Loud) = (Loud 1, 2, Loud 3)
+    println (Show.show value)
+    println (Show.show value)
+}
+
+go ()
+"#
+    ));
+    assert_eq!(
+        output,
+        "loud [2 [loud]]\nloud [2 [loud]]\ndrop 3\ndrop 1\n"
+    );
+}
+
+#[test]
+fn borrowed_rests_cannot_be_moved_out() {
+    let errors = check_errors(
+        r#"
+def consume = <T> move value: T => ()
+
+trait Count T {
+    count: T -> I32
+}
+
+impl Count I32 {
+    count = value => 1
+}
+
+impl<H, T where Count H, Count T> Count (H, ...T) {
+    count = (head, ...tail) => {
+        consume tail
+        1
+    }
+}
+"#,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|message| message.contains("cannot move out of a borrowed value")),
+        "{errors:?}"
+    );
+}
+
+/// A `let` with a rest destructures a borrowed product as any `let` does:
+/// a `Copy` product is copied, and any other is rejected.
+#[test]
+fn rest_lets_on_borrowed_products_need_copy() {
+    check(
+        r#"
+def total = triple: (I32, I32, I32) => {
+    let (first, ...rest) = triple
+    let (second, third) = rest
+    first + second + third
+}
+"#,
+    )
+    .unwrap_or_else(|errors| panic!("check: {errors:?}"));
+    let errors = check_errors(&format!(
+        "{LOUD}{}",
+        r#"
+def first = triple: (Loud, Loud, Loud) => {
+    let (first, ...rest) = triple
+    ()
+}
+"#
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|message| message.contains("cannot move out of a borrowed value")),
+        "{errors:?}"
+    );
+}
+
+/// `..._` builds no rest: on an owned value the discarded elements are
+/// dropped at once, and the bound ones when their bindings go.
+#[cfg(unix)]
+#[test]
+fn discarded_rests_drop_at_once() {
+    let output = run(&format!(
+        "{LOUD}{}",
+        r#"
+def go = () => {
+    let value: (Loud, Loud, Loud) = (Loud 1, Loud 2, Loud 3)
+    let (first, ..._) = value
+    println "after"
+}
+
+go ()
+"#
+    ));
+    assert_eq!(output, "drop 3\ndrop 2\nafter\ndrop 1\n");
+}

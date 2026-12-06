@@ -11491,8 +11491,7 @@ impl TypeChecker {
                     }
                     return;
                 };
-                if product.rest {
-                    let (rest, prefix) = product.elements.split_last().expect("rest element");
+                if let (prefix, Some(rest)) = product.split_rest() {
                     match rest_pattern_types(product_type, prefix.len()) {
                         Ok((prefix_types, rest_type)) => {
                             for (pattern, element) in prefix.iter().zip(&prefix_types) {
@@ -23853,36 +23852,46 @@ fn substitute_slot_markers(
     if product.spreads.is_empty() {
         return markers;
     }
+    // A marker on a spread position marks every position the spread
+    // becomes, so `(move H; move T)` keeps `T`'s slots moved once `T` binds
+    // more than one of them.
+    let spread_positions = |run: &CheckedTypeRun| {
+        match substitute_type(run.element.value_type.clone(), substitutions) {
+            CheckedType::Product(expanded) => expanded.position_count(),
+            _ => 1,
+        }
+    };
+    let substituted_product = matches!(substituted.desugared(), CheckedType::Product(_));
     canonical_mutations(
         markers
             .into_iter()
-            .map(|marker| {
+            .flat_map(|marker| {
                 let CheckedMutation::Element(index) = marker else {
-                    return marker;
+                    return vec![marker];
                 };
                 let mut position = 0usize;
                 let mut expanded = 0usize;
+                let mut width = 1usize;
                 for (run_index, run) in product.runs.iter().enumerate() {
                     let count = run.positions().unwrap_or(1);
+                    let spread = product.spreads.contains(&run_index);
                     if position + count <= index {
-                        expanded += if product.spreads.contains(&run_index) {
-                            match substitute_type(run.element.value_type.clone(), substitutions) {
-                                CheckedType::Product(expanded) => expanded.position_count(),
-                                _ => 1,
-                            }
-                        } else {
-                            count
-                        };
+                        expanded += if spread { spread_positions(run) } else { count };
                         position += count;
                     } else {
+                        if spread {
+                            width = spread_positions(run);
+                        }
                         expanded += index - position;
                         break;
                     }
                 }
-                if matches!(substituted.desugared(), CheckedType::Product(_)) {
-                    CheckedMutation::Element(expanded)
+                if substituted_product {
+                    (expanded..expanded + width)
+                        .map(CheckedMutation::Element)
+                        .collect()
                 } else {
-                    CheckedMutation::Whole
+                    vec![CheckedMutation::Whole]
                 }
             })
             .collect(),

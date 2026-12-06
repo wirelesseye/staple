@@ -4779,13 +4779,47 @@ fn parses_rest_elements_at_the_end_of_product_patterns() {
 }
 
 #[test]
+fn parses_moved_rest_patterns() {
+    // A plain product is moved as a whole; a slotted one slot by slot, the
+    // rest's slot included.
+    for (source, whole, last_moved) in [
+        ("def f = move (head, ...tail) => head\n", true, false),
+        ("def f = (move head; ...move tail) => head\n", false, true),
+    ] {
+        let root = parse(source).expect("a moved rest pattern should parse");
+        let Item::Binding(binding) = unmodified_item(&root.items[0]) else {
+            panic!("expected function binding: {source}");
+        };
+        let Some(Expression::Function(function)) = &binding.value else {
+            panic!("expected function expression: {source}");
+        };
+        let Pattern::Product(product) = &function.pattern else {
+            panic!("expected a product pattern: {source}");
+        };
+        assert!(product.rest, "{source}");
+        assert_eq!(product.moved, whole, "{source}");
+        let (_, Some(rest)) = product.split_rest() else {
+            panic!("expected a rest element: {source}");
+        };
+        let rest_moved = match rest {
+            Pattern::Binding(binding) => binding.moved,
+            Pattern::Product(slot) => {
+                matches!(slot.elements.as_slice(), [Pattern::Binding(binding)] if binding.moved)
+            }
+            _ => false,
+        };
+        assert_eq!(rest_moved, last_moved, "{source}");
+    }
+}
+
+#[test]
 fn rejects_misplaced_rest_elements() {
     for (source, message) in [
         ("let (...tail) = value\n", "must follow another element"),
         ("let (a, ...tail, b) = value\n", "must end a product pattern"),
         ("let (a, ...(b, c)) = value\n", "must be a name or `_`"),
         ("let (a; b, ...tail) = value\n", "slot of its own"),
-        ("def f = mut (a, ...tail) => a\n", "cannot be marked as a whole"),
+        ("def f = mut (a, ...tail) => a\n", "cannot be marked `mut` as a whole"),
     ] {
         let error = parse(source).expect_err("a misplaced rest element should be rejected");
         assert!(

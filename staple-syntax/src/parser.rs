@@ -2942,8 +2942,11 @@ impl Grammar {
         if slotted && (mutable || moved) {
             return Err(self.error("mark individual slots of a slotted parameter"));
         }
-        if rest && (mutable || moved) {
-            return Err(self.error("a product pattern with a rest element cannot be marked as a whole"));
+        // A whole `move` passes the subject owned, so its elements move into
+        // the bindings, the rest's into its new product. A whole `mut` would
+        // ask for a subject that stays mutable, which a rest doesn't keep.
+        if rest && mutable {
+            return Err(self.error("a product pattern with a rest element cannot be marked `mut` as a whole"));
         }
         if mutable && elements.iter().any(pattern_element_marks_mutable) {
             return Err(self.error(

@@ -1536,19 +1536,17 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             }
             // A rest element binds the slots the others leave: as their
             // product, or as the one value when one slot is left.
-            crate::LoweredPatternKind::Product {
-                elements,
-                rest: true,
-                ..
-            } if values.len() >= elements.len() - 1 => {
-                let (rest, prefix) = elements.split_last().expect("rest element");
+            crate::LoweredPatternKind::Product { rest: true, .. }
+                if let Some((prefix, Some(rest))) = record.kind.split_product_rest()
+                    && values.len() >= prefix.len() =>
+            {
                 for (element, value) in prefix.iter().zip(values.iter().copied()) {
                     self.bind_pattern(owner, *element, value.as_any_value_enum(), environment)?;
                 }
                 let remaining = &values[prefix.len()..];
                 let rest_type = self
                     .view
-                    .pattern(owner, *rest)
+                    .pattern(owner, rest)
                     .map(|rest| rest.value_type.clone())
                     .unwrap_or(CheckedType::Error);
                 let value = match (&rest_type, remaining) {
@@ -1564,7 +1562,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         ));
                     }
                 };
-                self.bind_pattern(owner, *rest, value.as_any_value_enum(), environment)
+                self.bind_pattern(owner, rest, value.as_any_value_enum(), environment)
             }
             crate::LoweredPatternKind::Product { elements, .. }
                 if elements.len() == values.len() =>
@@ -3617,11 +3615,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 }
                 self.bind_symbol(owner, *symbol, value, environment, &span)
             }
-            LoweredPatternKind::Product {
-                elements,
-                rest: true,
-                ..
-            } => {
+            LoweredPatternKind::Product { rest: true, .. } => {
                 let Some(BasicValueEnum::StructValue(product)) = value_as_basic(value) else {
                     return Err(Diagnostic::new(
                         span,
@@ -3632,7 +3626,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     CheckedType::Product(subject) => subject.position_count(),
                     _ => return Err(unsupported("rest pattern subject")),
                 };
-                let (rest, prefix) = elements.split_last().expect("rest element");
+                let Some((prefix, Some(rest))) = pattern.kind.split_product_rest() else {
+                    return Err(unsupported("rest pattern"));
+                };
                 for (index, element) in prefix.iter().enumerate() {
                     let extracted =
                         self.backend
@@ -3649,7 +3645,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 }
                 let rest_type = self
                     .view
-                    .pattern(owner, *rest)
+                    .pattern(owner, rest)
                     .map(|rest| rest.value_type.clone())
                     .unwrap_or(CheckedType::Error);
                 let value = match (&rest_type, values.as_slice()) {
@@ -3660,7 +3656,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     (_, [only]) => *only,
                     _ => return Err(unsupported("rest pattern layout")),
                 };
-                self.bind_pattern(owner, *rest, value.as_any_value_enum(), environment)
+                self.bind_pattern(owner, rest, value.as_any_value_enum(), environment)
             }
             LoweredPatternKind::Product { elements, .. } => match elements.len() {
                 0 => Ok(()),

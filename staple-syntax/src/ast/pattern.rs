@@ -156,6 +156,24 @@ pub struct ProductPattern {
     pub annotation: Option<Type>,
 }
 
+impl ProductPattern {
+    /// The elements before the rest element, and the rest element if there
+    /// is one. Sites that count elements or pair them with a product's
+    /// positions use this, so a rest element is never taken for a position.
+    pub fn split_rest(&self) -> (&[Pattern], Option<&Pattern>) {
+        split_rest(&self.elements, self.rest)
+    }
+}
+
+/// Splits product-pattern elements whose last element is a rest element
+/// when `rest` is set.
+pub fn split_rest<T>(elements: &[T], rest: bool) -> (&[T], Option<&T>) {
+    match elements.split_last() {
+        Some((last, prefix)) if rest => (prefix, Some(last)),
+        _ => (elements, None),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NominalPattern {
     pub syntax: Syntax,

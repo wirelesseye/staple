@@ -2822,6 +2822,18 @@ pub(crate) enum LoweredPatternKind {
     },
 }
 
+impl LoweredPatternKind {
+    /// For a product pattern, the elements before its rest element and the
+    /// rest element if there is one.
+    pub(crate) fn split_product_rest(&self) -> Option<(&[PatternId], Option<PatternId>)> {
+        let Self::Product { elements, rest, .. } = self else {
+            return None;
+        };
+        let (prefix, rest) = staple_syntax::split_rest(elements, *rest);
+        Some((prefix, rest.copied()))
+    }
+}
+
 /// A normalized assignment target. Places exist only as mutation destinations;
 /// code generation turns them back into storage pointers without consulting
 /// the source AST.
