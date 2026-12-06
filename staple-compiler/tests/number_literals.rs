@@ -302,6 +302,37 @@ fn mixed_or_overflowing_folds_are_rejected() {
 }
 
 #[test]
+fn computed_constants_have_one_type_fixed_at_the_binding() {
+    const SQUARE: &str = "def square = (n: I32) => n * n\n";
+
+    // An untyped computed constant is an `I32`, and stays one at every use.
+    check(&format!("{SQUARE}const N = square 3 + 1\nlet wide: I32 = N\n"))
+        .unwrap_or_else(|errors| panic!("check: {errors:?}"));
+    assert!(
+        error_message(&format!("{SQUARE}const N = square 3\nlet narrow: I16 = N\n"))
+            .contains("expected `I16`, found `I32`")
+    );
+
+    // An annotation that doesn't match is the type checker's error at the
+    // initializer, as for a `let`.
+    let source = format!("{SQUARE}const Narrow: I16 = square 3\n");
+    let diagnostics = check(&source).expect_err("annotation mismatch");
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.message.contains("expected `I32 -> I16`, found `I32 -> I32`")
+                && matches!(
+                    diagnostic.span,
+                    staple_syntax::Span::User {
+                        location: Some(staple_syntax::SourceLocation { line: 2, column: 21 }),
+                        ..
+                    }
+                )
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
 fn companion_folds_and_constant_references_keep_their_type() {
     let module = check(concat!(
         "const Reversed = U8.reverse_bits 1u8\n",
@@ -350,3 +381,4 @@ fn quoted_number_literals_keep_their_text() {
         }
     }
 }
+

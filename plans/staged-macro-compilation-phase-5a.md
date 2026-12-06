@@ -157,7 +157,7 @@ pub trait Lift T {
   are `@compiled_only`: the interpreter can't run them, and only compiled code
   calls `lift`.
 - An impl writes each literal with its type as a suffix (decision 4). The
-  compiler adds the constant's whole type around the result (decision 3).
+  compiler adds an annotated constant's type around the result (decision 3).
 - The literal impls build the expression's text and read it as an `Expr`
   through `syntax_from_string`. `std.syntax` gets no integer or float node, so
   the set of syntax node types stays as it is.
@@ -177,23 +177,24 @@ pub trait Lift T {
 changed it again (see Findings): an ascription alone doesn't type a literal
 everywhere.
 
-- The compiler wraps the lifted expression as `T :: lifted`, where `T` is the
-  initializer's type. The ascription gives a sum its type
-  (`Option<U8> :: None`, where `None` alone has type `None`), and a product
-  its names: `Lift` writes a product by position, and
-  `(x: I32, y: I32) :: (1i32, 2i32)` names it.
+- For an annotated `const`, the compiler wraps the lifted expression as
+  `A :: lifted`, where `A` is the annotation. The ascription gives a sum its
+  type (`Option<U8> :: None`, where `None` alone has type `None`).
 - An ascription doesn't reach an operator's operands: `I8 :: 0 - 127 - 1`
   and `F32 :: 1.0 / 0.0` don't type-check. So `Lift` writes every integer
   and float literal with its suffix, as today's folding does for a typed
   value: `0i8 - 127 - 1`, `1.0f32 / 0.0f32`, `Some (2u8)`. (`Option<U8> ::
   Some (2)` failed too until `5caec861`; see Findings.)
-- `Lift` can't see whether a type was defaulted. Where the initializer's type
-  was defaulted, the compiler writes `_` in the ascription and drops the
-  literal's suffix, so the constant keeps taking its type from where it is
-  used, as today (task 5):
-  - `const P = (1u8, 2)` becomes `(U8, _) :: (1u8, 2)`;
+- A constant has one type, fixed at its binding, under both engines: a
+  defaulted `const N = 6` is an `I32` at every use. So a suffix written for a
+  defaulted literal changes nothing, and the compiler ascribes only an
+  annotated constant's type (task 5 dropped the `_` positions this bullet
+  first planned; see Findings):
+  - `const P = (1u8, 2)` becomes `(1u8, 2i32)`;
   - `const N = 5` stays `5`;
-  - `const S = "a"` becomes `String :: "a"`.
+  - `const P = (x: square 3, y: 2)` becomes `(x: 9i32, y: 2i32)`: a
+    product's `Lift` writes its names, read from element labels in its
+    header.
 
 ### 4. How values are written
 
@@ -426,10 +427,9 @@ through `MemLayout`.
 
 ### 5. Types
 
-- Decision 3's `_` positions, with the suffix dropped from the literals in
-  them, and decision 10's default. A defaulted NaN keeps `F64.from_bits`, so
-  it becomes an `F64`; list that in Findings if a constant has one.
-- Check that a defaulted constant still takes the type of each use.
+- Decision 10's default: an untyped computed constant is an `I32`.
+- Check that a constant keeps one type, so a use at another type is an
+  error.
 - Test that an annotation mismatch is the type checker's error at the
   initializer.
 - Update `tests/number_literals.rs` and `tests/integer_operations.rs` to
@@ -536,7 +536,7 @@ example against the compiler.
 | 2. `Lift` and its implementations | done | `77c2052c`, `eb734a37` | Quick tier, `--only` the constant inventory's inputs and `tests/lift.rs`: workspace 2409 passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check clean (232 inputs). The expansion gate first showed 44 timeouts: the changed standard library rebuilt its macros cold under every parallel capture. Captured again with the cache warm, it matched 231/232, and the one difference is `std/syntax.sta` gaining `Lift`. Engines: 39/45; the 6 differences are `tests/lift.rs`'s programs, which the interpreter rejects ("does not implement `Lift`"), as decision 1 expects. ``could not be run as compiled code``: 0 inputs. See Findings. |
 | 3. `@derive_lift` and the impl rule | done | `924400d1` | Quick tier, unscoped, since compile-time impls and closures change for every input: workspace 2414 passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check clean (232 inputs). The gate's own capture timed out on 25 inputs, the changed standard library rebuilding its macros cold under parallel captures; captured again with the cache warm, it matched 231/232, the difference `std/syntax.sta` (`@derive_lift`, the syntax-joining helpers). A first run failed `if_and_when_work_in_parse_members`: `Parse`'s members mention syntax, so `Parse` impls had stopped being expanded for check programs; fixed before this run. Engines not run (no `--only`). See Findings. |
 | 4. Constant entries and libraries | done | `61984cf5` | Full tier: workspace 2405 passed, 9 failed; macro-library tests 33 passed, 0 failed; engines: the standard library 45/45, the rest 2037/2080; ``could not be run as compiled code``: 0 inputs. The 43 engine differences: about 10 folded constants spelled `A :: lifted` with suffixes, one pointer-width constant that now folds, one function-valued constant that is now a type error, two that the fixes below cover, and the rest programs the interpreter rejects (`Lift`, splices, step limit against timeout, spans), as decision 1 expects. The expansion gate (188/232) and the closure check (1 input) timed out cold. The 9 failures, all fixed: six tests reading the evaluator's spelling, imports of re-exported names dropped from closures, `coro`/`await` not reaching `std.coroutine`'s types, and two float tests with untyped operands at `F32`, now suffixed by the user's decision. Then the quick tier, unscoped: workspace 2414 passed, 0 failed; macro-library tests 33 passed, 0 failed; closure check clean (232 inputs); the gate timed out on 32 inputs cold, and captured again warm matched 231/232, the difference `std/syntax.sta` (`Lift`, `@derive_lift`). See Findings. |
-| 5. Types | not started | | |
+| 5. Types | done | | Targeted: `tests/number_literals.rs` 13 passed, 0 failed. No quick tier: the task changed only a test and this plan. No compiler change: constants already had one type, so decision 3's `_` positions were dropped, and Phase 10 of the product-packs plan (`11200a69`) gave products their names. See Findings. |
 | 6. The literal fast path | not started | | |
 | 7. Stages, cycles and captures | not started | | |
 | 8. Overflow | not started | | |
@@ -909,3 +909,34 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   library (`Total`); and a warm rebuild that builds nothing and runs the
   entries from the cached libraries. The manifest round-trip test covers a
   `const` key.
+
+### Task 5: types
+
+- **The `_` positions are dropped, by the user's decision.** A constant
+  already has one type, fixed at its binding, under both engines:
+  `const N = 6` used as an `I16` is "expected `I16`, found `I32`". So the
+  `2` of `const P = (1u8, 2)` is an `I32` at every use, and `2i32` means the
+  same. The `_` positions would only have changed spelling. Decision 3 now
+  says so.
+- **Products write their names.** Without an ascription, an unannotated
+  computed product like `(x: square 3, y: 2)` lost its names: `Lift`'s
+  product impls are generic over the elements and couldn't read them. Element
+  labels in implementation headers (`[N]: A`, read with
+  `std.string.__label_text`) let the impls write `(x: 9i32, y: 2i32)`. That
+  work was done first as Phase 10 of the product-packs plan, in `11200a69`,
+  with its own tests in `tests/lift.rs` and `tests/product_packs.rs`.
+- **Decision 10 needed nothing new.** An initializer is type-checked as code
+  (task 4), so an untyped computed integer is an `I32`. A defaulted NaN would
+  be `F64.from_bits`, an `F64`; no constant of task 1's inventory has one
+  (every NaN there is annotated).
+- **An annotation mismatch** is the type checker's ordinary error at the
+  initializer: `const Narrow: I16 = square 3` reports "expected
+  `I32 -> I16`, found `I32 -> I32`" at `square`, as `let` does. The
+  diagnostic's byte range starts one character early, at the space before
+  `square`, and a `let` gives the same range, so that predates this work.
+- **`tests/number_literals.rs` and `tests/integer_operations.rs`** needed no
+  change: no spelling changes in this task, and task 4 already updated them
+  for `A :: lifted`. `number_literals.rs` adds
+  `computed_constants_have_one_type_fixed_at_the_binding`: an untyped
+  computed constant is an `I32` at its uses, a use at `I16` is an error, and
+  the annotation mismatch above, with its line and column.
