@@ -9,6 +9,7 @@ pub(crate) mod check_program;
 mod closure;
 pub(crate) mod compiled_call;
 mod constants;
+mod fast_constants;
 pub(crate) mod lower_quote;
 mod parse;
 mod scan;

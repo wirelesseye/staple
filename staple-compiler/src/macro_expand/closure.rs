@@ -653,6 +653,29 @@ impl ClosureIndex {
         found
     }
 
+    /// The items a dotted value path names from `module`: for one segment, the
+    /// items visible under that name, and otherwise the items the last segment
+    /// names in the namespace the others reach. Unlike [`Self::resolve_ref`],
+    /// a prefix of the path names nothing.
+    pub(super) fn values_named(&self, lookup: &Lookup, module: ModuleId, path: &[String]) -> Vec<ItemId> {
+        let Some((last, prefix)) = path.split_last() else {
+            return Vec::new();
+        };
+        let Some((first, rest)) = prefix.split_first() else {
+            return self
+                .visible_in(lookup, module, last, false)
+                .cloned()
+                .unwrap_or_default();
+        };
+        let mut namespace = Self::namespace(lookup, module, first);
+        for segment in rest {
+            namespace = namespace.and_then(|target| lookup.scopes[target.0].namespaces.get(segment).copied());
+        }
+        namespace
+            .and_then(|target| self.exports[target.0].get(last).cloned())
+            .unwrap_or_default()
+    }
+
     fn resolve_in(
         &self,
         lookup: &Lookup,

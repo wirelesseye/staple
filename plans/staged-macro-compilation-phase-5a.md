@@ -205,12 +205,11 @@ Each value is written in a form that reads back as exactly that value:
 | Integer, `n >= 0` | Decimal with the type's suffix: `255u8`. |
 | Integer, `n < 0` | `0 - (abs n - 1) - 1`, the zero with the suffix: `0i8 - 127 - 1`. |
 | Finite float | The `%.17g` (`F64`) or `%.9g` (`F32`) text the float's `Display` writes, with `.0` added when it has no `.` or exponent, and the suffix: `0.10000000000000001f64`, `2.0f64`, `1.0000000000000001e+300f64`. |
-| Infinity | `1.0f64 / 0.0f64` or `-1.0f64 / 0.0f64`. |
-| NaN, or negative zero | `F64.from_bits Nu64` or `F32.from_bits Nu32`, which keeps a NaN's sign and payload. |
+| NaN, infinity, or negative zero | `F64.from_bits (Nu64)` or `F32.from_bits (Nu32)`, which keeps a NaN's sign and payload. Task 6 moved infinities here from `1.0f64 / 0.0f64`, by the user's decision (see Findings). |
 | `True`, `False`, `None` | The name. |
 | `Char`, `String` | The literal. |
 | `Some`, `Ok` | `Some (x)`, `Ok (x)`. |
-| Products | By position, with their separators, as one flat product: `(1i32, 2i32)`, `(a; b)`, `()`. The ascription gives the names. |
+| Products | With their names and separators, as one flat product: `(x: 1i32, y: 2i32)`, `(a; b)`, `()`. |
 | Sums (`Bool`, `Option`, `Result`, ...) | The alternative the value holds. |
 | A `wrap`/`from` type | Its constructor applied to its contents. |
 
@@ -285,9 +284,13 @@ of:
 - integer `+`, `-` and `*` over these.
 
 The arithmetic is checked at the operands' type at each step, exactly as the
-trapping build (decision 11) would. This covers all 42 of the standard
-library's constants, including the `-127 - 1` minimums, so the standard
-library never builds a constant library.
+trapping build (decision 11) would. Types follow ordinary code: an annotation
+types a bare literal but not an operator's operands, which share a type from a
+suffix or a typed operand, or else have the default type. An initializer the
+type checker would reject is left for the build, which reports it. This
+covers all 42 of the standard library's constants, whose minimums task 6
+wrote as `-127i8 - 1`, so the standard library never builds a constant
+library.
 
 Any other initializer builds. A test runs the fast-path initializers of the
 standard library and the corpus through the build too, and compares the
@@ -537,7 +540,7 @@ example against the compiler.
 | 3. `@derive_lift` and the impl rule | done | `924400d1` | Quick tier, unscoped, since compile-time impls and closures change for every input: workspace 2414 passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check clean (232 inputs). The gate's own capture timed out on 25 inputs, the changed standard library rebuilding its macros cold under parallel captures; captured again with the cache warm, it matched 231/232, the difference `std/syntax.sta` (`@derive_lift`, the syntax-joining helpers). A first run failed `if_and_when_work_in_parse_members`: `Parse`'s members mention syntax, so `Parse` impls had stopped being expanded for check programs; fixed before this run. Engines not run (no `--only`). See Findings. |
 | 4. Constant entries and libraries | done | `61984cf5` | Full tier: workspace 2405 passed, 9 failed; macro-library tests 33 passed, 0 failed; engines: the standard library 45/45, the rest 2037/2080; ``could not be run as compiled code``: 0 inputs. The 43 engine differences: about 10 folded constants spelled `A :: lifted` with suffixes, one pointer-width constant that now folds, one function-valued constant that is now a type error, two that the fixes below cover, and the rest programs the interpreter rejects (`Lift`, splices, step limit against timeout, spans), as decision 1 expects. The expansion gate (188/232) and the closure check (1 input) timed out cold. The 9 failures, all fixed: six tests reading the evaluator's spelling, imports of re-exported names dropped from closures, `coro`/`await` not reaching `std.coroutine`'s types, and two float tests with untyped operands at `F32`, now suffixed by the user's decision. Then the quick tier, unscoped: workspace 2414 passed, 0 failed; macro-library tests 33 passed, 0 failed; closure check clean (232 inputs); the gate timed out on 32 inputs cold, and captured again warm matched 231/232, the difference `std/syntax.sta` (`Lift`, `@derive_lift`). See Findings. |
 | 5. Types | done | `367dd3e3` | Targeted: `tests/number_literals.rs` 13 passed, 0 failed. No quick tier: the task changed only a test and this plan. No compiler change: constants already had one type, so decision 3's `_` positions were dropped, and Phase 10 of the product-packs plan (`11200a69`) gave products their names. See Findings. |
-| 6. The literal fast path | not started | | |
+| 6. The literal fast path | done | | Quick tier: workspace 2453 passed; macro-library 35 passed; closure check clean. Expansion (re-captured warm): 226/232, differing in `std/number/types.sta` and `std/syntax.sta` (this task), `std/string.sta` (labeled implementation headers, newer than the baseline), and `std/rand.sta`, `closures_captures`, `finalizers` (older baseline differences). See Findings. |
 | 7. Stages, cycles and captures | not started | | |
 | 8. Overflow | not started | | |
 | 9. Floats | not started | | |
@@ -940,3 +943,64 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   `computed_constants_have_one_type_fixed_at_the_binding`: an untyped
   computed constant is an `I32` at its uses, a use at `I16` is an error, and
   the annotation mismatch above, with its line and column.
+
+### Task 6: the literal fast path
+
+- **The fold.** `macro_expand/fast_constants.rs` folds a top-level `const`
+  of decision 8's shapes under the compiled engine, with no evaluator and no
+  library, and writes the value back as `Lift` writes it, ascribed the
+  annotation as a built value is. A name or dotted name is followed to the
+  one `const` it names, whose value is folded in turn. An untyped result has
+  its default type, so `const Mode = 0o755` is now written `493i32`. Anything
+  else, including what the type checker should report, is declined and
+  built; only an overflow is reported here, as "constant value `N` does not
+  fit in `T`". `fold_constant` tries the fold first, so every top-level
+  `const` under the compiled engine now goes through it.
+- **Typing follows ordinary code, by the user's decision.** The cross-check
+  found that the first version typed an operator's untyped operands from the
+  annotation, which ordinary code doesn't: `const m: I8 = -127 - 1`,
+  `const m: I64 = -9223372036854775807 - 1` and `const h: F32 = -0.5`
+  folded but failed to build. The fold now declines them, so they get the
+  type checker's error, and folding only ever saves time. The standard
+  library's minimums are written `-127i8 - 1`, `-32767i16 - 1`,
+  `-2147483647i32 - 1` and `-9223372036854775807i64 - 1`.
+  `const Annotated: U8 = 0 - 1` is now "could not infer all trait method
+  arguments" instead of "constant value `-1` does not fit in `U8`".
+- **Infinities go by bits, by the user's decision.** Written as
+  `1.0f32 / 0.0f32`, `F32.Infinity` reached F32's own `/` impl, whose closure
+  needs `Infinity`, a cycle in the standard library. `Lift` and the fold both
+  write an infinity as `F32.from_bits (2139095040u32)`, and `lift_float` lost
+  its `infinite` and `negative` parameters. Decision 4 says so.
+- **`from_bits` moved above the float constants.** `F32.Infinity` is read
+  while `std` initializes (`is_infinite` uses it), and its written
+  `F32.from_bits (…)` came before the `from_bits` def: "binding is read
+  before it is initialized". The evaluator wrote the intrinsic
+  `__f32_from_bits`, which had no such order.
+- **Negation is `0.0 - x`.** The cross-check also caught `-0.0`: ordinary code
+  subtracts from zero, so it is positive zero, and the fold now does the
+  same.
+- **The standard library's constants can't be built.** Their libraries would
+  need the companions that define them: `Infinity`'s needs `is_infinite`,
+  which reads `Infinity`, and `I8`'s `-` isn't available to `I8.Min`'s
+  library. So `STAPLE_CONSTANT_FAST_PATH=off`, which sends constants through
+  the build for the cross-check, leaves the standard library on the fast
+  path, and the cross-check writes its initializers in a user module. With
+  the fast path off, a module's literal constants build as one library.
+- **Cycles still go to the evaluator.** A fold that reaches its own `const`
+  falls back to the evaluator, which reports "recursed too deeply", until
+  task 7 makes it a stage error. With the fast path off, `const x = x + 1`
+  builds and reports "unknown name `x`".
+- **Some type errors move earlier.** A declined initializer builds, so the
+  type checker reports it while the library compiles, during expansion:
+  `F32.Pi + F64.Pi` is "expected `F32`, found `F64`" in place of the
+  evaluator's "operator `+` cannot combine", and `const x: F64 = 1e999` is
+  rejected before the program's own type check.
+- Tests: `staple-cli/tests/compiled_macros.rs` adds
+  `constants_folded_by_the_compiler_have_the_values_their_build_gives`, which
+  runs a program of 64 constants (the standard library's 42 initializers and
+  the corpus's shapes, each float printed as its bits) folded and with the
+  fast path off, and compares the output, and
+  `the_standard_library_builds_no_constant_library`, which checks with an
+  empty cache that no constant entry runs. `fast_constants.rs` has a unit
+  test of the `%g` text. `compiler.rs` and `number_literals.rs` read the new
+  spellings and messages.

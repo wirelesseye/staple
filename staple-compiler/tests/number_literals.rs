@@ -235,7 +235,7 @@ fn compile_time_integer_folds_carry_suffixes() {
     let module = check("const Small = 5u8\nconst Mode = 0o755\n")
         .unwrap_or_else(|errors| panic!("check: {errors:?}"));
     assert_eq!(folded_integer(&module, "Small"), "5u8");
-    assert_eq!(folded_integer(&module, "Mode"), "493");
+    assert_eq!(folded_integer(&module, "Mode"), "493i32");
     check("const Small = 5u8\nlet value: U8 = Small\n")
         .expect("a folded suffixed constant keeps its type");
 }
@@ -279,7 +279,6 @@ fn mixed_or_overflowing_folds_are_rejected() {
     for (source, message) in [
         ("const Big = 255u8 + 1u8\n", "constant value `256` does not fit in `U8`"),
         ("const Under = 0u8 - 1u8\n", "constant value `-1` does not fit in `U8`"),
-        ("const Annotated: U8 = 0 - 1\n", "constant value `-1` does not fit in `U8`"),
         ("const Wide = 0x7F_i8 + 1\n", "constant value `128` does not fit in `I8`"),
         ("const Low = I8.Min - 1\n", "constant value `-129` does not fit in `I8`"),
     ] {
@@ -291,6 +290,12 @@ fn mixed_or_overflowing_folds_are_rejected() {
             "{source}: {diagnostics:?}"
         );
     }
+
+    // As in ordinary code, an annotation doesn't type an operator's operands,
+    // so the untyped ones are `I32`s.
+    assert!(
+        error_message("const Annotated: U8 = 0 - 1\n").contains("could not infer all trait method arguments")
+    );
 
     let diagnostics = check("const Mismatch: I32 = 1u8\n").expect_err("annotation mismatch");
     assert!(

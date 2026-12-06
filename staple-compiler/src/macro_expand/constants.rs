@@ -26,21 +26,19 @@ struct ReadyConstant {
 }
 
 impl MacroExpander {
-    /// Whether compiled code computes the value of `binding`: under the
-    /// compiled engine, a top-level `const` whose initializer is not a literal.
+    /// Whether `binding` gets its value here rather than from the evaluator:
+    /// under the compiled engine, a top-level `const`.
     pub(super) fn computes_constant(&self, binding: &Binding) -> bool {
         compiled_call::compiling()
             && binding.kind == BindingKind::Const
             && self.closure.items.contains_key(&binding.syntax.id)
-            && binding
-                .value
-                .as_ref()
-                .is_some_and(|value| !is_literal_initializer(value))
+            && binding.value.is_some()
     }
 
-    /// Gives the computed `const` `binding` its value. Unless its module is
-    /// already collecting, this builds the library of every `const` of the
-    /// module that hasn't expanded yet.
+    /// Gives the top-level `const` `binding` its value: folded by the
+    /// compiler if it can, and otherwise built. Unless its module is already
+    /// collecting, building it builds the library of every computed `const`
+    /// of the module that hasn't expanded yet.
     pub(super) fn fold_constant(&mut self, module: ModuleId, binding: &mut Binding) {
         let id = binding.syntax.id;
         if let Some(value) = self.constant_values.get(&id) {
@@ -58,6 +56,20 @@ impl MacroExpander {
         if self.ensure_expression_ready(module, value, &span).is_err() {
             self.constant_failures.insert(id);
             return;
+        }
+        match self.fold_constant_here(module, binding) {
+            fast_constants::FastFold::Folded(value) => {
+                self.constant_values.insert(id, value.clone());
+                binding.value = Some(value);
+                return;
+            }
+            fast_constants::FastFold::Failed => {
+                self.constant_failures.insert(id);
+                return;
+            }
+            // Until cycles are stage errors, the evaluator reports them.
+            fast_constants::FastFold::Cycle => return self.evaluate_constant(module, binding),
+            fast_constants::FastFold::Declined => {}
         }
         let pending = PendingConstant {
             module,
@@ -85,8 +97,10 @@ impl MacroExpander {
     }
 
     /// The top-level computed `const` items of `module` other than `except`
-    /// that haven't expanded yet, in the order they are written.
+    /// that haven't expanded yet, in the order they are written. With the
+    /// fast path off, that is every `const`.
     fn unexpanded_constants(&self, module: ModuleId, except: ItemId) -> Vec<ItemId> {
+        let fast = self.fast_path_enabled(module);
         let mut found = self
             .closure
             .items
@@ -102,7 +116,7 @@ impl MacroExpander {
                     matches!(item, Item::Binding(binding)
                         if binding.syntax.id == **id
                             && binding.kind == BindingKind::Const
-                            && binding.value.as_ref().is_some_and(|value| !is_literal_initializer(value)))
+                            && binding.value.as_ref().is_some_and(|value| !fast || !is_literal_initializer(value)))
                 })
             })
             .map(|(id, indexed)| (indexed.position, *id))
@@ -302,7 +316,7 @@ impl MacroExpander {
     }
 
     /// `lifted`, ascribed the type of the `const` when it is annotated.
-    fn ascribe_constant(&mut self, binding: &Binding, lifted: Expression) -> Expression {
+    pub(super) fn ascribe_constant(&mut self, binding: &Binding, lifted: Expression) -> Expression {
         let Some(annotation) = binding.annotation_body() else {
             return lifted;
         };
@@ -370,8 +384,9 @@ impl MacroExpander {
 
 /// Whether `initializer` is made only of literals, `-` on them, a float's
 /// `from_bits` of an integer literal, names of other values, products of
-/// these, and `+`, `-` and `*` over these with no float literal. Such an
-/// initializer is still folded by the evaluator, with no library.
+/// these, and `+`, `-` and `*` over these with no float literal. The compiler
+/// tries to fold such an initializer itself, with no library, and a module's
+/// library leaves it out.
 pub(super) fn is_literal_initializer(initializer: &Expression) -> bool {
     fn names(expression: &Expression) -> bool {
         match expression {

@@ -79,7 +79,7 @@ companion I8 {
     }
 
     /// The smallest value.
-    pub const Min: I8 = -127 - 1
+    pub const Min: I8 = -127i8 - 1
     /// The largest value.
     pub const Max: I8 = 127
     /// The width in bits.
@@ -495,7 +495,7 @@ companion I16 {
     }
 
     /// The smallest value.
-    pub const Min: I16 = -32767 - 1
+    pub const Min: I16 = -32767i16 - 1
     /// The largest value.
     pub const Max: I16 = 32767
     /// The width in bits.
@@ -911,7 +911,7 @@ companion I32 {
     }
 
     /// The smallest value.
-    pub const Min: I32 = -2147483647 - 1
+    pub const Min: I32 = -2147483647i32 - 1
     /// The largest value.
     pub const Max: I32 = 2147483647
     /// The width in bits.
@@ -1327,7 +1327,7 @@ companion I64 {
     }
 
     /// The smallest value.
-    pub const Min: I64 = -9223372036854775807 - 1
+    pub const Min: I64 = -9223372036854775807i64 - 1
     /// The largest value.
     pub const Max: I64 = 9223372036854775807
     /// The width in bits.
@@ -4074,6 +4074,9 @@ companion F32 {
         __f32_mul_add: (F32, F32, F32) -> F32
     }
 
+    /// Reinterprets an unsigned 32-bit pattern as a float.
+    pub def from_bits = bits: U32 => F32 :: __f32_from_bits bits
+
     /// The difference between 1.0 and the next larger representable value.
     pub const Epsilon: F32 = 1.19209290e-7
     /// The smallest finite value (the most negative finite value).
@@ -4092,9 +4095,6 @@ companion F32 {
     pub const Infinity: F32 = from_bits 2139095040
     /// Negative infinity.
     pub const NegInfinity: F32 = from_bits 4286578688
-
-    /// Reinterprets an unsigned 32-bit pattern as a float.
-    pub def from_bits = bits: U32 => F32 :: __f32_from_bits bits
 
     /// Reinterprets a float as its unsigned 32-bit pattern.
     pub def to_bits = value: F32 => U32 :: __f32_to_bits value
@@ -4223,6 +4223,9 @@ companion F64 {
         __f64_mul_add: (F64, F64, F64) -> F64
     }
 
+    /// Reinterprets an unsigned 64-bit pattern as a float.
+    pub def from_bits = bits: U64 => F64 :: __f64_from_bits bits
+
     /// The difference between 1.0 and the next larger representable value.
     pub const Epsilon: F64 = 2.220446049250313e-16
     /// The smallest finite value (the most negative finite value).
@@ -4241,9 +4244,6 @@ companion F64 {
     pub const Infinity: F64 = from_bits 9218868437227405312
     /// Negative infinity.
     pub const NegInfinity: F64 = from_bits 18442240474082181120
-
-    /// Reinterprets an unsigned 64-bit pattern as a float.
-    pub def from_bits = bits: U64 => F64 :: __f64_from_bits bits
 
     /// Reinterprets a float as its unsigned 64-bit pattern.
     pub def to_bits = value: F64 => U64 :: __f64_to_bits value

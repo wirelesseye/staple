@@ -1652,3 +1652,149 @@ fn a_warm_rebuild_builds_no_constant_library() {
     // The libraries are loaded and their entries run instead.
     assert!(second_stats.contains("calls: const Total 1"), "{second_stats}");
 }
+
+/// A program of constants that the compiler folds itself: the standard
+/// library's initializers, written in a user module, and the shapes the
+/// corpus folds. It prints every value, a float as its bits.
+fn fast_path_constants() -> String {
+    let mut constants = String::new();
+    let mut printed = Vec::new();
+    for (ty, min, max, bits) in [
+        ("I8", "-127i8 - 1", "127", 8),
+        ("I16", "-32767i16 - 1", "32767", 16),
+        ("I32", "-2147483647i32 - 1", "2147483647", 32),
+        ("I64", "-9223372036854775807i64 - 1", "9223372036854775807", 64),
+        ("U8", "0", "255", 8),
+        ("U16", "0", "65535", 16),
+        ("U32", "0", "4294967295", 32),
+        ("U64", "0", "18446744073709551615", 64),
+    ] {
+        let name = ty.to_lowercase();
+        constants += &format!(
+            "const {name}_min: {ty} = {min}\nconst {name}_max: {ty} = {max}\nconst {name}_bits: U32 = {bits}\n"
+        );
+        printed.push(format!("${{{name}_min}} ${{{name}_max}} ${{{name}_bits}}"));
+    }
+    for (ty, values) in [
+        (
+            "F32",
+            [
+                "1.19209290e-7",
+                "F32.from_bits 4286578687",
+                "3.40282347e38",
+                "1.17549435e-38",
+                "3.14159265",
+                "2.71828183",
+                "F32.from_bits 2143289344",
+                "F32.from_bits 2139095040",
+                "F32.from_bits 4286578688",
+            ],
+        ),
+        (
+            "F64",
+            [
+                "2.220446049250313e-16",
+                "F64.from_bits 18442240474082181119",
+                "1.7976931348623157e308",
+                "2.2250738585072014e-308",
+                "3.141592653589793",
+                "2.718281828459045",
+                "F64.from_bits 9221120237041090560",
+                "F64.from_bits 9218868437227405312",
+                "F64.from_bits 18442240474082181120",
+            ],
+        ),
+    ] {
+        let mut line = Vec::new();
+        for (index, value) in values.iter().enumerate() {
+            let name = format!("{}_{index}", ty.to_lowercase());
+            constants += &format!("const {name}: {ty} = {value}\n");
+            line.push(format!("${{{ty}.to_bits {name}}}"));
+        }
+        printed.push(line.join(" "));
+    }
+    constants += "\
+const negative: I32 = -7
+const scaled: I32 = -7 * 3
+const Small = 5u8
+const Mode = 0o755
+const Half = 0.5f32
+const min: I8 = I8.Min
+const wide: I64 = I64.Min
+const sum: I32 = 1 + 3
+const Mask = 0xF0u8 + 0b0000_1111u8
+const Low = I8.Min + 1
+const greeting: String = \"hello, const!\"
+const letter = 'q'
+const point: (x: I32, y: I32) = (x: 1 + 1, y: 2 + 2)
+const slots = (a: 1u8; b: 2u16)
+const Max = U8.Max
+const signaling: F64 = F64.from_bits 9218868437227405313
+const narrow_signaling: F32 = F32.from_bits 2139095041
+const negative_zero: F64 = -0.0
+const infinity = F32.Infinity
+const pi = F32.Pi
+const tenth: F64 = 0.1
+const negative_half: F32 = -0.5f32
+";
+    printed.push(
+        "${negative} ${scaled} ${Small} ${Mode} ${F32.to_bits Half} ${min} ${wide} ${sum} ${Mask} ${Low}"
+            .to_owned(),
+    );
+    printed.push(
+        "${greeting} ${letter} ${point.x} ${point.y} ${slots.a} ${slots.b} ${Max}".to_owned(),
+    );
+    printed.push(
+        "${F64.to_bits signaling} ${F32.to_bits narrow_signaling} ${F64.to_bits negative_zero} \
+         ${F32.to_bits infinity} ${F32.to_bits pi} ${F64.to_bits tenth} ${F32.to_bits negative_half}"
+            .to_owned(),
+    );
+    let mut source = format!("use std.io.println\n\n{constants}\n");
+    for line in printed {
+        source += &format!("println \"{line}\"\n");
+    }
+    source
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn constants_folded_by_the_compiler_have_the_values_their_build_gives() {
+    let temp = TempDir::new("fast-path-constants");
+    let pkg = write_package(&temp.0, "fast_path_constants", &fast_path_constants());
+    let (folded, folded_stats) = run_constants(&pkg, &temp.0.join("folded-cache"));
+    assert!(
+        !folded_stats.contains("calls: const"),
+        "the compiler should fold every constant: {folded_stats}"
+    );
+    let built = staple_cmd(&pkg, &temp.0.join("built-cache"))
+        .env("STAPLE_CONSTANT_FAST_PATH", "off")
+        .args(["run", "--macro-engine=compiled", "--stdlib"])
+        .arg(repo_root().join("stdlib"))
+        .output()
+        .unwrap();
+    let built_stats = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "built run failed: {built_stats}");
+    assert!(built_stats.contains("calls: const Mode 1"), "{built_stats}");
+    assert_eq!(String::from_utf8_lossy(&built.stdout), folded);
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn the_standard_library_builds_no_constant_library() {
+    let temp = TempDir::new("standard-library-constants");
+    let pkg = write_package(&temp.0, "standard_library_constants", "pub def main = () => 0\n");
+    // An empty cache, not a copy of the shared one, so the standard library's
+    // macros and constants are all prepared here.
+    let output = Command::new(env!("CARGO_BIN_EXE_staple"))
+        .current_dir(&pkg)
+        .env("XDG_CACHE_HOME", temp.0.join("cache"))
+        .env("STAPLE_MACRO_STATS", "1")
+        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .arg(repo_root().join("stdlib"))
+        .output()
+        .unwrap();
+    let stats = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "check failed: {stats}");
+    assert!(stats.contains("closure libraries built"), "{stats}");
+    assert!(!stats.contains("calls: const"), "{stats}");
+}

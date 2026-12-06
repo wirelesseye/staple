@@ -3374,8 +3374,8 @@ impl Clone SyntaxNode {
 ///
 /// `lift` writes each literal with its type, as a suffix, since an operator's
 /// operands don't take their type from an ascription around them. The
-/// compiler ascribes the constant's whole type to what `lift` returns, which
-/// gives a named or slotted product its names and a sum its type.
+/// compiler ascribes an annotated constant's type to what `lift` returns,
+/// which gives a sum its type.
 pub trait Lift T {
     /// Writes `value` as the syntax of an expression that evaluates to it.
     lift: T -> Expr
@@ -3395,19 +3395,16 @@ def lift_text = text: String => Expr :: match (Parse.parse_all.<Expr> (syntax_fr
 def lift_negative = (magnitude_minus_one: String; suffix: String) => Expr ::
     lift_text ("0" + suffix + " - " + magnitude_minus_one + " - 1")
 
-/// A float. A finite value is a literal that reads back to the same value; an
-/// infinity is a division. A NaN is its bit pattern, which keeps its sign and
-/// payload, and so is negative zero, since negating a literal subtracts it from
-/// zero.
+/// A float. A finite value is a literal that reads back to the same value. A
+/// NaN or an infinity is its bit pattern, which keeps a NaN's sign and payload
+/// and needs no arithmetic, and so is negative zero, since negating a literal
+/// subtracts it from zero.
 @compiled_only
-def lift_float = (text: String; by_bits: Bool; infinite: Bool; negative: Bool; float_type: String; bits: String) => Expr :: {
+def lift_float = (text: String; by_bits: Bool; float_type: String; bits: String) => Expr :: {
     let suffix = if (float_type == "F32") { "f32" } else { "f64" }
     let bits_suffix = if (float_type == "F32") { "u32" } else { "u64" }
     if (by_bits) {
         lift_text (float_type + ".from_bits (" + bits + bits_suffix + ")")
-    } else if (infinite) {
-        let one = if (negative) { "-1.0" } else { "1.0" }
-        lift_text (one + suffix + " / 0.0" + suffix)
     } else if (String.contains text "." || String.contains text "e") {
         lift_text (text + suffix)
     } else {
@@ -3479,9 +3476,7 @@ impl Lift USize { lift = value => lift_text (ToString.to_string value + "usize")
 impl Lift F32 {
     lift = value => lift_float ...(
         ToString.to_string value;
-        F32.is_nan value || F32.to_bits value == 2147483648u32;
-        F32.is_infinite value;
-        value < 0.0;
+        F32.is_nan value || F32.is_infinite value || F32.to_bits value == 2147483648u32;
         "F32";
         ToString.to_string (F32.to_bits value)
     )
@@ -3491,9 +3486,7 @@ impl Lift F32 {
 impl Lift F64 {
     lift = value => lift_float ...(
         ToString.to_string value;
-        F64.is_nan value || F64.to_bits value == 9223372036854775808u64;
-        F64.is_infinite value;
-        value < 0.0;
+        F64.is_nan value || F64.is_infinite value || F64.to_bits value == 9223372036854775808u64;
         "F64";
         ToString.to_string (F64.to_bits value)
     )

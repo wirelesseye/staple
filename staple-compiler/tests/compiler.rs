@@ -13497,8 +13497,9 @@ fn folded_float_constants_read_companions_through_renamed_imports() {
             })
             .unwrap_or_else(|| panic!("binding `{name}` should exist"))
     };
-    // `Real.Pi` names a constant, so the evaluator still folds it.
-    for (name, expected) in [("pi", "3.141592653589793"), ("floored", "2.0f64")] {
+    // `Real.Pi` names a constant, so the compiler folds it, and writes it as
+    // `Lift` does.
+    for (name, expected) in [("pi", "3.1415926535897931f64"), ("floored", "2.0f64")] {
         match unascribed(&value(name)) {
             staple_syntax::Expression::Float(float) => assert_eq!(float.literal, expected),
             other => panic!("expected `{name}` to fold to a literal, found {other:?}"),
@@ -13515,7 +13516,7 @@ fn folded_float_constants_reject_mixed_float_types() {
         ),
         (
             "const mixed = F32.Pi + F64.Pi\n",
-            "operator `+` cannot combine `F32` and `F64`",
+            "expected `F32`, found `F64`",
         ),
     ] {
         let diagnostics = resolve_result(source)
@@ -13650,10 +13651,10 @@ fn folds_const_float_initializers_with_ieee_non_finite_results() {
             })
             .unwrap_or_else(|| panic!("binding `{name}` should exist"))
     };
-    // An infinity is a division, and a NaN its exact bits.
-    assert_eq!(folded_text(&value("infinity")), "1.0f64 / 0.0f64");
+    // An infinity and a NaN are their exact bits.
+    assert_eq!(folded_text(&value("infinity")), "F64.from_bits (9218868437227405312u64)");
     assert_eq!(folded_text(&value("nan")), "F64.from_bits (9221120237041090560u64)");
-    assert_eq!(folded_text(&value("negative_infinity")), "-1.0f64 / 0.0f64");
+    assert_eq!(folded_text(&value("negative_infinity")), "F64.from_bits (18442240474082181120u64)");
 }
 
 #[test]
@@ -13726,11 +13727,14 @@ fn folded_nans_have_the_same_bits_on_every_host() {
 
 #[test]
 fn still_rejects_float_literals_that_overflow() {
-    let resolved =
-        resolve_result("const x: F64 = 1e999\n").expect("the literal should reach the checker");
-    let diagnostics = TypeChecker::new()
-        .check(resolved)
-        .expect_err_diagnostics("an overflowing float literal is still rejected");
+    // The constant is built, so the type checker reports the literal while
+    // its library compiles.
+    let diagnostics = match resolve_result("const x: F64 = 1e999\n") {
+        Ok(resolved) => TypeChecker::new()
+            .check(resolved)
+            .expect_err_diagnostics("an overflowing float literal is still rejected"),
+        Err(diagnostics) => diagnostics,
+    };
     assert!(
         diagnostics
             .iter()
@@ -13769,7 +13773,8 @@ fn rejects_self_referential_const_bindings() {
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.message.contains("recursed too deeply"))
+            .any(|diagnostic| diagnostic.message.contains("recursed too deeply")),
+        "{diagnostics:?}"
     );
 }
 
