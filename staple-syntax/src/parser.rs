@@ -2820,6 +2820,7 @@ impl Grammar {
             TypeElement {
                 syntax: syntax.clone(),
                 name: None,
+                label: false,
                 ty: Type::Product(ProductType {
                     slotted: false,
                     syntax,
@@ -3425,7 +3426,18 @@ impl Grammar {
                     } else {
                         false
                     };
-                    let name = if self.peek() == Some(TokenKind::Identifier)
+                    // `[N]: A` names the element by an implementation parameter.
+                    let label = self.at(TokenKind::LBracket)
+                        && self.peek_n(1) == Some(TokenKind::Identifier)
+                        && self.peek_n(2) == Some(TokenKind::RBracket)
+                        && self.peek_n(3) == Some(TokenKind::Colon);
+                    let name = if label {
+                        self.bump_token();
+                        let name = self.bump_token().expect("peeked identifier").text;
+                        self.bump_token();
+                        self.expect(TokenKind::Colon, "expected `:` after element label")?;
+                        Some(name)
+                    } else if self.peek() == Some(TokenKind::Identifier)
                         && self.peek_n(1) == Some(TokenKind::Colon)
                     {
                         let name = self.bump_token().expect("peeked identifier").text;
@@ -3461,6 +3473,7 @@ impl Grammar {
                             elements.push(TypeElement {
                                 syntax: self.syntax(element_start),
                                 name: None,
+                                label: false,
                                 ty,
                                 default: None,
                                 spread: true,
@@ -3501,6 +3514,7 @@ impl Grammar {
                         elements.push(TypeElement {
                             syntax: self.syntax(element_start),
                             name,
+                            label,
                             ty,
                             default,
                             spread: false,

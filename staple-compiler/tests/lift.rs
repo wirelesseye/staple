@@ -259,6 +259,35 @@ println "${first} ${second} ${third} ${fourth}"
 
 #[cfg(unix)]
 #[test]
+fn lifted_products_write_their_names() {
+    // Each element keeps its name, at any depth and any length, so the text
+    // names itself where no ascription covers it; an ascription with the
+    // same names still checks it.
+    let source = r#"
+use std.syntax.(Expr, Lift)
+use std.io.println
+
+def square = (x: I32) => x * x
+macro lifted_point: () -> Expr = () => Lift.lift (x: square 3, y: 2i32)
+macro lifted_mixed: () -> Expr = () => Lift.lift (
+    1i32, b: 2u8, (c: 3i64; 4i32), d: (inner: 5u8, flag: True),
+)
+macro lifted_slots: () -> Expr = () => Lift.lift (a: 1i32; b: False; 3i64)
+
+let point = lifted_point ()
+println "${point.x} ${point.y}"
+let mixed = lifted_mixed ()
+println "${mixed.0} ${mixed.b} ${mixed.2.c} ${mixed.d.inner} ${mixed.d.flag:?}"
+let slots = lifted_slots ()
+println "${slots.a} ${slots.b:?}"
+let ascribed = (x: I32, y: I32) :: lifted_point ()
+println "${ascribed.x}"
+"#;
+    assert_eq!(run(source), "9 2\n1 2 3 5 True\n1 False\n9\n");
+}
+
+#[cfg(unix)]
+#[test]
 fn lifted_sums_write_the_alternative_they_hold() {
     let source = r#"
 use std.syntax.(Expr, Lift)

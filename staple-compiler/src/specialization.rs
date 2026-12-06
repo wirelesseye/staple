@@ -1615,6 +1615,7 @@ mod tests {
     ) -> CheckedTypeElement {
         CheckedTypeElement {
             name: name.map(str::to_owned),
+            label: None,
             value_type,
             default,
         }
@@ -3123,6 +3124,7 @@ mod tests {
             vec![
                 CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: CheckedType::I32,
                     default: None
                 };

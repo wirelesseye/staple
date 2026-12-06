@@ -4,7 +4,7 @@ use package.buffer.(Buffer, BufferHeader, unsafe_buffer_into_raw)
 use package.char.Char
 
 use package.result.(Result, Ok)
-use package.string.(String, string_from_shared_bytes_unchecked, string_shared_bytes, ToString)
+use package.string.(String, string_from_shared_bytes_unchecked, string_shared_bytes, ToString, __label_text)
 use package.iterator.(Iterator, IntoIterator, FromIterator, IterStep)
 use package.iterator.IterStep.(Done, Yield)
 use package.default.(Default)
@@ -3544,49 +3544,65 @@ impl Lift () { lift = _ => lift_text "()" }
 
 /// The elements of a product with at least two positions, written as `Lift`
 /// writes them and separated as the product separates them, without the
-/// parentheses around them.
+/// parentheses around them. Each element keeps its name, so the text names
+/// itself: `(x: 9i32, y: 2i32)`.
 pub trait LiftElements T {
     lift_elements: T -> Syntax
 }
 
+/// `lifted` as the element `name` names, `name: lifted`, or `lifted` itself
+/// for an unnamed element, whose name is empty.
 @compiled_only
-impl<A, B where Lift A, Lift B> LiftElements (A, B) {
+def lift_element = (name: String, lifted: Expr) => Syntax :: if (name == "") {
+    Splice.splice lifted
+} else {
+    let join = __join_begin (syntax_from_string "")
+    let _ = __join_push (join, syntax_from_string (name + ": "))
+    let _ = __join_push (join, Splice.splice lifted)
+    __join_end (join, 0)
+}
+
+@compiled_only
+impl<NA, NB, A, B where NA <: String, NB <: String, Lift A, Lift B> LiftElements ([NA]: A, [NB]: B) {
     lift_elements = (a, b) => {
-        let first = Lift.lift a
-        let second = Lift.lift b
+        let first = lift_element (__label_text.<NA> (), Lift.lift a)
+        let second = lift_element (__label_text.<NB> (), Lift.lift b)
         quote { $first, $second }
     }
 }
 
 @compiled_only
-impl<A, B, C, T where Lift A, LiftElements (B, C, ...T)> LiftElements (A, B, C, ...T) {
+impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, Lift A, LiftElements ([NB]: B, [NC]: C, ...T)> LiftElements ([NA]: A, [NB]: B, [NC]: C, ...T) {
     lift_elements = (a, ...rest) => {
-        let first = Lift.lift a
+        let first = lift_element (__label_text.<NA> (), Lift.lift a)
         let others = LiftElements.lift_elements rest
         quote { $first, $others }
     }
 }
 
 @compiled_only
-impl<A, B where Lift A, Lift B> LiftElements (A; B) {
+impl<NA, NB, A, B where NA <: String, NB <: String, Lift A, Lift B> LiftElements ([NA]: A; [NB]: B) {
     lift_elements = (a; b) => {
-        let first = Lift.lift a
-        let second = Lift.lift b
+        let first = lift_element (__label_text.<NA> (), Lift.lift a)
+        let second = lift_element (__label_text.<NB> (), Lift.lift b)
         quote { $first; $second }
     }
 }
 
 @compiled_only
-impl<A, B, C, T where Lift A, LiftElements (B; C; ...T)> LiftElements (A; B; C; ...T) {
+impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, Lift A, LiftElements ([NB]: B; [NC]: C; ...T)> LiftElements ([NA]: A; [NB]: B; [NC]: C; ...T) {
     lift_elements = (a; ...rest) => {
-        let first = Lift.lift a
+        let first = lift_element (__label_text.<NA> (), Lift.lift a)
         let others = LiftElements.lift_elements rest
         quote { $first; $others }
     }
 }
 
+// The product impls are labelled too, so their bound on `LiftElements` sees
+// the names.
+
 @compiled_only
-impl<A, B where LiftElements (A, B)> Lift (A, B) {
+impl<NA, NB, A, B where NA <: String, NB <: String, LiftElements ([NA]: A, [NB]: B)> Lift ([NA]: A, [NB]: B) {
     lift = value => {
         let elements = LiftElements.lift_elements value
         parse_quote { ($elements) }
@@ -3594,7 +3610,7 @@ impl<A, B where LiftElements (A, B)> Lift (A, B) {
 }
 
 @compiled_only
-impl<A, B, C, T where LiftElements (A, B, C, ...T)> Lift (A, B, C, ...T) {
+impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, LiftElements ([NA]: A, [NB]: B, [NC]: C, ...T)> Lift ([NA]: A, [NB]: B, [NC]: C, ...T) {
     lift = value => {
         let elements = LiftElements.lift_elements value
         parse_quote { ($elements) }
@@ -3602,7 +3618,7 @@ impl<A, B, C, T where LiftElements (A, B, C, ...T)> Lift (A, B, C, ...T) {
 }
 
 @compiled_only
-impl<A, B where LiftElements (A; B)> Lift (A; B) {
+impl<NA, NB, A, B where NA <: String, NB <: String, LiftElements ([NA]: A; [NB]: B)> Lift ([NA]: A; [NB]: B) {
     lift = value => {
         let elements = LiftElements.lift_elements value
         parse_quote { ($elements) }
@@ -3610,7 +3626,7 @@ impl<A, B where LiftElements (A; B)> Lift (A; B) {
 }
 
 @compiled_only
-impl<A, B, C, T where LiftElements (A; B; C; ...T)> Lift (A; B; C; ...T) {
+impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, LiftElements ([NA]: A; [NB]: B; [NC]: C; ...T)> Lift ([NA]: A; [NB]: B; [NC]: C; ...T) {
     lift = value => {
         let elements = LiftElements.lift_elements value
         parse_quote { ($elements) }

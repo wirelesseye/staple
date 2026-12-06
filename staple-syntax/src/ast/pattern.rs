@@ -88,6 +88,7 @@ impl Pattern {
                 Self::Nominal(_) => None,
                 Self::Splice(_) => None,
             },
+            label: false,
             ty: self.ty(),
             default: None,
             spread: false,

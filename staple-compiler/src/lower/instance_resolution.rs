@@ -105,7 +105,7 @@ impl RelevantParameters {
 /// The name a diagnostic shows for a lowered function. Implementation members
 /// and trait defaults are mangled (`impl.<…>.member`, hex-encoded); they are
 /// shown by their member name.
-fn source_function_name(name: &str) -> String {
+pub(crate) fn source_function_name(name: &str) -> String {
     let decoded = name
         .strip_prefix("operator.")
         .filter(|encoded| encoded.len() % 2 == 0)
@@ -402,6 +402,9 @@ pub(super) fn collect_referenced_parameters(
         }
         CheckedType::Product(product) => {
             for run in &product.runs {
+                if let Some(label) = &run.element.label {
+                    out.insert(label.id);
+                }
                 collect_referenced_parameters(&run.element.value_type, out);
                 if let crate::RunCount::Symbolic(count) = &run.count {
                     collect_referenced_parameters(count, out);
@@ -3241,6 +3244,9 @@ impl<'a> ParameterCollector<'a> {
             }
             CheckedType::Product(product) => {
                 for run in &product.runs {
+                    if let Some(label) = &run.element.label {
+                        self.relevant.notice_type(label.id, &label.name);
+                    }
                     self.collect_type(&run.element.value_type);
                     if let crate::RunCount::Symbolic(count) = &run.count {
                         self.collect_type(count);
@@ -5501,11 +5507,13 @@ mod tests {
             vec![
                 CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: CheckedType::I32,
                     default: None,
                 },
                 CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: CheckedType::I32,
                     default: None,
                 },

@@ -60,7 +60,11 @@ impl fmt::Display for Type {
                     if element.spread {
                         formatter.write_str("...")?;
                     } else if let Some(name) = &element.name {
-                        write!(formatter, "{name}: ")?;
+                        if element.label {
+                            write!(formatter, "[{name}]: ")?;
+                        } else {
+                            write!(formatter, "{name}: ")?;
+                        }
                     }
                     write!(formatter, "{}", element.ty)?;
                 }
@@ -201,7 +205,13 @@ fn format_mutable_parameter(
             result.push_str("move ");
         }
         if let Some(name) = &element.name {
-            result.push_str(name);
+            if element.label {
+                result.push('[');
+                result.push_str(name);
+                result.push(']');
+            } else {
+                result.push_str(name);
+            }
             result.push_str(": ");
         }
         result.push_str(&element.ty.to_string());
@@ -343,6 +353,9 @@ pub struct ProductType {
 pub struct TypeElement {
     pub syntax: Syntax,
     pub name: Option<String>,
+    /// Whether `name` is a label, `[N]: A`: an implementation parameter
+    /// bounded `<: String` that binds the name of the element it matches.
+    pub label: bool,
     pub ty: Type,
     pub default: Option<Box<super::Expression>>,
     pub spread: bool,

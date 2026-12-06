@@ -2976,6 +2976,8 @@ impl NameResolver {
                 "__ident_type_spelling",
                 IntrinsicFunction::SyntaxIdentSpelling,
             ),
+            // The same reading of a string literal type, for element labels.
+            ("std.string", "__label_text", IntrinsicFunction::SyntaxIdentSpelling),
             (
                 "std.syntax",
                 "__ident_spelling_value",
@@ -7162,6 +7164,19 @@ impl NameResolver {
             Type::Product(product) => {
                 let defaults_allowed = self.field_default_products.contains(&product.syntax.id);
                 for element in &product.elements {
+                    if element.label
+                        && let Some(name) = &element.name
+                    {
+                        match self.lookup_type_parameter(name) {
+                            Some(id) => {
+                                self.type_parameters.insert(element.syntax.id, id);
+                            }
+                            None => self.diagnostics.push(Diagnostic::new(
+                                element.syntax.span.clone(),
+                                format!("unknown type parameter `{name}` in element label"),
+                            )),
+                        }
+                    }
                     self.resolve_type_with(&element.ty, strict);
                     if let Some(default) = &element.default {
                         if !defaults_allowed {

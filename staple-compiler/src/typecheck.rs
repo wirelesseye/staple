@@ -392,6 +392,7 @@ impl CheckedSchemeParameter {
                     .iter()
                     .map(|parameter| CheckedTypeElement {
                         name: None,
+                        label: None,
                         value_type: parameter.substitution_pattern(),
                         default: None,
                     })
@@ -836,6 +837,7 @@ impl CheckedType {
                     .map(|run| CheckedTypeRun {
                         element: CheckedTypeElement {
                             name: run.element.name,
+                            label: run.element.label,
                             value_type: run.element.value_type.strip_aliases(),
                             default: run.element.default,
                         },
@@ -1123,6 +1125,7 @@ fn compact_type_template(value_type: CheckedType) -> CheckedType {
                 .map(|run| CheckedTypeRun {
                     element: CheckedTypeElement {
                         name: run.element.name,
+                        label: run.element.label,
                         value_type: compact_type_template(run.element.value_type),
                         default: None,
                     },
@@ -1252,6 +1255,10 @@ pub enum RunCount {
 #[derive(Debug, Clone)]
 pub struct CheckedTypeElement {
     pub name: Option<String>,
+    /// The implementation parameter, bounded `<: String`, that names this
+    /// element in an implementation header: `[N]` in `([N]: A, ...T)`.
+    /// Substituting the parameter turns it into `name`.
+    pub label: Option<CheckedLabel>,
     pub value_type: CheckedType,
     /// Contextual construction metadata; deliberately excluded from type equality.
     pub default: Option<Expression>,
@@ -1302,7 +1309,41 @@ impl CheckedJuxtaposedCallPlan {
 
 impl PartialEq for CheckedTypeElement {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && types_equivalent(&self.value_type, &other.value_type)
+        self.name == other.name
+            && self.label.as_ref().map(|label| label.id) == other.label.as_ref().map(|label| label.id)
+            && types_equivalent(&self.value_type, &other.value_type)
+    }
+}
+
+/// An element label of an implementation header.
+#[derive(Debug, Clone)]
+pub struct CheckedLabel {
+    pub id: TypeParameterId,
+    pub name: String,
+}
+
+impl CheckedTypeElement {
+    /// This element with its label replaced by the name `substitutions` gives
+    /// the label's parameter: the literal string, or no name for `""`.
+    pub(crate) fn with_label_substituted(mut self, substitutions: &HashMap<TypeParameterId, CheckedType>) -> Self {
+        if let Some(label) = &self.label
+            && let Some(value) = substitutions.get(&label.id)
+        {
+            match value.desugared() {
+                CheckedType::StringLiteralSet(values) if values.len() == 1 => {
+                    self.name = (!values[0].is_empty()).then(|| values[0].clone());
+                    self.label = None;
+                }
+                CheckedType::Parameter { id, name, .. } => {
+                    self.label = Some(CheckedLabel {
+                        id: *id,
+                        name: name.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        self
     }
 }
 
@@ -1351,6 +1392,7 @@ impl CheckedProductType {
                 product.spreads,
                 vec![CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: single,
                     default: None,
                 }],
@@ -2181,7 +2223,9 @@ impl fmt::Display for CheckedType {
                     if product.spreads.contains(&index) {
                         formatter.write_str("...")?;
                     }
-                    if let Some(name) = &run.element.name {
+                    if let Some(label) = &run.element.label {
+                        write!(formatter, "[{}]: ", label.name)?;
+                    } else if let Some(name) = &run.element.name {
                         write!(formatter, "{name}: ")?;
                     }
                     let needs_parens = matches!(
@@ -2630,7 +2674,12 @@ pub(crate) fn copy_answer_key(value_type: &CheckedType, key: &mut String) -> boo
                 product.slotted, product.spreads, product.variadic
             );
             for run in &product.runs {
-                let _ = write!(key, "{:?}:", run.element.name);
+                let _ = write!(
+                    key,
+                    "{:?}{:?}:",
+                    run.element.name,
+                    run.element.label.as_ref().map(|label| label.id)
+                );
                 match &run.count {
                     RunCount::Fixed(count) => {
                         let _ = write!(key, "{count}x");
@@ -4497,6 +4546,9 @@ pub struct TypeChecker {
     /// bare `T` resolves to `(...T)` in its header's kind (see
     /// `collect_pack_parameters`).
     pack_parameters: Arc<HashMap<TypeParameterId, bool>>,
+    /// The header products of trait implementations, the only products whose
+    /// elements may be labelled `[N]: A` (see `collect_label_parameters`).
+    labelled_header_products: Arc<HashSet<SyntaxId>>,
     /// Field defaults met while top-level bindings were still unseeded, with
     /// their field types. A default may name a global, which has no type
     /// until then, so these are checked once seeding finishes.
@@ -4863,6 +4915,7 @@ impl TypeChecker {
         self.string_formatting.formatter_write = standard_formatter_function(&module, "write");
         self.string_formatting.formatter_finish = standard_formatter_function(&module, "finish");
         self.collect_pack_parameters(&module);
+        self.collect_label_parameters(&module);
         self.collect_type_declarations(&module);
         self.collect_string_representation(&module);
         self.collect_traits(&module);
@@ -5888,6 +5941,60 @@ impl TypeChecker {
         self.pack_parameters = Arc::new(packs);
     }
 
+    /// Records the header products whose elements may carry labels, and
+    /// checks each label: it names a parameter of its implementation,
+    /// bounded `<: String`, that the header uses nowhere else.
+    fn collect_label_parameters(&mut self, module: &ResolvedModule) {
+        let mut products = HashSet::new();
+        for implementation in module.trait_implementations() {
+            let header = implementation.arguments.iter().map(|argument| (argument, true));
+            // A bound on the rest, as `Describe ([NB]: B, [NC]: C, ...T)`,
+            // passes the rest's names on.
+            let bounds = implementation
+                .trait_bounds
+                .iter()
+                .flat_map(|bound| bound.arguments.iter().map(|argument| (argument, false)));
+            for (argument, in_header) in header.chain(bounds) {
+                let Type::Product(product) = argument else {
+                    continue;
+                };
+                products.insert(product.syntax.id);
+                for element in product.elements.iter().filter(|element| element.label) {
+                    let Some(id) = module.type_parameter_for(element.syntax.id) else {
+                        continue;
+                    };
+                    let name = element.name.as_deref().unwrap_or_default();
+                    let bounded = implementation.subtype_bounds.iter().any(|bound| {
+                        module.type_parameter_for(bound.parameter.syntax.id) == Some(id)
+                            && matches!(&bound.supertype, Type::Named(named) if named.namespace.is_none() && named.name == "String")
+                    });
+                    let message = if !implementation.parameters.contains(&id) {
+                        Some(format!("element label `{name}` must be a parameter of this implementation"))
+                    } else if !bounded {
+                        Some(format!("element label `{name}` must be bounded `{name} <: String`"))
+                    } else if in_header
+                        && implementation
+                            .arguments
+                            .iter()
+                            .any(|argument| type_mentions_parameter(module, argument, id))
+                        || product.elements.iter().filter(|other| {
+                            other.label && module.type_parameter_for(other.syntax.id) == Some(id)
+                        }).count() > 1
+                    {
+                        Some(format!("element label `{name}` can only name one element of the header"))
+                    } else {
+                        None
+                    };
+                    if let Some(message) = message {
+                        self.diagnostics
+                            .push(Diagnostic::new(element.syntax.span.clone(), message));
+                    }
+                }
+            }
+        }
+        self.labelled_header_products = Arc::new(products);
+    }
+
     fn collect_trait_implementations(&mut self, module: &ResolvedModule) {
         // Canonical header of each collected implementation, index-aligned with
         // `self.trait_implementations`. Every new header is compared against all
@@ -6821,6 +6928,7 @@ impl TypeChecker {
                         .cloned()
                         .map(|value_type| CheckedTypeElement {
                             name: None,
+                            label: None,
                             value_type,
                             default: None,
                         })
@@ -7939,6 +8047,7 @@ impl TypeChecker {
                         .iter()
                         .map(|element| CheckedTypeElement {
                             name: None,
+                            label: None,
                             value_type: self.checked_type_parameter_pattern(module, element),
                             default: None,
                         })
@@ -8070,11 +8179,13 @@ impl TypeChecker {
                                 vec![
                                     CheckedTypeElement {
                                         name: None,
+                                        label: None,
                                         value_type: integer.clone(),
                                         default: None,
                                     },
                                     CheckedTypeElement {
                                         name: None,
+                                        label: None,
                                         value_type: integer.clone(),
                                         default: None,
                                     },
@@ -8108,11 +8219,13 @@ impl TypeChecker {
                             vec![
                                 CheckedTypeElement {
                                     name: None,
+                                    label: None,
                                     value_type: first,
                                     default: None,
                                 },
                                 CheckedTypeElement {
                                     name: None,
+                                    label: None,
                                     value_type: second,
                                     default: None,
                                 },
@@ -8171,11 +8284,13 @@ impl TypeChecker {
                                 vec![
                                     CheckedTypeElement {
                                         name: None,
+                                        label: None,
                                         value_type: integer.clone(),
                                         default: None,
                                     },
                                     CheckedTypeElement {
                                         name: None,
+                                        label: None,
                                         value_type: CheckedType::U32,
                                         default: None,
                                     },
@@ -8210,11 +8325,13 @@ impl TypeChecker {
                                 vec![
                                     CheckedTypeElement {
                                         name: None,
+                                        label: None,
                                         value_type: integer.clone(),
                                         default: None,
                                     },
                                     CheckedTypeElement {
                                         name: None,
+                                        label: None,
                                         value_type: integer,
                                         default: None,
                                     },
@@ -8239,11 +8356,13 @@ impl TypeChecker {
                                 vec![
                                     CheckedTypeElement {
                                         name: None,
+                                        label: None,
                                         value_type: float.clone(),
                                         default: None,
                                     },
                                     CheckedTypeElement {
                                         name: None,
+                                        label: None,
                                         value_type: float.clone(),
                                         default: None,
                                     },
@@ -8280,6 +8399,7 @@ impl TypeChecker {
                                     .into_iter()
                                     .map(|value_type| CheckedTypeElement {
                                         name: None,
+                                        label: None,
                                         value_type,
                                         default: None,
                                     })
@@ -8336,11 +8456,13 @@ impl TypeChecker {
                                 vec![
                                     CheckedTypeElement {
                                         name: None,
+                                        label: None,
                                         value_type: float.clone(),
                                         default: None,
                                     },
                                     CheckedTypeElement {
                                         name: None,
+                                        label: None,
                                         value_type: float,
                                         default: None,
                                     },
@@ -8379,11 +8501,13 @@ impl TypeChecker {
                         vec![
                             CheckedTypeElement {
                                 name: None,
+                                label: None,
                                 value_type: CheckedType::String,
                                 default: None,
                             },
                             CheckedTypeElement {
                                 name: None,
+                                label: None,
                                 value_type: CheckedType::String,
                                 default: None,
                             },
@@ -12415,6 +12539,7 @@ impl TypeChecker {
                     match merge_types(value_type.clone(), expected_element.value_type.clone()) {
                         Some(merged) => elements.push(CheckedTypeElement {
                             name: Some(name),
+                            label: None,
                             value_type: merged,
                             default: None,
                         }),
@@ -12555,6 +12680,7 @@ impl TypeChecker {
             } else {
                 vec![CheckedTypeElement {
                     name: element.name.clone(),
+                    label: None,
                     value_type,
                     default: None,
                 }]
@@ -13386,6 +13512,7 @@ impl TypeChecker {
                         runs.push(CheckedTypeRun {
                             element: CheckedTypeElement {
                                 name: element.name.clone(),
+                                label: None,
                                 value_type,
                                 default: None,
                             },
@@ -13858,6 +13985,7 @@ impl TypeChecker {
                                                 )
                                                 .map(|(element, parameter)| CheckedTypeElement {
                                                     name: element.name.clone(),
+                                                    label: None,
                                                     default: None,
                                                     value_type: erase_type_parameters(
                                                         &parameter.value_type,
@@ -13905,6 +14033,7 @@ impl TypeChecker {
                                 .cloned()
                                 .map(|value_type| CheckedTypeElement {
                                     name: None,
+                                    label: None,
                                     value_type,
                                     default: None,
                                 })
@@ -15094,6 +15223,7 @@ impl TypeChecker {
                                         .zip(product.iter_positions())
                                         .map(|(element, slot)| CheckedTypeElement {
                                             name: element.name.clone(),
+                                            label: None,
                                             default: None,
                                             value_type: erase_call_parameter(
                                                 &slot.value_type,
@@ -18451,6 +18581,7 @@ impl TypeChecker {
             .zip(element_types)
             .map(|(element, value_type)| CheckedTypeElement {
                 name: element.name.clone(),
+                label: None,
                 value_type,
                 default: None,
             })
@@ -20687,6 +20818,7 @@ impl TypeChecker {
                 CheckedType::Product(product) => product.iter_positions().cloned().collect(),
                 value_type => vec![CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: value_type.clone(),
                     default: None,
                 }],
@@ -22161,6 +22293,7 @@ impl TypeChecker {
                             runs.push(CheckedTypeRun {
                                 element: CheckedTypeElement {
                                     name: None,
+                                    label: None,
                                     value_type,
                                     default: None,
                                 },
@@ -22194,6 +22327,7 @@ impl TypeChecker {
                         runs.push(CheckedTypeRun {
                             element: CheckedTypeElement {
                                 name: None,
+                                label: None,
                                 value_type,
                                 default: None,
                             },
@@ -22207,7 +22341,23 @@ impl TypeChecker {
                     )),
                 }
             } else {
+                let label = if element.label {
+                    let parameter = module.type_parameter_for(element.syntax.id);
+                    if !self.labelled_header_products.contains(&product.syntax.id) {
+                        self.diagnostics.push(Diagnostic::new(
+                            element.syntax.span.clone(),
+                            "an element label is only allowed in an implementation header's product",
+                        ));
+                    }
+                    parameter.map(|id| CheckedLabel {
+                        id,
+                        name: element.name.clone().unwrap_or_default(),
+                    })
+                } else {
+                    None
+                };
                 if let Some(name) = &element.name
+                    && !element.label
                     && !names.insert(name.clone())
                 {
                     self.diagnostics.push(Diagnostic::new(
@@ -22238,7 +22388,8 @@ impl TypeChecker {
                 }
                 runs.push(CheckedTypeRun {
                     element: CheckedTypeElement {
-                        name: element.name.clone(),
+                        name: if element.label { None } else { element.name.clone() },
+                        label,
                         value_type,
                         default: element.default.as_deref().cloned(),
                     },
@@ -23043,6 +23194,7 @@ fn merge_product_runs(
     ) -> Option<CheckedTypeElement> {
         Some(CheckedTypeElement {
             name: expected.name.clone().or(actual.name.clone()),
+            label: None,
             value_type: merge_types(actual.value_type.clone(), expected.value_type.clone())?,
             default: expected.default.clone().or(actual.default.clone()),
         })
@@ -23959,9 +24111,11 @@ pub(crate) fn substitute_type(
             for (index, run) in product.runs.into_iter().enumerate() {
                 let element = CheckedTypeElement {
                     name: run.element.name,
+                    label: run.element.label,
                     value_type: substitute_type(run.element.value_type, substitutions),
                     default: run.element.default,
-                };
+                }
+                .with_label_substituted(substitutions);
                 let count = match run.count {
                     RunCount::Fixed(count) => RunCount::Fixed(count),
                     RunCount::Symbolic(count) => {
@@ -23991,6 +24145,7 @@ pub(crate) fn substitute_type(
                             result.runs.push(CheckedTypeRun {
                                 element: CheckedTypeElement {
                                     name: None,
+                                    label: None,
                                     value_type,
                                     default: None,
                                 },
@@ -24212,6 +24367,7 @@ fn erase_type_parameters_in(
                 .map(|run| CheckedTypeRun {
                     element: CheckedTypeElement {
                         name: run.element.name.clone(),
+                        label: run.element.label.clone(),
                         value_type: erase_type_parameters_in(&run.element.value_type, solvable),
                         default: run.element.default.clone(),
                     },
@@ -24321,7 +24477,8 @@ pub(crate) fn contains_type_parameter(value_type: &CheckedType) -> bool {
 
         CheckedType::Opaque { arguments, .. } => arguments.iter().any(contains_type_parameter),
         CheckedType::Product(product) => product.runs.iter().any(|run| {
-            contains_type_parameter(&run.element.value_type)
+            run.element.label.is_some()
+                || contains_type_parameter(&run.element.value_type)
                 || matches!(&run.count, RunCount::Symbolic(count) if contains_type_parameter(count))
         }),
         CheckedType::Function(function) => {
@@ -24474,6 +24631,9 @@ pub(crate) fn type_parameter_ids(value_type: &CheckedType) -> HashSet<TypeParame
             }
             CheckedType::Product(product) => {
                 for run in &product.runs {
+                    if let Some(label) = &run.element.label {
+                        ids.insert(label.id);
+                    }
                     collect(&run.element.value_type, ids);
                     if let RunCount::Symbolic(count) = &run.count {
                         collect(count, ids);
@@ -24992,6 +25152,35 @@ fn unify_equality_types(
     }
 }
 
+/// Whether the source type `ty` names the type parameter `id`.
+fn type_mentions_parameter(module: &ResolvedModule, ty: &Type, id: TypeParameterId) -> bool {
+    match ty {
+        Type::Named(named) => module.type_parameter_for(named.syntax.id) == Some(id),
+        Type::Product(product) => product
+            .elements
+            .iter()
+            .any(|element| type_mentions_parameter(module, &element.ty, id)),
+        Type::Sum(sum) => sum
+            .alternatives
+            .iter()
+            .any(|alternative| type_mentions_parameter(module, alternative, id)),
+        Type::Function(function) => {
+            type_mentions_parameter(module, &function.parameter, id)
+                || type_mentions_parameter(module, &function.result, id)
+        }
+        Type::Forall(forall) => type_mentions_parameter(module, &forall.body, id),
+        Type::Application(application) => {
+            type_mentions_parameter(module, &application.callee, id)
+                || type_mentions_parameter(module, &application.argument, id)
+        }
+        Type::Array(array) => {
+            type_mentions_parameter(module, &array.element, id)
+                || type_mentions_parameter(module, &array.count, id)
+        }
+        _ => false,
+    }
+}
+
 fn unify_impl_headers(
     left: &CheckedType,
     right: &CheckedType,
@@ -25372,6 +25561,9 @@ fn sized_type_parameter_ids(value_type: &CheckedType) -> HashSet<TypeParameterId
             }
             CheckedType::Product(product) => {
                 for run in &product.runs {
+                    if let Some(label) = &run.element.label {
+                        ids.insert(label.id);
+                    }
                     collect(&run.element.value_type, ids);
                     if let RunCount::Symbolic(count) = &run.count {
                         collect(count, ids);
@@ -25531,7 +25723,8 @@ fn consume_fixed_run_positions(
             &element.value_type,
             &run.element.value_type,
             substitutions,
-        ) {
+        ) || !infer_element_label(element, &run.element, substitutions)
+        {
             return None;
         }
         let take = remaining.min(available);
@@ -25544,6 +25737,34 @@ fn consume_fixed_run_positions(
         }
     }
     (remaining == 0).then_some(rest)
+}
+
+/// Binds the label of a header element `template`, if it has one, to the
+/// name of the position `actual` it matches: the name as a string literal
+/// type, `""` for an unnamed position, or the label of another header.
+fn infer_element_label(
+    template: &CheckedTypeElement,
+    actual: &CheckedTypeElement,
+    substitutions: &mut HashMap<TypeParameterId, CheckedType>,
+) -> bool {
+    let Some(label) = &template.label else {
+        return true;
+    };
+    let value = match &actual.label {
+        Some(actual) => CheckedType::Parameter {
+            id: actual.id,
+            name: actual.name.clone(),
+            sized: true,
+        },
+        None => CheckedType::StringLiteralSet(vec![actual.name.clone().unwrap_or_default()]),
+    };
+    match substitutions.get(&label.id) {
+        Some(existing) => types_equivalent(existing, &value),
+        None => {
+            substitutions.insert(label.id, value);
+            true
+        }
+    }
 }
 
 fn infer_product_runs(
@@ -25697,6 +25918,7 @@ fn infer_rest_product(
                         &actual.element.value_type,
                         &mut trial,
                     )
+                    && infer_element_label(&template.element, &actual.element, &mut trial)
             });
         if matches {
             *substitutions = trial;
@@ -25883,6 +26105,7 @@ fn infer_type_parameters_mode(
                         runs: vec![CheckedTypeRun {
                             element: CheckedTypeElement {
                                 name: None,
+                                label: None,
                                 value_type: actual.clone(),
                                 default: None,
                             },
@@ -26459,6 +26682,7 @@ fn pack_product(parameter: CheckedType, slotted: bool) -> CheckedType {
         spreads: vec![0],
         runs: vec![CheckedTypeRun::fixed(CheckedTypeElement {
             name: None,
+            label: None,
             value_type: parameter,
             default: None,
         })],
@@ -26535,6 +26759,7 @@ pub(crate) fn normalize_checked_product_runs(product: CheckedProductType) -> Che
             Vec::new(),
             vec![CheckedTypeElement {
                 name: None,
+                label: None,
                 value_type: element,
                 default: None,
             }],
@@ -26623,6 +26848,7 @@ fn symbolic_array_product(element: CheckedType, count: RunCount) -> CheckedProdu
         runs: vec![CheckedTypeRun {
             element: CheckedTypeElement {
                 name: None,
+                label: None,
                 value_type: element,
                 default: None,
             },
@@ -27801,11 +28027,13 @@ pub(crate) fn structural_trait_arguments(
             vec![
                 CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: source.clone(),
                     default: None,
                 },
                 CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: CheckedType::USize,
                     default: None,
                 },
@@ -28348,6 +28576,7 @@ mod opaque_sizedness_tests {
             (0..2)
                 .map(|_| CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: parameter(0),
                     default: None,
                 })
@@ -28484,11 +28713,13 @@ mod opaque_sizedness_tests {
             vec![
                 CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: parameter,
                     default: None,
                 },
                 CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: scheme,
                     default: None,
                 },
@@ -28904,6 +29135,7 @@ mod slotted_product_tests {
     ) -> CheckedTypeElement {
         CheckedTypeElement {
             name: name.map(str::to_owned),
+            label: None,
             value_type,
             default,
         }
@@ -28914,6 +29146,7 @@ mod slotted_product_tests {
             vec![
                 CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: CheckedType::I32,
                     default: None
                 };
@@ -28938,6 +29171,7 @@ mod slotted_product_tests {
                 vec![0],
                 vec![CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: parameter.clone(),
                     default: None,
                 }],
@@ -28981,6 +29215,7 @@ mod slotted_product_tests {
                 vec![
                     CheckedTypeElement {
                         name: None,
+                        label: None,
                         value_type: CheckedType::Parameter {
                             id,
                             name: "P".into(),
@@ -28990,11 +29225,13 @@ mod slotted_product_tests {
                     },
                     CheckedTypeElement {
                         name: None,
+                        label: None,
                         value_type: CheckedType::I32,
                         default: None,
                     },
                     CheckedTypeElement {
                         name: None,
+                        label: None,
                         value_type: CheckedType::String,
                         default: None,
                     },
@@ -29275,6 +29512,7 @@ mod slotted_product_tests {
     fn singleton_slots_normalize_without_retaining_the_slot_name() {
         let element = CheckedTypeElement {
             name: Some("slot".into()),
+            label: None,
             value_type: CheckedType::I32,
             default: None,
         };

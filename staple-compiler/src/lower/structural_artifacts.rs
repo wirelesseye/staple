@@ -1019,11 +1019,13 @@ fn structural_into_iterator_body(
         vec![
             CheckedTypeElement {
                 name: None,
+                label: None,
                 value_type: source.clone(),
                 default: None,
             },
             CheckedTypeElement {
                 name: None,
+                label: None,
                 value_type: CheckedType::USize,
                 default: None,
             },
@@ -1077,11 +1079,13 @@ fn structural_next_body(
         vec![
             CheckedTypeElement {
                 name: None,
+                label: None,
                 value_type: item.clone(),
                 default: None,
             },
             CheckedTypeElement {
                 name: None,
+                label: None,
                 value_type: iterator.clone(),
                 default: None,
             },
@@ -1188,6 +1192,7 @@ fn build_product(parameters: &[CheckedType], variadic: bool) -> CheckedType {
                 .iter()
                 .map(|value_type| CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: value_type.clone(),
                     default: None,
                 })
@@ -1258,6 +1263,7 @@ mod tests {
                 .iter()
                 .map(|value_type| CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: value_type.clone(),
                     default: None,
                 })

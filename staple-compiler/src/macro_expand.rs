@@ -15547,6 +15547,7 @@ fn type_parameter_pattern_type(parameter: &staple_syntax::TypeParameterPattern) 
                     .map(|element| staple_syntax::TypeElement {
                         syntax: element.syntax().clone(),
                         name: None,
+                        label: false,
                         ty: type_parameter_pattern_type(element),
                         default: None,
                         spread: false,
@@ -16246,6 +16247,7 @@ fn substitute_type(
                         Some(staple_syntax::TypeElement {
                             syntax: identifier.syntax.clone(),
                             name: None,
+                            label: false,
                             ty: Type::Named(staple_syntax::NamedType {
                                 syntax: identifier.syntax,
                                 namespace: None,

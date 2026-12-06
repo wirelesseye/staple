@@ -6625,6 +6625,7 @@ impl LoweredProgram {
                     Vec::new(),
                     vec![crate::CheckedTypeElement {
                         name: element.name.clone(),
+                        label: None,
                         value_type,
                         default: None,
                     }],
@@ -6668,6 +6669,7 @@ impl LoweredProgram {
                     .unwrap_or(CheckedType::Never);
                 elements.push(crate::CheckedTypeElement {
                     name: element.name.clone(),
+                    label: None,
                     value_type,
                     default: None,
                 });
@@ -16308,7 +16310,8 @@ pub enum PlannedArtifactFamily {
 
 impl LoweredModule {
     /// Planned emitted names for every instance of a named source template.
-    /// A bare source name also selects module-qualified templates.
+    /// A bare source name also selects module-qualified templates and
+    /// implementation members of that name.
     #[doc(hidden)]
     pub fn planned_instance_names(&self, template: &str) -> Vec<String> {
         self.program
@@ -16321,6 +16324,9 @@ impl LoweredModule {
                     .filter(|function| {
                         function.name == template
                             || function.name.ends_with(&format!(".{template}"))
+                            || (function.name.starts_with("operator.")
+                                && instance_resolution::source_function_name(&function.name)
+                                    == template)
                     })
                     .map(|_| instance.name.clone())
             })

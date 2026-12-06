@@ -52,6 +52,13 @@ extern "staple-intrinsic" {
     __string_add: (String, String) -> String
 }
 
+pub extern "staple-intrinsic" {
+    /// The text of the string literal type `Label`, such as the name an
+    /// element label `[N]: A` of an implementation header binds: `"x"` for
+    /// an element named `x`, and `""` for an unnamed one or for `String`.
+    __label_text: <Label> () -> String
+}
+
 /// Converts a value to its string representation.
 pub trait ToString T {
     /// Converts this value to a string.

@@ -589,6 +589,7 @@ fn one_element_packs(
                         runs: vec![crate::CheckedTypeRun {
                             element: crate::CheckedTypeElement {
                                 name: None,
+                                label: None,
                                 value_type: CheckedType::Parameter {
                                     id: *id,
                                     name: String::new(),
@@ -1025,6 +1026,7 @@ impl<'a> BodyCloner<'a> {
                         Vec::new(),
                         vec![crate::CheckedTypeElement {
                             name: None,
+                            label: None,
                             value_type: element,
                             default: None,
                         }],
@@ -1039,9 +1041,11 @@ impl<'a> BodyCloner<'a> {
             .map(|run| crate::CheckedTypeRun {
                 element: crate::CheckedTypeElement {
                     name: run.element.name.clone(),
+                    label: run.element.label.clone(),
                     value_type: self.ty(&run.element.value_type),
                     default: None,
-                },
+                }
+                .with_label_substituted(&self.substitution),
                 count: match &run.count {
                     crate::RunCount::Fixed(count) => crate::RunCount::Fixed(*count),
                     crate::RunCount::Symbolic(count) => match self.ty(count) {

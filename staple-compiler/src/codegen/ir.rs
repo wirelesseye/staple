@@ -854,11 +854,13 @@ impl<'program, 'context> Backend<'program, 'context> {
             vec![
                 crate::CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: crate::CheckedType::U8,
                     default: None,
                 },
                 crate::CheckedTypeElement {
                     name: None,
+                    label: None,
                     value_type: crate::CheckedType::integer(integer),
                     default: None,
                 },

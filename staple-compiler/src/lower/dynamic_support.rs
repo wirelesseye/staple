@@ -1849,6 +1849,9 @@ fn collect_parameter_ids(ty: &CheckedType, ids: &mut HashSet<crate::TypeParamete
         }
         CheckedType::Product(product) => {
             for run in &product.runs {
+                if let Some(label) = &run.element.label {
+                    ids.insert(label.id);
+                }
                 collect_parameter_ids(&run.element.value_type, ids);
                 if let crate::RunCount::Symbolic(count) = &run.count {
                     collect_parameter_ids(count, ids);

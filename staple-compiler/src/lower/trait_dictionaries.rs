@@ -812,11 +812,13 @@ fn select_structural(
                     vec![
                         crate::CheckedTypeElement {
                             name: None,
+                            label: None,
                             value_type: item.clone(),
                             default: None,
                         },
                         crate::CheckedTypeElement {
                             name: None,
+                            label: None,
                             value_type: iterator.clone(),
                             default: None,
                         },
@@ -903,11 +905,13 @@ fn pair_with_cursor(source: &crate::CheckedType) -> crate::CheckedType {
         vec![
             crate::CheckedTypeElement {
                 name: None,
+                label: None,
                 value_type: source.clone(),
                 default: None,
             },
             crate::CheckedTypeElement {
                 name: None,
+                label: None,
                 value_type: crate::CheckedType::USize,
                 default: None,
             },

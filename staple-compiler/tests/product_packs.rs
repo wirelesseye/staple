@@ -645,3 +645,173 @@ go ()
     ));
     assert_eq!(output, "drop 3\ndrop 2\nafter\ndrop 1\n");
 }
+
+/// `Fields` writes a product's elements with the names its labels bind, and
+/// `Describe` adds the parentheses once, as `Lift` does with `LiftElements`.
+/// Every fixed header element is labelled, so the rest passed on keeps the
+/// names of its elements, and `Describe` labels its own header so its bound
+/// on `Fields` keeps them too.
+const FIELDS: &str = r#"
+use std.string.__label_text
+
+trait Describe T {
+    describe: T -> String
+}
+
+trait Fields T {
+    fields: T -> String
+}
+
+impl Describe I32 {
+    describe = n => "${n}"
+}
+
+def field = <N where N <: String> (text: String) => String :: {
+    let name = __label_text.<N> ()
+    if (name == "") { text } else { "${name}: ${text}" }
+}
+
+impl<NA, NB, A, B where NA <: String, NB <: String, Describe A, Describe B> Fields ([NA]: A, [NB]: B) {
+    fields = (a, b) => {
+        let first = field.<NA> (Describe.describe a)
+        let second = field.<NB> (Describe.describe b)
+        "${first}, ${second}"
+    }
+}
+
+impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, Describe A, Fields ([NB]: B, [NC]: C, ...T)> Fields ([NA]: A, [NB]: B, [NC]: C, ...T) {
+    fields = (a, ...rest) => {
+        let first = field.<NA> (Describe.describe a)
+        let others = Fields.fields rest
+        "${first}, ${others}"
+    }
+}
+
+impl<NA, NB, A, B where NA <: String, NB <: String, Describe A, Describe B> Fields ([NA]: A; [NB]: B) {
+    fields = (a; b) => {
+        let first = field.<NA> (Describe.describe a)
+        let second = field.<NB> (Describe.describe b)
+        "${first}; ${second}"
+    }
+}
+
+impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, Describe A, Fields ([NB]: B; [NC]: C; ...T)> Fields ([NA]: A; [NB]: B; [NC]: C; ...T) {
+    fields = (a; ...rest) => {
+        let first = field.<NA> (Describe.describe a)
+        let others = Fields.fields rest
+        "${first}; ${others}"
+    }
+}
+
+impl<NA, NB, A, B where NA <: String, NB <: String, Fields ([NA]: A, [NB]: B)> Describe ([NA]: A, [NB]: B) {
+    describe = value => {
+        let fields = Fields.fields value
+        "(${fields})"
+    }
+}
+
+impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, Fields ([NA]: A, [NB]: B, [NC]: C, ...T)> Describe ([NA]: A, [NB]: B, [NC]: C, ...T) {
+    describe = value => {
+        let fields = Fields.fields value
+        "(${fields})"
+    }
+}
+
+impl<NA, NB, A, B where NA <: String, NB <: String, Fields ([NA]: A; [NB]: B)> Describe ([NA]: A; [NB]: B) {
+    describe = value => {
+        let fields = Fields.fields value
+        "(${fields})"
+    }
+}
+"#;
+
+#[cfg(unix)]
+#[test]
+fn labelled_rest_implementations_read_element_names() {
+    let output = run(&format!(
+        "{FIELDS}{}",
+        r#"
+use std.io.println
+
+println (Describe.describe (x: 1, y: 2))
+println (Describe.describe (1, 2))
+println (Describe.describe (a: 1, b: 2, c: 3, d: 4))
+println (Describe.describe (1, b: 2, 3))
+println (Describe.describe (a: 1; 2))
+println (Describe.describe (p: (x: 1, y: 2), 3, q: (4, 5, z: 6)))
+"#
+    ));
+    assert_eq!(
+        output,
+        "(x: 1, y: 2)\n(1, 2)\n(a: 1, b: 2, c: 3, d: 4)\n(1, b: 2, 3)\n(a: 1; 2)\n\
+         (p: (x: 1, y: 2), 3, q: (4, 5, z: 6))\n"
+    );
+}
+
+/// The instances the program plans for the source function `template`.
+fn instances(source: &str, template: &str) -> Vec<String> {
+    let typed = check(source).unwrap_or_else(|errors| panic!("check: {errors:?}"));
+    Lowerer::new()
+        .lower(&typed)
+        .unwrap_or_else(|errors| panic!("lower: {errors:?}"))
+        .planned_instance_names(template)
+}
+
+/// Products that differ only in a name are different trait arguments, so
+/// each gets an instance, and a labelled implementation reads its own name
+/// in each.
+#[test]
+fn labelled_instances_read_the_names_of_their_own_products() {
+    let source = r#"
+use std.io.println
+use std.string.__label_text
+
+trait Tag T {
+    tag: T -> String
+}
+
+impl<NA, NB, A, B where NA <: String, NB <: String> Tag ([NA]: A, [NB]: B) {
+    tag = _ => __label_text.<NA> ()
+}
+
+println (Tag.tag (x: 1, y: 2))
+println (Tag.tag (a: 1, y: 2))
+"#;
+    let names = instances(source, "tag");
+    assert_eq!(names.len(), 2, "{names:?}");
+    #[cfg(unix)]
+    assert_eq!(run(source), "x\na\n");
+}
+
+#[test]
+fn labels_name_one_header_element_by_a_string_parameter() {
+    let base = "trait Tag T {\n    tag: T -> ()\n}\n";
+    for (source, expected) in [
+        (
+            "def f = (value: ([N]: I32, I32)) => ()\n",
+            "unknown type parameter `N` in element label",
+        ),
+        (
+            "def f = <N where N <: String> (value: ([N]: I32, I32)) => ()\n",
+            "only allowed in an implementation header's product",
+        ),
+        (
+            "impl<N, A, B> Tag ([N]: A, B) {\n    tag = _ => ()\n}\n",
+            "must be bounded `N <: String`",
+        ),
+        (
+            "impl<N, A where N <: String> Tag ([N]: A, N) {\n    tag = _ => ()\n}\n",
+            "can only name one element of the header",
+        ),
+        (
+            "impl<N, A, B where N <: String> Tag ([N]: A, [N]: B) {\n    tag = _ => ()\n}\n",
+            "can only name one element of the header",
+        ),
+    ] {
+        let errors = check_errors(&format!("{base}{source}"));
+        assert!(
+            errors.iter().any(|message| message.contains(expected)),
+            "{source}: {errors:?}"
+        );
+    }
+}
