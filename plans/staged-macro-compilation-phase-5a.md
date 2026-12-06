@@ -179,8 +179,9 @@ everywhere.
 
 - The compiler wraps the lifted expression as `T :: lifted`, where `T` is the
   initializer's type. The ascription gives a sum its type
-  (`Option<U8> :: None`, where `None` alone has type `None`). `Lift` writes a
-  product's names itself.
+  (`Option<U8> :: None`, where `None` alone has type `None`), and a product
+  its names: `Lift` writes a product by position, and
+  `(x: I32, y: I32) :: (1i32, 2i32)` names it.
 - An ascription doesn't reach an operator's operands: `I8 :: 0 - 127 - 1`
   and `F32 :: 1.0 / 0.0` don't type-check. So `Lift` writes every integer
   and float literal with its suffix, as today's folding does for a typed
@@ -208,7 +209,7 @@ Each value is written in a form that reads back as exactly that value:
 | `True`, `False`, `None` | The name. |
 | `Char`, `String` | The literal. |
 | `Some`, `Ok` | `Some (x)`, `Ok (x)`. |
-| Products | With their names and separators: `(x: 1i32, y: 2i32)`, `(a; b)`, `()`. |
+| Products | By position, with their separators, as one flat product: `(1i32, 2i32)`, `(a; b)`, `()`. The ascription gives the names. |
 | Sums (`Bool`, `Option`, `Result`, ...) | The alternative the value holds. |
 | A `wrap`/`from` type | Its constructor applied to its contents. |
 
@@ -225,11 +226,15 @@ Implementations of `Lift`:
 - `Char`, `F32`, `F64` and `String`;
 - the singletons `True`, `False` and `None`, and `Some<T>` and `Ok<T>`, the
   alternatives of `Bool`, `Option` and `Result`;
-- structural impls from the compiler, as `Eq`, `Hash` and `Debug` have: every
-  product whose elements are all `Lift`, named, slotted or of any length, and
+- products, through product packs in `std.syntax`: `()`, the pair, and a
+  rest impl `(A, B, C, ...T)` that lifts its first element and passes the
+  rest on, each plain and slotted. A public helper trait, `LiftElements`,
+  writes a product's elements without parentheses, so the text stays one
+  flat product that the ascription checks element by element;
+- structural impls from the compiler, as `Eq`, `Hash` and `Debug` have, for
   every sum whose alternatives are all `Lift`. So `Bool`, `Option<T>` and
   `Result<T, E>` need no impl of their own. As with the other structural
-  traits, an explicit `impl Lift` on a product or a sum is rejected;
+  traits, an explicit `impl Lift` on a sum is rejected;
 - `@derive_lift`, for a `wrap` or `from` type, or a bodyless singleton. Every
   field must be `Lift`.
 
@@ -386,6 +391,8 @@ through `MemLayout`.
 
 - Add the trait and decision 5's hand-written impls to `std.syntax`.
 - Find how structural products get `Eq`, and give them `Lift` the same way.
+  (Products later moved to product-pack impls in `std.syntax`; see
+  Findings.)
 - Check that `__f32_to_string` and `__f64_to_string` give the shortest text
   that reads back (decision 4), and record what was found.
 - Test each impl from a macro that lifts a value and splices it. Cover:
@@ -526,7 +533,7 @@ example against the compiler.
 | Task | Status | Commits | Notes |
 |---|---|---|---|
 | 1. A clean baseline | done | `c657eb21` | Full tier at `ebf815e0` (no compiler change since `60ff57a9`): workspace 2403 passed, 0 failed; macro-library tests 29 passed, 0 failed; expansion 232/232 against the compiled baseline; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2045/2061 with the same 16 differences; ``could not be run as compiled code``: 0 inputs. 131 constants in 39 inputs: the standard library's 42 (all in `std/number/types.sta`) and 89 in 38 test programs; the examples, the fixtures and the expansion corpus have none. Decision 8's fast path covers all 42 of the standard library's and 33 of the test programs' (23 fold, 10 are expected errors); 56 are computed (52 fold, 4 are expected errors). No constant breaks under decision 10, none uses `Bool`, and 8 fold to an `Option`. Inventory, with each constant's folded value today, in `plans/const-baseline/`. See Findings. |
-| 2. `Lift` and its implementations | done | `77c2052c` | Quick tier, `--only` the constant inventory's inputs and `tests/lift.rs`: workspace 2409 passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check clean (232 inputs). The expansion gate first showed 44 timeouts: the changed standard library rebuilt its macros cold under every parallel capture. Captured again with the cache warm, it matched 231/232, and the one difference is `std/syntax.sta` gaining `Lift`. Engines: 39/45; the 6 differences are `tests/lift.rs`'s programs, which the interpreter rejects ("does not implement `Lift`"), as decision 1 expects. ``could not be run as compiled code``: 0 inputs. See Findings. |
+| 2. `Lift` and its implementations | done | `77c2052c`, `eb734a37` | Quick tier, `--only` the constant inventory's inputs and `tests/lift.rs`: workspace 2409 passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check clean (232 inputs). The expansion gate first showed 44 timeouts: the changed standard library rebuilt its macros cold under every parallel capture. Captured again with the cache warm, it matched 231/232, and the one difference is `std/syntax.sta` gaining `Lift`. Engines: 39/45; the 6 differences are `tests/lift.rs`'s programs, which the interpreter rejects ("does not implement `Lift`"), as decision 1 expects. ``could not be run as compiled code``: 0 inputs. See Findings. |
 | 3. `@derive_lift` and the impl rule | done | `924400d1` | Quick tier, unscoped, since compile-time impls and closures change for every input: workspace 2414 passed, 0 failed; macro-library tests 29 passed, 0 failed; closure check clean (232 inputs). The gate's own capture timed out on 25 inputs, the changed standard library rebuilding its macros cold under parallel captures; captured again with the cache warm, it matched 231/232, the difference `std/syntax.sta` (`@derive_lift`, the syntax-joining helpers). A first run failed `if_and_when_work_in_parse_members`: `Parse`'s members mention syntax, so `Parse` impls had stopped being expanded for check programs; fixed before this run. Engines not run (no `--only`). See Findings. |
 | 4. Constant entries and libraries | done | `61984cf5` | Full tier: workspace 2405 passed, 9 failed; macro-library tests 33 passed, 0 failed; engines: the standard library 45/45, the rest 2037/2080; ``could not be run as compiled code``: 0 inputs. The 43 engine differences: about 10 folded constants spelled `A :: lifted` with suffixes, one pointer-width constant that now folds, one function-valued constant that is now a type error, two that the fixes below cover, and the rest programs the interpreter rejects (`Lift`, splices, step limit against timeout, spans), as decision 1 expects. The expansion gate (188/232) and the closure check (1 input) timed out cold. The 9 failures, all fixed: six tests reading the evaluator's spelling, imports of re-exported names dropped from closures, `coro`/`await` not reaching `std.coroutine`'s types, and two float tests with untyped operands at `F32`, now suffixed by the user's decision. Then the quick tier, unscoped: workspace 2414 passed, 0 failed; macro-library tests 33 passed, 0 failed; closure check clean (232 inputs); the gate timed out on 32 inputs cold, and captured again warm matched 231/232, the difference `std/syntax.sta` (`Lift`, `@derive_lift`). See Findings. |
 | 5. Types | not started | | |
@@ -644,7 +651,7 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   not match function signature" from LLVM, reproduced without `Lift` by a
   `Describe` trait in a plain program. This is what ruled out a hand-written
   `Result` impl; the structural impl avoids it.
-- **Products and sums are structural.** A first version had explicit impls
+- **Sums are structural; products were, until product packs.** A first version had explicit impls
   for products of two to eight elements, as `Parse` has, and wrote them
   positionally for the ascription to rename. That left longer products out
   and `Result` without an impl, so `Lift` became a structural trait like
@@ -658,6 +665,22 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   parameter arrives as its elements, so the product body reads the
   parameters directly and an element that is itself a product is passed to
   its delegate as its elements.
+- **Products moved to product-pack impls** (`eb734a37`). Once product packs
+  existed on this branch, products got explicit impls again, one per
+  header rather than one per arity: `()`, `(A, B)` and `(A, B, C, ...T)`,
+  plain and slotted. The structural product body and the `__lift_begin`,
+  `__lift_append` and `__lift_finish` helpers are gone; structural `Lift`
+  covers sums only. The impls build their text with `quote`, which an
+  impl member in `std.syntax` may now use. Two points shaped them:
+  - The text must stay one flat product. Writing the rest as a value
+    spread, `($first, ...$others)`, broke the ascription: it doesn't pass
+    element types through a spread, so a `False` kept type `False` instead
+    of `Bool`. `LiftElements` writes the elements without parentheses
+    instead, and `Lift` adds them once.
+  - Two product-pack fixes were needed. A parameter whose product spreads a
+    pack passes as one value in generic lowering, since it has no slot
+    layout until an instance binds the pack. An empty pack spread into a
+    slotted product binds as `()`, since there is no zero-slot product.
 - **Products as sum payloads.** `Option<(U16, Bool)> :: Some (9u16, False)`
   and `Option<U8> :: Some (2)` failed with "generic function conflicts with
   the expected type" until `5caec861`, a fix on `main` that checks a written
