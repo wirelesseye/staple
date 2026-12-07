@@ -174,8 +174,11 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>) -> Result<Outcome, Str
     let links_package_objects = graph.is_some() && links_executable && options.incremental;
     // Dependency objects come from their own standalone lowering, so the
     // program lowers only what its root unit defines.
+    let pointer_width = staple_compiler::target_pointer_width(options.target.as_deref())
+        .map_err(|diagnostic| format_diagnostics(vec![diagnostic]))?;
     let lowered = Lowerer::new()
         .with_prebuilt_dependencies(links_package_objects)
+        .with_pointer_width(pointer_width)
         .lower(&module)
         .map_err(format_diagnostics)?;
     let context = inkwell::context::Context::create();
@@ -518,7 +521,12 @@ fn emit_dependency_object(
         let module = run_with_macro_engine(options, || {
             compile_program(program, options.macro_engine)
         })?;
-        let lowered = Lowerer::new().lower(&module).map_err(format_diagnostics)?;
+        let pointer_width = staple_compiler::target_pointer_width(options.target.as_deref())
+            .map_err(|diagnostic| format_diagnostics(vec![diagnostic]))?;
+        let lowered = Lowerer::new()
+            .with_pointer_width(pointer_width)
+            .lower(&module)
+            .map_err(format_diagnostics)?;
         let root = lowered
             .packages()
             .iter()

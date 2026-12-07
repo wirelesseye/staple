@@ -93,14 +93,17 @@ struct RecordedFailure {
 
 /// The diagnostic an analysis reports at a call of a macro that has no
 /// library yet. Its invocations stay unexpanded until a build finishes.
-fn pending_diagnostic(name: &str) -> Diagnostic {
-    Diagnostic::new(Span::Compiler, format!("macro `{name}` is being compiled"))
+/// Says `name`'s library is still being built. `name` is a macro, or a
+/// constant when `constant` holds.
+fn pending_diagnostic(name: &str, constant: bool) -> Diagnostic {
+    let kind = if constant { "constant" } else { "macro" };
+    Diagnostic::new(Span::Compiler, format!("{kind} `{name}` is being compiled"))
 }
 
-/// Whether `diagnostic` says a macro's library is still being built, which
-/// is information rather than an error.
+/// Whether `diagnostic` says a macro's or a constant's library is still being
+/// built, which is information rather than an error.
 pub fn is_pending_library(diagnostic: &Diagnostic) -> bool {
-    diagnostic.message.starts_with("macro `")
+    (diagnostic.message.starts_with("macro `") || diagnostic.message.starts_with("constant `"))
         && diagnostic.message.ends_with("` is being compiled")
 }
 
@@ -404,6 +407,7 @@ impl CompiledMacroBackend {
         name: &str,
         fingerprint: cache::Fingerprint,
         macro_name: &str,
+        constant: bool,
     ) -> Result<Vec<SyntaxId>, Vec<Diagnostic>> {
         if let Some(diagnostics) = self.recorded_failure(request.program, name, fingerprint) {
             return Err(diagnostics);
@@ -418,7 +422,7 @@ impl CompiledMacroBackend {
                 return Ok(request.entries.iter().map(|(_, id, _)| *id).collect());
             }
         }
-        Err(vec![pending_diagnostic(macro_name)])
+        Err(vec![pending_diagnostic(macro_name, constant)])
     }
 
     /// A backend for expanding one dependency package, sharing the invocation's
@@ -661,6 +665,7 @@ impl CompiledMacroBackend {
                 macro_name: &macros.name,
                 entry_symbol: &macros.entry_symbol,
                 span: macros.span.clone(),
+                constant: false,
             })
             .collect();
         let effect_diagnostics = build.lowered.check_macro_effects(&effects);
@@ -1220,7 +1225,10 @@ impl CompiledMacroBackend {
         }
 
         if matches!(self.mode, BuildMode::Analysis(_)) {
-            return self.analysis_closure(&request, &lib_name, fingerprint, &macro_names[0]);
+            let constant = entry_meta
+                .first()
+                .is_some_and(|(_, _, entry_name, _, _)| entry_name.starts_with("const#"));
+            return self.analysis_closure(&request, &lib_name, fingerprint, &macro_names[0], constant);
         }
         if self.stale(&lib_name, fingerprint) {
             self.skipped = true;
@@ -1281,10 +1289,11 @@ impl CompiledMacroBackend {
         let effect_entries: Vec<MacroEffectEntry<'_>> = entry_meta
             .iter()
             .zip(&entry_symbols)
-            .map(|((_, _, _, macro_name, span), symbol)| MacroEffectEntry {
+            .map(|((_, _, entry_name, macro_name, span), symbol)| MacroEffectEntry {
                 macro_name,
                 entry_symbol: symbol,
                 span: span.clone(),
+                constant: entry_name.starts_with("const#"),
             })
             .collect();
         let effect_diagnostics = lowered.check_macro_effects(&effect_entries);

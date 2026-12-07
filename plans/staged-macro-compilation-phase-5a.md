@@ -371,7 +371,9 @@ through `MemLayout`.
   them. The standard library's own calls only size host allocations, and
   can't reach the lifted value except as a `USize`.
 - A lifted `USize` or `ISize` is range-checked against the target's pointer
-  width when it is written back.
+  width when it is written back. It is written back as a suffixed literal,
+  so the check is lowering's literal check, which now uses the target's
+  pointer width for every `USize` and `ISize` literal, not only lifted ones.
 
 ### 13. NaN bits
 
@@ -572,7 +574,7 @@ example against the compiler.
 | 7. Stages, cycles and captures | done | eaf6487a | Quick tier: workspace 2457 passed, macro-library 38 passed, closure check clean; expansion gate 226/232 warm (182 cold, 46 timeouts), the six differences are the expected baseline. See Findings. |
 | 8. Overflow | done | fc0d9d4a | Quick tier: workspace 2457 passed (one test updated afterward and rerun), macro-library 42 passed, closure check clean; expansion gate 223/232 warm (200 cold, 27 timeouts). The differences are the six baseline ones plus `std/hash.sta`, `std/number.sta` and `std/ops.sta`, whose sources changed. See Findings. |
 | 9. Floats | done | a4e83d9d | Quick tier: workspace 2457 passed, macro-library 43 passed; expansion gate 223/232 warm (199 cold, 28 timeouts). The differences are the nine Task 8 ones. See Findings. |
-| 10. Layout, target width and the language server | not started | | |
+| 10. Layout, target width and the language server | done | | Quick tier: workspace 2458 passed, macro-library 46 passed, closure check clean; expansion gate 223/232 warm (195 cold, 32 timeouts), with the nine Task 8 differences. See Findings. |
 | 11. Comparison | not started | | |
 | 12. Language reference | not started | | |
 | 13. Close out | not started | | |
@@ -1234,3 +1236,45 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   need. x86-64, whose generated NaN is negative, is the host that needs it.
 - **Settled.** The build mode stays, and decision 13 now lists every
   operation above. An x86-64 run is still owed, once a host is available.
+
+### Task 10: layout, target width and the language server
+
+- **Layout queries.** `lower/macro_effects.rs` checks a constant's entry
+  for calls of `MemLayout.of`, `array`, `stride` and `alignment` from code
+  outside the standard library: "constant `Word` reaches `…word_size` ->
+  `std.alloc.MemLayout.of`, a layout query, which a constant can't use: the
+  compiler host's layouts need not be the target's". `__size_of` and
+  `__align_of` are `pub(package)`, so user code can only reach them through
+  those four. `extend` only combines layouts it is given, so it isn't one.
+  Macros may still query layouts. A constant that reaches a forbidden
+  function now says "constant" where it said "macro".
+- **The target's pointer width reaches lowering.** `Lowerer::with_pointer_width`
+  takes it from the target triple (`target_pointer_width`, from LLVM's data
+  layout), and `staple compile` and `staple build` pass it. Lowering checked
+  every `USize` and `ISize` literal at 64 bits before, so for
+  `--target i686-unknown-linux-gnu`, `let x: USize = 5000000000` compiled
+  silently to 705032704. The user chose to check every literal against the
+  target, so this is now "does not fit in `USize`". A lifted constant is a
+  suffixed literal and gets the same check. `check` and `run` take no
+  `--target`, so they check at the host's width.
+- **A lifted value is reported at its `const`.** The text a `Lift` impl
+  reads back has no source file, so an error in it said "line 1, column 1".
+  Freshening a constant's value now gives such nodes the initializer's span.
+- **The language server** reports "constant `Area` is being compiled" as
+  information at the initializer when its library isn't built, and leaves
+  the initializer as written. The standard library's own macro library
+  (`if`, used by its `Lift` impls) can be what is still building. That
+  failure surfaced as "macro `if` is being compiled" at the initializer, so
+  it is reported as the constant's too. Until the new library is built, an
+  edited constant computes with the newest library for its key, as a macro
+  does.
+- **Tests.**
+  - `compiled_macros.rs`: `a_constant_string_built_by_concatenation_folds`;
+    `a_constant_cannot_query_a_layout`;
+    `a_pointer_width_constant_is_checked_against_the_target`, which builds
+    for the host and for `i686-unknown-linux-gnu` (LLVM IR only, so no
+    32-bit linker or runtime is needed), a constant and a plain literal.
+  - `lsp/mod.rs`: `a_constant_is_left_as_written_until_its_library_is_built`.
+    It checks the information diagnostic, the build, an overflowing edit
+    computed with the old library, and the overflow error once the new
+    library is built.

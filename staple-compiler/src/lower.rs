@@ -3471,6 +3471,9 @@ pub(crate) struct LoweredProgram {
     /// The mangled names of the only concrete functions to seed as roots,
     /// when set. See [`Lowerer::with_entry_roots`].
     pub(crate) entry_roots: Option<Vec<String>>,
+    /// The target's pointer width in bits, when it isn't 64. See
+    /// [`Lowerer::with_pointer_width`].
+    pointer_width: Option<u32>,
     /// The packages linked from prebuilt objects: every package but the root
     /// when `prebuilt_dependencies` is set.
     prebuilt_packages: HashSet<staple_project::PackageId>,
@@ -6514,7 +6517,7 @@ impl LoweredProgram {
             .type_of_expression(integer.syntax.id)
             .and_then(CheckedType::integer_type)
             .unwrap_or(IntegerType::I32);
-        let width = integer_literal_bit_width(integer_type);
+        let width = integer_literal_bit_width(integer_type, self.pointer_width);
         let value_bits = if integer_type.is_signed() {
             width - 1
         } else {
@@ -11200,7 +11203,7 @@ impl LoweredProgram {
                 | LoweredExpressionKind::SyntaxIdentSpelling { .. }
                 | LoweredExpressionKind::SyntaxWithOrigin { .. } => {}
                 LoweredExpressionKind::Integer(integer) => {
-                    let width = integer_literal_bit_width(integer.integer_type);
+                    let width = integer_literal_bit_width(integer.integer_type, self.pointer_width);
                     let value_bits = if integer.integer_type.is_signed() {
                         width - 1
                     } else {
@@ -15068,13 +15071,15 @@ fn symbol_storage(
 }
 
 /// The storage width used to validate integer literal magnitudes. `ISize`
-/// and `USize` match the backend's pointer-sized integers.
-fn integer_literal_bit_width(integer_type: IntegerType) -> u32 {
+/// and `USize` are the target's pointer width, 64 bits unless `pointer_width`
+/// says otherwise.
+fn integer_literal_bit_width(integer_type: IntegerType, pointer_width: Option<u32>) -> u32 {
     match integer_type {
         IntegerType::I8 | IntegerType::U8 => 8,
         IntegerType::I16 | IntegerType::U16 => 16,
         IntegerType::I32 | IntegerType::U32 => 32,
-        IntegerType::I64 | IntegerType::U64 | IntegerType::ISize | IntegerType::USize => 64,
+        IntegerType::I64 | IntegerType::U64 => 64,
+        IntegerType::ISize | IntegerType::USize => pointer_width.unwrap_or(64),
     }
 }
 
@@ -16517,6 +16522,8 @@ pub struct Lowerer {
     linked_packages: Option<Vec<staple_project::PackageId>>,
     /// Seed only these functions. See [`Lowerer::with_entry_roots`].
     entry_roots: Option<Vec<String>>,
+    /// See [`Lowerer::with_pointer_width`].
+    pointer_width: Option<u32>,
 }
 
 impl Lowerer {
@@ -16527,6 +16534,7 @@ impl Lowerer {
             prebuilt_dependencies: false,
             linked_packages: None,
             entry_roots: None,
+            pointer_width: None,
         }
     }
 
@@ -16540,6 +16548,14 @@ impl Lowerer {
                 .map(crate::resolve::mangle_function_name)
                 .collect(),
         );
+        self
+    }
+
+    /// Checks `ISize` and `USize` literals against a target whose pointers
+    /// are `bits` wide, rather than 64. A constant's value is written back as
+    /// a literal, so this checks it too.
+    pub fn with_pointer_width(mut self, bits: u32) -> Self {
+        self.pointer_width = Some(bits);
         self
     }
 
@@ -16587,6 +16603,7 @@ impl Lowerer {
         program.prebuilt_dependencies = self.prebuilt_dependencies;
         program.linked_packages = self.linked_packages.clone();
         program.entry_roots = self.entry_roots.clone();
+        program.pointer_width = self.pointer_width;
         let mut diagnostics = validate_checked_module(module);
         if diagnostics.is_empty() {
             diagnostics.extend(program.snapshot(module));

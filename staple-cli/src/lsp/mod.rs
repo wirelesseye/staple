@@ -3658,6 +3658,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A document with a computed constant, `square` of `argument`, read
+    /// by a binding.
+    fn constant_source(argument: &str) -> String {
+        format!(
+            "def square = (x: U8) => x * x\n\n\
+             const Area: U8 = square {argument}\n\n\
+             let area: U8 = Area\n"
+        )
+    }
+
+    #[test]
+    fn a_constant_is_left_as_written_until_its_library_is_built() {
+        let (mut server, client, uri, root, _) = compiled_macro_server("pending_constant", 64);
+
+        // No library yet: the initializer stays as written, and that is
+        // information at the initializer.
+        let first = constant_source("7u8");
+        let diagnostics = analyze_text(&mut server, &client, &uri, &first);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(
+            diagnostics[0].message, "constant `Area` is being compiled",
+            "{diagnostics:?}"
+        );
+        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::INFORMATION));
+        assert_eq!(diagnostics[0].range.start.line, 2, "{diagnostics:?}");
+        assert_eq!(build_queued(&mut server), macros::BuildOutcome::Changed);
+        let diagnostics = analyze_text(&mut server, &client, &uri, &first);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        // An edit that overflows computes with the old library until the
+        // new one is built, which reports the overflow.
+        let edited = constant_source("20u8");
+        let diagnostics = analyze_text(&mut server, &client, &uri, &edited);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(build_queued(&mut server), macros::BuildOutcome::Changed);
+        let diagnostics = analyze_text(&mut server, &client, &uri, &edited);
+        assert!(
+            diagnostics.iter().any(|diagnostic| diagnostic
+                .message
+                .contains("arithmetic overflow while computing constant `Area`")
+                && diagnostic.severity == Some(DiagnosticSeverity::ERROR)),
+            "{diagnostics:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn an_edit_outside_a_macro_uses_its_library_without_a_build() {
         let (mut server, client, uri, root, name) = compiled_macro_server("unchanged_macro", 64);

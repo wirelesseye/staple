@@ -53,11 +53,15 @@ impl MacroExpander {
         };
         let span = value.syntax().span.clone();
         // What the initializer calls has to be expanded first.
+        let reported = self.diagnostics.len();
         if self
             .ensure_expression_ready(module, value, &span, Some(&binding.name))
             .is_err()
         {
             self.constant_failures.insert(id);
+            if self.take_pending_since(reported) {
+                self.report_pending_constant(binding);
+            }
             return;
         }
         match self.fold_constant_here(module, binding) {
@@ -139,11 +143,15 @@ impl MacroExpander {
             ),
             None => value.clone(),
         };
+        let reported = self.diagnostics.len();
         if self
             .ensure_expression_ready(module, &readied, &span, Some(&binding.name))
             .is_err()
         {
             self.constant_failures.insert(id);
+            if self.take_pending_since(reported) {
+                self.report_pending_constant(binding);
+            }
             return;
         }
         if let Some(substituted) = substitute_local_constants(&value, &locals) {
@@ -269,6 +277,7 @@ impl MacroExpander {
                 // The `const` that started the batch is still expanding, so
                 // reaching it is no cycle.
                 self.soft_stage += 1;
+                let reported = self.diagnostics.len();
                 let closure = self.settle(span, |expander| {
                     let templates = &expander.template_items;
                     let lookup = Lookup {
@@ -285,6 +294,9 @@ impl MacroExpander {
                 self.soft_stage -= 1;
                 let Ok(closure) = closure else {
                     self.constant_failures.insert(id);
+                    if self.take_pending_since(reported) {
+                        self.report_pending_constant(&pending.binding);
+                    }
                     continue;
                 };
                 let ready_constant = ReadyConstant {
@@ -325,9 +337,15 @@ impl MacroExpander {
             return self.evaluate_constants(ready.into_iter().map(|ready| ready.pending).collect());
         };
         let program_started = std::time::Instant::now();
+        let reported = self.diagnostics.len();
         let Ok(compiled_only) = self.compiled_only(span) else {
             for constant in &ready {
                 self.constant_failures.insert(constant.pending.binding.syntax.id);
+            }
+            // The standard library's macros may still be being built, which
+            // holds up each constant's own library.
+            if self.take_pending_since(reported) {
+                self.report_pending_constants(&ready);
             }
             return;
         };
@@ -365,10 +383,14 @@ impl MacroExpander {
                     self.run_constant(constant.pending);
                 }
             }
-            // A library still being built leaves the initializers as written.
+            // A library still being built leaves the initializers as written,
+            // and each says so where it is written.
             Some(Err(diagnostics))
                 if !diagnostics.is_empty()
-                    && diagnostics.iter().all(crate::macro_build::is_pending_library) => {}
+                    && diagnostics.iter().all(crate::macro_build::is_pending_library) =>
+            {
+                self.report_pending_constants(&ready);
+            }
             Some(Err(_)) if ready.len() > 1 => {
                 for constant in ready {
                     self.build_constant_library(vec![constant], span);
@@ -404,6 +426,40 @@ impl MacroExpander {
                 }
             }
         }
+    }
+
+    /// Says, at each initializer of `ready`, that its library is still being
+    /// built, which leaves the initializer as written.
+    fn report_pending_constants(&mut self, ready: &[ReadyConstant]) {
+        for constant in ready {
+            self.report_pending_constant(&constant.pending.binding);
+        }
+    }
+
+    fn report_pending_constant(&mut self, binding: &Binding) {
+        let mut at = binding
+            .value
+            .as_ref()
+            .map_or_else(|| binding.syntax.span.clone(), |value| value.syntax().span.clone());
+        self.locate_span(&mut at);
+        self.diagnostics.push(Diagnostic::new(
+            at,
+            format!("constant `{}` is being compiled", binding.name),
+        ));
+    }
+
+    /// Whether every diagnostic since `reported` says a library is still
+    /// being built. They are dropped if so: what waits is the constant, which
+    /// says so itself.
+    fn take_pending_since(&mut self, reported: usize) -> bool {
+        let pending = self.diagnostics.len() > reported
+            && self.diagnostics[reported..]
+                .iter()
+                .all(crate::macro_build::is_pending_library);
+        if pending {
+            self.diagnostics.truncate(reported);
+        }
+        pending
     }
 
     /// Runs the entry of `pending` and writes its value back.

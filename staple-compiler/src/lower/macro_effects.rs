@@ -96,6 +96,17 @@ pub(crate) const FORBIDDEN_EXTERNS: &[&str] = &[
     "getentropy",
 ];
 
+/// The standard library's layout queries. Code computing a constant may not
+/// call them except from the standard library: the answers are the compiler
+/// host's, which need not be the target's. The standard library's own calls
+/// only size host allocations.
+pub(crate) const LAYOUT_QUERIES: &[&str] = &[
+    "std.alloc.MemLayout.of",
+    "std.alloc.MemLayout.array",
+    "std.alloc.MemLayout.stride",
+    "std.alloc.MemLayout.alignment",
+];
+
 /// One macro entry function whose effects [`LoweredModule::check_macro_effects`]
 /// checks.
 pub struct MacroEffectEntry<'a> {
@@ -105,6 +116,9 @@ pub struct MacroEffectEntry<'a> {
     pub entry_symbol: &'a str,
     /// Where diagnostics are reported.
     pub span: Span,
+    /// Whether the entry computes a constant rather than running a macro.
+    /// A constant also may not query layouts outside the standard library.
+    pub constant: bool,
 }
 
 impl LoweredModule {
@@ -129,6 +143,7 @@ impl LoweredModule {
             macro_name,
             entry_symbol,
             span,
+            constant,
         } in entries
         {
             let Some(&entry_id) = by_symbol.get(entry_symbol) else {
@@ -146,6 +161,7 @@ impl LoweredModule {
                 macro_name,
                 entry_id,
                 span,
+                *constant,
                 &mut diagnostics,
             );
         }
@@ -159,8 +175,10 @@ fn check_entry_reachability(
     macro_name: &str,
     entry_id: FunctionInstanceId,
     span: &Span,
+    constant: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    let kind = if constant { "constant" } else { "macro" };
     let mut queue = VecDeque::new();
     let mut visited = HashSet::new();
     let mut parent: HashMap<FunctionInstanceId, Option<FunctionInstanceId>> = HashMap::new();
@@ -183,7 +201,7 @@ fn check_entry_reachability(
                 let chain = format_chain(view, entry_id, current_id, &parent, None);
                 diagnostics.push(Diagnostic::new(
                     span.clone(),
-                    format!("macro `{macro_name}` reaches {chain}, which macro code can't use"),
+                    format!("{kind} `{macro_name}` reaches {chain}, which macro code can't use"),
                 ));
             }
             continue;
@@ -220,7 +238,7 @@ fn check_entry_reachability(
                     diagnostics.push(Diagnostic::new(
                         span.clone(),
                         format!(
-                            "macro `{macro_name}` reaches {chain}{reason} which macro code can't use"
+                            "{kind} `{macro_name}` reaches {chain}{reason} which macro code can't use"
                         ),
                     ));
                 }
@@ -230,6 +248,28 @@ fn check_entry_reachability(
         let mut next_instances = Vec::new();
         for dep in &instance.dependencies {
             next_instances.push(dep.instance);
+        }
+        if constant
+            && !is_standard_library(view, standard_library, instance)
+        {
+            for dep in &instance.dependencies {
+                let Some(query) = view
+                    .instance(dep.instance)
+                    .and_then(|callee| instance_qualified_name(view, callee))
+                    .filter(|name| LAYOUT_QUERIES.contains(&name.as_str()))
+                else {
+                    continue;
+                };
+                if reported.insert(query.clone()) {
+                    let chain = format_chain(view, entry_id, current_id, &parent, Some(&query));
+                    diagnostics.push(Diagnostic::new(
+                        span.clone(),
+                        format!(
+                            "constant `{macro_name}` reaches {chain}, a layout query, which a constant can't use: the compiler host's layouts need not be the target's"
+                        ),
+                    ));
+                }
+            }
         }
         let mut artifact_queue: VecDeque<ArtifactOrdinal> = instance
             .artifacts
@@ -258,6 +298,18 @@ fn check_entry_reachability(
             }
         }
     }
+}
+
+/// Whether `instance` is the standard library's code.
+fn is_standard_library(
+    view: &super::emission::EmissionView<'_>,
+    standard_library: Option<staple_project::PackageId>,
+    instance: &super::worklist::LoweredFunctionInstance,
+) -> bool {
+    standard_library.is_some()
+        && view
+            .function(instance.template)
+            .is_some_and(|function| view.module_package(function.module) == standard_library)
 }
 
 fn instance_qualified_name(
@@ -413,6 +465,7 @@ mod tests {
                         macro_name,
                         entry_symbol: &symbol,
                         span: Span::Compiler,
+                        constant: false,
                     }])
                     .into_iter()
                     .map(|diagnostic| diagnostic.message)
@@ -506,6 +559,7 @@ mod tests {
             macro_name: "m",
             entry_symbol: &entry_sym,
             span: Span::Compiler,
+            constant: false,
         }]);
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert_eq!(

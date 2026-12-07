@@ -2223,6 +2223,10 @@ struct MacroExpander {
     /// token instead of the module and mark it is given; see
     /// [`staple_syntax::SyntaxToken::hygiene`].
     token_hygiene: bool,
+    /// While set, freshening gives a node that came from no source file this
+    /// span: a constant's value, written back as text, is reported at the
+    /// `const`.
+    anchor_span: Option<Span>,
     next_mark: u64,
     steps: usize,
     expansion_stack: Vec<MacroKey>,
@@ -3376,6 +3380,7 @@ impl MacroExpander {
             next_syntax_id,
             next_annotation_id: 0,
             token_hygiene: false,
+            anchor_span: None,
             next_mark: 1,
             steps: 0,
             expansion_stack: Vec::new(),
@@ -10602,6 +10607,11 @@ impl MacroExpander {
         } else {
             self.fresh_id()
         };
+        if let Some(anchor) = &self.anchor_span
+            && matches!(syntax.span, Span::User { source: None, .. })
+        {
+            syntax.span = anchor.clone();
+        }
         if self.token_hygiene {
             // A node written in a quotation resolves where it was written,
             // and one spliced in from a caller keeps the caller's context.

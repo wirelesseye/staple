@@ -682,6 +682,12 @@ fn referenced_runtime_symbols(
     references
 }
 
+/// The pointer width in bits of `target`, or of the host when it is `None`.
+pub fn target_pointer_width(target: Option<&str>) -> Result<u32, Diagnostic> {
+    let machine = create_target_machine(target)?;
+    Ok(machine.get_target_data().get_pointer_byte_size(None) * 8)
+}
+
 fn create_target_machine(target: Option<&str>) -> CodeGenerationResult<TargetMachine> {
     Target::initialize_all(&InitializationConfig::default());
     let triple = target

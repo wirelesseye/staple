@@ -2119,3 +2119,118 @@ println \"${F64.to_bits Widened} ${F32.to_bits Narrowed}\"
         )
     );
 }
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn a_constant_string_built_by_concatenation_folds() {
+    // Building a `String` allocates through the standard library's layout
+    // queries, which a constant may reach that way.
+    let temp = TempDir::new("constant-string");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "constant_string",
+        "\
+use std.io.println
+
+def greeting = (name: String) => String :: \"hello, \" + name + \"!\"
+
+const Greeting: String = greeting \"constant\"
+
+println Greeting
+",
+    );
+    let (stdout, stats) = run_constants(&pkg, &cache);
+    assert_eq!(stdout, "hello, constant!\n");
+    assert!(stats.contains("calls: const Greeting 1"), "{stats}");
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn a_constant_cannot_query_a_layout() {
+    let temp = TempDir::new("constant-layout");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "constant_layout",
+        "\
+use std.alloc.MemLayout
+
+def word_size = () => USize :: (MemLayout.of.<I64> ()).size
+
+const Word: USize = word_size ()
+
+let _ = Word
+",
+    );
+    let output = staple_cmd(&pkg, &cache)
+        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .arg(repo_root().join("stdlib"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "constant `Word` reaches `constant_layout.main.word_size` -> `std.alloc.MemLayout.of`, \
+             a layout query, which a constant can't use: the compiler host's layouts need not be \
+             the target's"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn a_pointer_width_constant_is_checked_against_the_target() {
+    // The constant is computed on the 64-bit host, and its value is checked
+    // when written back for a 32-bit target, as a literal is.
+    let temp = TempDir::new("constant-pointer-width");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "constant_pointer_width",
+        "\
+def big = () => USize :: 5000000usize * 1000usize
+
+const Big: USize = big ()
+
+let small: USize = 4000000000
+let total = Big + small
+",
+    );
+    let compile = |target: Option<&str>| {
+        let mut command = staple_cmd(&pkg, &cache);
+        command
+            .args(["compile", "--macro-engine=compiled", "--emit", "llvm", "--stdlib"])
+            .arg(repo_root().join("stdlib"));
+        if let Some(target) = target {
+            command.args(["--target", target]);
+        }
+        command.arg("src/main.sta").output().unwrap()
+    };
+    let host = compile(None);
+    assert!(host.status.success(), "{}", String::from_utf8_lossy(&host.stderr));
+    let narrow = compile(Some("i686-unknown-linux-gnu"));
+    let stderr = String::from_utf8_lossy(&narrow.stderr);
+    assert!(!narrow.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("integer literal `5000000000usize` does not fit in `USize` at line 3, column 20"),
+        "{stderr}"
+    );
+
+    // A literal written as such is checked against the target the same way.
+    fs::write(
+        pkg.join("src/main.sta"),
+        "let big: USize = 5000000000\nlet total = big + 1\n",
+    )
+    .unwrap();
+    let narrow = compile(Some("i686-unknown-linux-gnu"));
+    let stderr = String::from_utf8_lossy(&narrow.stderr);
+    assert!(!narrow.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("integer literal `5000000000` does not fit in `USize` at line 1, column 18"),
+        "{stderr}"
+    );
+    assert!(compile(None).status.success());
+}

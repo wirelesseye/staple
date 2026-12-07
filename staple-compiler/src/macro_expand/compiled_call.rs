@@ -503,7 +503,9 @@ impl MacroExpander {
                 let marks = super::Marks::Quoted(quotation_marks(&value, first_mark..self.next_mark));
                 let mark = self.next_mark;
                 super::alpha_rename_value(&mut value, &marks);
+                let previous = self.anchor_span.replace(call_site.clone());
                 self.freshen_by_tokens(&mut value, module, mark);
+                self.anchor_span = previous;
                 value.into_expression().ok_or(())
             }
             Err(message) => {
