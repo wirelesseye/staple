@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 
+mod constants;
+
 use staple_syntax::Item;
 
 use crate::Program;
@@ -169,9 +171,13 @@ pub(crate) fn renumber_hygiene(text: &str) -> String {
 /// writes `(42)`. A parenthesized expression of one unnamed element is that
 /// element.
 ///
+/// A folded `const` is written as its value, since the evaluator and a
+/// lifted value spell the same value differently (see [`constants`]).
+///
 /// The dump writes each of these one way.
 pub fn tree_dump(program: &Program) -> String {
-    let items = &program.module(program.entry()).syntax.items;
+    let mut items = program.module(program.entry()).syntax.items.clone();
+    constants::canonical_constants(&mut items);
     let dump = staple_syntax::with_compact_syntax_debug(|| format!("{items:#?}"));
     let dump = canonical_lets(&same_resolution_names(&drop_syntax(&dump)));
     renumber_hygiene(&single_elements(&dump))
@@ -473,6 +479,47 @@ mod tests {
     fn canonical(source: &str) -> String {
         let program = load(source);
         canonical_items(&program, &program.module(program.entry()).syntax.items)
+    }
+
+    /// The `const value …` names `tree_dump` writes for `source`.
+    fn constant_values(source: &str) -> Vec<String> {
+        super::tree_dump(&load(source))
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("name: \"const value "))
+            .map(|value| value.trim_end_matches("\",").to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_folded_constant_is_written_as_its_value() {
+        // The evaluator's spelling, then a lifted value's. The evaluator's
+        // `__f32_from_bits` isn't a name source can write, so its bits are
+        // read through `F32.from_bits` here.
+        let evaluated = constant_values(
+            "const A: I32 = 49\n\
+             const B = 0 - 5\n\
+             const C: F32 = F32.from_bits 1075838976\n\
+             const D: Option<U8> = Some 9\n\
+             const E = (1u8, 0.5)\n",
+        );
+        let lifted = constant_values(
+            "const A: I32 = I32 :: 49i32\n\
+             const B = -5i32\n\
+             const C: F32 = F32 :: 2.5f32\n\
+             const D: Option<U8> = Option<U8> :: Some 9u8\n\
+             const E = (1u8, 0.5f64)\n",
+        );
+        assert_eq!(
+            evaluated,
+            [
+                "I32 49",
+                "I32 -5",
+                "F32 0x40200000 (2.5)",
+                "Some(U8 9)",
+                "(U8 1, F64 0x3fe0000000000000 (0.5))",
+            ]
+        );
+        assert_eq!(lifted, evaluated);
     }
 
     #[test]

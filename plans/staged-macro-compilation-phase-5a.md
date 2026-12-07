@@ -575,7 +575,7 @@ example against the compiler.
 | 8. Overflow | done | fc0d9d4a | Quick tier: workspace 2457 passed (one test updated afterward and rerun), macro-library 42 passed, closure check clean; expansion gate 223/232 warm (200 cold, 27 timeouts). The differences are the six baseline ones plus `std/hash.sta`, `std/number.sta` and `std/ops.sta`, whose sources changed. See Findings. |
 | 9. Floats | done | a4e83d9d | Quick tier: workspace 2457 passed, macro-library 43 passed; expansion gate 223/232 warm (199 cold, 28 timeouts). The differences are the nine Task 8 ones. See Findings. |
 | 10. Layout, target width and the language server | done | 403773f9 | Quick tier: workspace 2458 passed, macro-library 46 passed, closure check clean; expansion gate 223/232 warm (195 cold, 32 timeouts), with the nine Task 8 differences. See Findings. |
-| 11. Comparison | not started | | |
+| 11. Comparison | done | | Full tier: workspace 2459 passed, 0 failed; macro-library tests 46 passed, 0 failed; expansion gate 223/232, the nine Task 8 differences; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2087/2134. Of the 47 differences, 18 are the constant inputs listed in Findings; the other 29 are programs the interpreter rejects or words differently (`Lift` and `@derive_lift`, splices, `parse_quote` contexts, the step limit against the timeout, panic messages), as decision 1 expects. ``could not be run as compiled code``: 0 inputs. See Findings. |
 | 12. Language reference | not started | | |
 | 13. Close out | not started | | |
 
@@ -1278,3 +1278,44 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
     It checks the information diagnostic, the build, an overflowing edit
     computed with the old library, and the overflow error once the new
     library is built.
+
+### Task 11: comparison
+
+- **Constants compare by value.** `staple expand --tree-dump` writes each
+  folded `const`, at the top level, in submodules and in function bodies'
+  blocks, as one name that says its value
+  (`macro_runtime/canonical/constants.rs`): `const value I32 49`,
+  `F32 0x40200000 (2.5)`, `Some(U8 9)`, `(U8 1, F64 …)`. Integers carry their
+  type, from the suffix, the ascription or the annotation, or `I32` when
+  untyped; floats carry their type and bits. The evaluator's
+  `__f32_from_bits N`, a lifted `F32.from_bits (Nu32)`, `0 - 5`, `-5i32` and
+  `1.0f64 / 0.0f64` all reduce to the same value. An initializer of any
+  other shape is left as written and still compared by spelling.
+  `canonical.rs` tests both engines' spellings of five values.
+- **The inputs.** The integration tests' sources were dumped again (1947
+  programs, since tasks 8 to 10 changed test files). 47 inputs have a
+  `const`: `stdlib/number/types.sta` and 46 test programs. The examples,
+  the fixtures and the corpus have none.
+- **Every constant both engines fold has the same value.** 29 of the 47
+  inputs match outright. The other 18 differ only where at least one engine
+  reports an error, and each is a difference recorded earlier:
+  - overflow at the operator instead of "constant value `N` does not fit"
+    (decision 11): `034ed66b`, `74350d92`, `7ebd6d3e`, `dc4e4e1f`;
+  - the cycle error instead of "recursed too deeply" (decision 9):
+    `2d50cfe1`, `46c6ffd5`, `4857c508`, `ad481ce8`;
+  - `USize.count_ones 255` folds instead of "cannot fold a pointer-width
+    integer operation" (decision 12): `63f976c5`;
+  - the type checker's errors from a built initializer (task 6):
+    `F32.Pi + F64.Pi` (`6ff6b73b`), `const x: F64 = 1e999` (`8180b0fa`,
+    which the evaluator folded to an infinity), `const Annotated: U8 = 0 - 1`
+    (`7ee42155`), and `1u8 + 1u16` (`e1130598`, the same message at the
+    `U16` operand rather than the operator);
+  - an annotation mismatch, `const Narrow: I16 = square 3`, an error the
+    evaluator didn't report (task 5): `d5c4091b`;
+  - block-level constants (task 7): one that reads an enclosing block's
+    `const` now folds (`0156d68f`), and a parameter used in an initializer
+    is "cannot use the local binding" (`a0756154`);
+  - a function value is the `Lift` error (task 4): `b36a481a`;
+  - `await` is the type checker's error (task 4): `ebe4c859`.
+- No input reports "could not be run as compiled code".
+
