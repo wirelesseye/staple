@@ -576,8 +576,8 @@ example against the compiler.
 | 9. Floats | done | a4e83d9d | Quick tier: workspace 2457 passed, macro-library 43 passed; expansion gate 223/232 warm (199 cold, 28 timeouts). The differences are the nine Task 8 ones. See Findings. |
 | 10. Layout, target width and the language server | done | 403773f9 | Quick tier: workspace 2458 passed, macro-library 46 passed, closure check clean; expansion gate 223/232 warm (195 cold, 32 timeouts), with the nine Task 8 differences. See Findings. |
 | 11. Comparison | done | 163344cc | Full tier: workspace 2459 passed, 0 failed; macro-library tests 46 passed, 0 failed; expansion gate 223/232, the nine Task 8 differences; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2087/2134. Of the 47 differences, 18 are the constant inputs listed in Findings; the other 29 are programs the interpreter rejects or words differently (`Lift` and `@derive_lift`, splices, `parse_quote` contexts, the step limit against the timeout, panic messages), as decision 1 expects. ``could not be run as compiled code``: 0 inputs. See Findings. |
-| 12. Language reference | done | | Documentation only, so no verification run. Every example in the new sections, and each diagnostic they quote, was run with the Task 11 build. See Findings. |
-| 13. Close out | done | | No code changed after Task 11, so its full run is the close-out run. The umbrella's Phase 5a status paragraph is written, and Phase 6 and Decision 9 are updated. The Measurements section's library build and call times and B1–B3 were not measured; only Task 9's float cost was. See Findings. |
+| 12. Language reference | done | 81c26d75 | Documentation only, so no verification run. Every example in the new sections, and each diagnostic they quote, was run with the Task 11 build. See Findings. |
+| 13. Close out | done | 35b97f6b | No code changed after Task 11, so its full run is the close-out run. The umbrella's Phase 5a status paragraph is written, and Phase 6 and Decision 9 are updated. The Measurements section's library build and call times and B1–B3 were not measured; only Task 9's float cost was. See Findings. |
 
 ## Measurements
 
