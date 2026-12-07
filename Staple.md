@@ -857,6 +857,75 @@ one passed as a macro argument, reports its own location. A call produced by a
 macro definition reports the location of the outermost invocation that led to
 it.
 
+##### Lifting values with `Lift`
+
+`Lift` in `std.syntax` turns a compile-time value back into syntax: the
+expression it writes evaluates to the same value. It is how a
+[`const`](#const)'s value reaches the code that uses it, and a macro may call
+it too:
+
+```staple
+pub trait Lift T {
+    lift: T -> Expr
+}
+
+macro answer: () -> Expr = () => Lift.lift (6 * 7)
+```
+
+Each value is written so that it reads back exactly:
+
+| Value | Written as |
+|---|---|
+| An integer, `n >= 0` | Decimal, with the type's suffix: `255u8`. |
+| An integer, `n < 0` | `0 - (abs n - 1) - 1`, the zero carrying the suffix: `0i8 - 127 - 1`. |
+| A finite float | A literal that reads back to the same value, with the suffix: `0.10000000000000001f64`, `2.0f64`. |
+| A NaN, an infinity or negative zero | Its bits: `F64.from_bits (9221120237041090560u64)`. |
+| `True`, `False`, `None` | The name. |
+| `Char`, `String` | The literal. |
+| `Some`, `Ok` | `Some (x)`, `Ok (x)`. |
+| A product | One flat product with its names and separators: `(x: 1i32, y: 2i32)`, `(a; b)`, `()`. |
+| A sum | The alternative it holds. |
+| A `wrap` or `from` type | Its constructor applied to its contents. |
+
+Literals carry their suffix because an ascription around an expression does not
+type an operator's operands. A lifted constructor keeps the hygiene of the
+module whose `Lift` implementation wrote it, so a private constructor still
+resolves where the value is spliced.
+
+The standard library implements `Lift` for every integer type, `F32`, `F64`,
+`Char`, `String`, `True`, `False`, `None`, `Some<T>`, `Ok<T>`, `()` and every
+product of two or more `Lift` elements, plain or slotted. A product is written
+through the public helper trait `LiftElements`, which writes the elements
+without the parentheses. Sums whose alternatives are all `Lift`, including
+`Bool`, `Option<T>` and `Result<T, E>`, have a structural implementation from
+the compiler, and an explicit `impl Lift` for such a sum is rejected.
+
+`@derive_lift` implements `Lift` for a `wrap` or `from` type, whose contents
+must be `Lift`, or for a bodyless singleton, which is written as its name. It
+preserves pending modifiers, so derive modifiers can be stacked:
+
+```staple
+use std.syntax.(Lift, derive_lift)
+
+@derive_lift
+pub type UserId wrap I32
+
+@derive_lift
+type Enabled
+```
+
+`Lift` cannot be implemented, by hand or by the modifier, for a type with a
+`Drop` implementation, for `Unique`, `Shared`, `Gc` or `Buffer`, for a raw
+pointer, for a function type or for a syntax type, nor for a type that holds
+one of these as a field: no expression reads back as the same value. The rule
+is checked when a macro or a constant reaches the implementation, and the
+error names the part, as in
+``` `Lift` cannot be implemented for `Target`, which has a `Drop` implementation ```.
+
+Like a `Parse` implementation, a `Lift` implementation is compile-time code:
+it may use `quote` and `parse_quote`, and it is dropped from the program after
+expansion.
+
 #### Compile-time phases
 
 A macro runs before the code that calls it exists in its final form, and the
@@ -1852,58 +1921,158 @@ value itself, rather than as a read from runtime storage:
 const x: I32 = 1 + 3
 ```
 
-The initializer is evaluated by the compiler, and may call ordinary functions,
-including recursively:
+The compiler computes the initializer while it expands the program, before type
+checking, and writes the result back in its place. The initializer is ordinary
+code, and may call ordinary functions, including recursively:
 
 ```staple
 def fibonacci = n: I32 => I32 ::
-    match n < 2 {
-        True() => n,
-        False() => fibonacci (n - 1) + fibonacci (n - 2),
-    }
+    if (n < 2) { n } else { fibonacci (n - 1) + fibonacci (n - 2) }
 
 const y = fibonacci 10
 ```
 
-An initializer must fold to an integer, a float, a string, or a product
-(including a nested product) of those; a value that cannot be represented this
-way — a function, a resource, and so on — is a compile-time error. Floats fold
-under IEEE rules, including non-finite results: `const x: F64 = 1.0 / 0.0` is
-positive infinity and `const y: F64 = 0.0 / 0.0` is NaN. A float *literal*
-must still be finite; only computed values may be non-finite. A folded float
-keeps the float type it was computed at, so `const pi = F32.Pi` is an `F32`,
-and mixing `F32` and `F64` while folding is an error. A typed float that no
-literal can spell, such as an unannotated `F32` constant or a non-finite one,
-is represented exactly by its bit pattern, so NaN payload bits survive
-folding. A folded NaN has the same bits whichever machine compiles it: an
-operation on non-NaN operands, such as `0.0 / 0.0` or `F64.sqrt (-1.0)`,
-produces the positive quiet NaN (`0x7FF8000000000000`, or `0x7FC00000` for
-`F32`), and a NaN operand propagates with its sign and payload, quieted. `abs`
-and `copysign` change only the sign bit, even of a NaN. A NaN the program
-computes at run time is whatever the target's hardware produces. A folded
-integer likewise keeps the integer type a suffix, an annotation, or a typed
-operand gave it. A suffixed literal folds to a typed value, as does a reference
-to an annotated constant such as `U8.Max` and the result of an integer
-companion member such as `U8.reverse_bits` or `U8.count_ones` (a `U32`).
-Arithmetic over a typed value keeps that type, and mixing two different integer
-types while folding is an error, the same as mixing `F32` and `F64`. Folding
-computes exactly and does not wrap: a typed result outside its type's range is
-an error in either direction, so `const Big = 255u8 + 1u8` and
-`const Under: U8 = 0 - 1` are both rejected. An untyped folded integer reifies
-as a plain decimal literal and takes its type from context as before; a typed
-one reifies with its suffix, so `const Small = 5u8` is a `U8` constant. `const` requires an initializer, and, like a compile-time
-helper's evaluation generally, an initializer that recurses without bound
-(including through a self-referential `const`) is rejected rather than left to
-hang or exhaust memory.
+`const` requires an initializer. It cannot be marked `mut`, and does not accept
+compile-time (`<...>`) parameters.
+
+#### What a constant can hold
+
+A constant's type must implement `Lift` from `std.syntax`, which writes a value
+as an expression that evaluates to it (see
+[Lifting values with `Lift`](#lifting-values-with-lift)). The standard library
+implements it for every integer type, `F32`, `F64`, `Char` and `String`; for
+`True`, `False`, `None`, `Some<T>` and `Ok<T>`; and for products of `Lift`
+elements, with their names and separators. Every sum whose alternatives are all
+`Lift`, such as `Bool`, `Option<T>` and `Result<T, E>`, is `Lift` structurally.
+`@derive_lift` adds an implementation for a `wrap` or `from` type, or a
+bodyless singleton:
+
+```staple
+use std.syntax.(Lift, derive_lift)
+
+@derive_lift
+type UserId wrap I32
+
+const Origin = (x: 0, y: 0)
+const Limit: Option<U8> = Some 9
+const Greeting = "hello, " + "world"
+const Admin = UserId 1
+```
+
+A value whose type is not `Lift`, such as a function, is an error at the
+initializer: ``the value of `H` cannot be written back as an expression: its
+type does not implement `Lift` ``. A collection such as `List<T>` is not `Lift`.
+
+A constant has one type, fixed at its declaration, and every use sees that
+type. For an annotated constant, the compiler ascribes the annotation to the
+written-back value, as in `Option<U8> :: Some (9u8)`, which gives a sum value its
+declared type.
+
+#### Integer types and overflow
+
+The initializer is typed like any other expression. An integer with no type
+from a suffix, an annotation or a typed operand is an `I32`, even when every
+use would accept a wider type. So `const Big = 3_000_000_000` is an error,
+`` integer literal `3_000_000_000` does not fit in `I32` ``, and needs
+`const Big: I64 = 3_000_000_000`. An annotation types a bare literal but not an
+operator's operands, which share a type as they do in ordinary code:
+`const Product: I64 = 3_000_000 * 1000` computes at `I32` and overflows, while
+`3_000_000i64 * 1000` computes at `I64`.
+
+While a constant is computed, integer `+`, `-`, `*` and unary `-` check for
+overflow, in the constant's own code and in any library code it runs, and the
+compiler reports the constant and the operator:
+
+```staple
+const Next = 255u8 + 1u8
+```
+
+```text
+arithmetic overflow while computing constant `Next`
+note: the overflow happened at main.sta:1:20
+```
+
+An operator that a generic function reaches through a run-time trait dictionary
+has no location, so the note is left out. The explicit `wrapping_*` and
+`overflowing_*` members keep their meaning, and macros and the program itself
+keep wrapping arithmetic.
+
+`USize` and `ISize` values are checked against the target's pointer width when
+they are written back, as every `USize` and `ISize` literal is: a `USize`
+constant above `4_294_967_295` is an error when compiling for a 32-bit target.
+
+#### Floats in constants
+
+Floats follow IEEE rules, including non-finite results:
+`const x: F64 = 1.0 / 0.0` is positive infinity and `const y: F64 = 0.0 / 0.0`
+is NaN. A float *literal* must still be finite. A NaN keeps its sign and
+payload bits when it is written back.
+
+A constant's NaN has the same bits whichever machine compiles it. An operation
+on non-NaN operands, such as `0.0 / 0.0` or `F64.sqrt (-1.0)`, produces the
+positive quiet NaN (`0x7FF8000000000000`, or `0x7FC00000` for `F32`). A NaN
+operand propagates with its sign and payload, quieted, and the leftmost NaN
+operand wins. `min` and `max` ignore a NaN operand. Converting a NaN between
+`F32` and `F64` keeps its sign and the leading bits of its payload. `abs` and
+`copysign` change only the sign bit, even of a NaN. Library functions such as
+`sin` give the compiling machine's results. A NaN the program computes at run
+time is whatever the target's hardware produces.
+
+#### Order, cycles and limits
 
 Like `def`, `const` is hoisted: its name is available throughout its
-containing scope regardless of declaration order. Unlike `def`, it has no
+containing scope regardless of declaration order. A constant can use another,
+which is computed first. Unlike `def`, it has no
 `Declared`/`Initializing`/`Initialized` runtime state, since its value is
 already fully known before type checking begins — there is no initialization
 order for a compiler-computed constant to violate.
 
-`const` cannot be marked `mut`, and does not accept compile-time (`<...>`)
-parameters.
+A constant that its own computation needs is an error, with a note for each
+link of the chain, as for a macro (see
+[Compile-time phases](#compile-time-phases)):
+
+```staple
+const A = B + 1
+const B = A + 1
+```
+
+```text
+constant `A` is needed to compute its own value
+note: `B` in main is needed by `A` in main
+note: `A` in main is needed by `B` in main
+```
+
+A constant's code runs as compiled macro code does, with the same limits (see
+[Compiled macro code](#compiled-macro-code)), reported in its own words:
+``constant `Never` did not finish within 10 s`` or
+``constant `Never` overflowed its stack``. Like a macro, it may not read files,
+standard input or operating-system randomness (see
+[Compile-time effects](#compile-time-effects)).
+
+It also may not ask for a type's layout from code outside the standard library,
+such as `MemLayout.of` in `std.alloc`: the compiling machine's layouts need not
+be the target's. The error names the chain of calls:
+``constant `Word` reaches `std.alloc.MemLayout.of`, a layout query, which a
+constant can't use: the compiler host's layouts need not be the target's``.
+
+A `const` in a block may use items, and a `const` of an enclosing block, but
+not a parameter, a `let`, a pattern binding or any other local:
+
+```staple
+def f = n: I32 => I32 :: {
+    const Twice = n * 2
+    Twice
+}
+```
+
+```text
+a `const` initializer cannot use the local binding `n`
+```
+
+The language server does not compute a constant while it checks a file. Until
+the constant's code is built, it uses the value from the last build, or, with
+none, leaves the initializer as written and reports
+``constant `X` is being compiled`` as information.
 
 ### Binding type annotations
 
