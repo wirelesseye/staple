@@ -143,17 +143,17 @@ impl MacroClient {
         &mut self,
         library: LibraryHandle,
         entry: &str,
-        macro_name: &str,
+        subject: &str,
         context: CallContext,
         arguments: Vec<ArgTree>,
     ) -> Result<(Syntax, u64), String> {
         #[cfg(unix)]
         {
-            self.call_unix(library, entry, macro_name, context, arguments)
+            self.call_unix(library, entry, subject, context, arguments)
         }
         #[cfg(not(unix))]
         {
-            let _ = (library, entry, macro_name, context, arguments);
+            let _ = (library, entry, subject, context, arguments);
             Err("compiled macro server is only supported on Unix".to_owned())
         }
     }
@@ -175,13 +175,13 @@ impl MacroClient {
     }
 
     /// Writes captured output, each line labeled with the macro.
-    fn forward_output(&mut self, macro_name: &str, output: &[u8]) {
+    fn forward_output(&mut self, subject: &str, output: &[u8]) {
         if output.is_empty() {
             return;
         }
         let text = String::from_utf8_lossy(output);
         for line in text.lines() {
-            let _ = writeln!(self.output, "macro `{macro_name}`: {line}");
+            let _ = writeln!(self.output, "{subject}: {line}");
         }
         let _ = self.output.flush();
     }
@@ -189,31 +189,31 @@ impl MacroClient {
     /// The diagnostic for an error reply to a call or to the load it needed.
     fn error_reply(
         &mut self,
-        macro_name: &str,
+        subject: &str,
         kind: ErrorKind,
         message: String,
         output: Vec<u8>,
     ) -> String {
         match kind {
             ErrorKind::CompileError => {
-                self.forward_output(macro_name, &output);
-                format!("macro `{macro_name}` panicked: {message}")
+                self.forward_output(subject, &output);
+                format!("{subject} panicked: {message}")
             }
             ErrorKind::Diagnostic => {
-                self.forward_output(macro_name, &output);
+                self.forward_output(subject, &output);
                 message
             }
             ErrorKind::Exit => {
                 let (panic_message, rest) = split_panic_output(&output);
-                self.forward_output(macro_name, &rest);
+                self.forward_output(subject, &rest);
                 match panic_message {
-                    Some(detail) => format!("macro `{macro_name}` panicked: {detail}"),
-                    None => format!("macro `{macro_name}` {message}"),
+                    Some(detail) => format!("{subject} panicked: {detail}"),
+                    None => format!("{subject} {message}"),
                 }
             }
             ErrorKind::Internal => {
-                self.forward_output(macro_name, &output);
-                format!("internal error in macro `{macro_name}`: {message}")
+                self.forward_output(subject, &output);
+                format!("internal error in {subject}: {message}")
             }
         }
     }
@@ -504,7 +504,7 @@ mod unix {
         /// that goes to the output, without the runtime's overflow message.
         fn end_server(
             &mut self,
-            macro_name: &str,
+            subject: &str,
             kill: bool,
         ) -> (Option<std::process::ExitStatus>, Vec<u8>) {
             let Some(server) = self.process.take() else {
@@ -516,14 +516,14 @@ mod unix {
             } else {
                 server.wait_and_collect_stderr()
             };
-            self.forward_output(macro_name, crash_output(&stderr).as_bytes());
+            self.forward_output(subject, crash_output(&stderr).as_bytes());
             (status, stderr)
         }
 
         /// The diagnostic for a reply that never came: a timeout or a crash.
         fn failed_exchange(
             &mut self,
-            macro_name: &str,
+            subject: &str,
             error: Option<FrameReadError>,
             timeout: Duration,
         ) -> String {
@@ -535,30 +535,30 @@ mod unix {
                 )
             );
             if timed_out {
-                self.end_server(macro_name, true);
+                self.end_server(subject, true);
                 return format!(
-                    "macro `{macro_name}` did not finish within {}",
+                    "{subject} did not finish within {}",
                     format_timeout(timeout)
                 );
             }
-            let (status, stderr) = self.end_server(macro_name, false);
+            let (status, stderr) = self.end_server(subject, false);
             let detail = error.map(|error| error.to_string());
-            classify_disconnect(macro_name, status, &stderr, detail.as_deref())
+            classify_disconnect(subject, status, &stderr, detail.as_deref())
         }
 
         /// Sends a request and reads its reply within `timeout`.
         fn exchange(
             &mut self,
-            macro_name: &str,
+            subject: &str,
             request: &Message,
             timeout: Duration,
         ) -> Result<Message, String> {
             let server = self.ensure_server()?;
             let _ = server.stream.set_read_timeout(Some(timeout));
             if let Err(error) = write_frame(&mut server.stream, request) {
-                let (status, stderr) = self.end_server(macro_name, false);
+                let (status, stderr) = self.end_server(subject, false);
                 return Err(classify_disconnect(
-                    macro_name,
+                    subject,
                     status,
                     &stderr,
                     Some(&error.to_string()),
@@ -567,8 +567,8 @@ mod unix {
             let server = self.process.as_mut().expect("server is running");
             match read_frame(&mut server.stream) {
                 Ok(Some(reply)) => Ok(reply),
-                Ok(None) => Err(self.failed_exchange(macro_name, None, timeout)),
-                Err(error) => Err(self.failed_exchange(macro_name, Some(error), timeout)),
+                Ok(None) => Err(self.failed_exchange(subject, None, timeout)),
+                Err(error) => Err(self.failed_exchange(subject, Some(error), timeout)),
             }
         }
 
@@ -577,7 +577,7 @@ mod unix {
         /// output are reported at the macro being called. Loading also maps
         /// the library, so it gets at least the default timeout even when
         /// calls get less.
-        fn ensure_loaded(&mut self, library: LibraryHandle, macro_name: &str) -> Result<u32, String> {
+        fn ensure_loaded(&mut self, library: LibraryHandle, subject: &str) -> Result<u32, String> {
             if self.process.is_some()
                 && let Some(handle) = self.libraries[library.0].server_handle
             {
@@ -609,7 +609,7 @@ mod unix {
             // A server start belongs to its own timing, not the load's.
             self.ensure_server()?;
             let started = std::time::Instant::now();
-            let reply = self.exchange(macro_name, &request, timeout)?;
+            let reply = self.exchange(subject, &request, timeout)?;
             self.timings.loads.push(started.elapsed());
             match reply {
                 Message::Loaded { library: handle } => {
@@ -627,9 +627,9 @@ mod unix {
                     kind,
                     message,
                     output,
-                } => Err(self.error_reply(macro_name, kind, message, output)),
+                } => Err(self.error_reply(subject, kind, message, output)),
                 other => {
-                    self.end_server(macro_name, true);
+                    self.end_server(subject, true);
                     Err(format!(
                         "internal error: unexpected reply to Load from macro server: {other:?}"
                     ))
@@ -641,35 +641,35 @@ mod unix {
             &mut self,
             library: LibraryHandle,
             entry: &str,
-            macro_name: &str,
+            subject: &str,
             context: CallContext,
             arguments: Vec<ArgTree>,
         ) -> Result<(Syntax, u64), String> {
-            let handle = self.ensure_loaded(library, macro_name)?;
+            let handle = self.ensure_loaded(library, subject)?;
             let request = Message::Call {
                 library: handle,
                 entry: entry.to_owned(),
                 context,
                 arguments,
             };
-            match self.exchange(macro_name, &request, self.timeout)? {
+            match self.exchange(subject, &request, self.timeout)? {
                 Message::Result {
                     syntax,
                     next_mark,
                     output,
                 } => {
-                    self.forward_output(macro_name, &output);
+                    self.forward_output(subject, &output);
                     Ok((syntax, next_mark))
                 }
                 Message::Error {
                     kind,
                     message,
                     output,
-                } => Err(self.error_reply(macro_name, kind, message, output)),
+                } => Err(self.error_reply(subject, kind, message, output)),
                 other => {
-                    self.end_server(macro_name, true);
+                    self.end_server(subject, true);
                     Err(format!(
-                        "internal error: unexpected reply for macro `{macro_name}`: {other:?}"
+                        "internal error: unexpected reply for {subject}: {other:?}"
                     ))
                 }
             }
@@ -701,7 +701,7 @@ mod unix {
     }
 
     pub(super) fn classify_crash(
-        macro_name: &str,
+        subject: &str,
         signal: Option<c_int>,
         stderr: &[u8],
     ) -> String {
@@ -710,37 +710,37 @@ mod unix {
             && (stderr_text.contains("overflowed its stack")
                 || stderr_text.contains("stack overflow"))
         {
-            return format!("macro `{macro_name}` overflowed its stack");
+            return format!("{subject} overflowed its stack");
         }
         match signal {
-            Some(sig) => format!("macro `{macro_name}` crashed ({})", signal_name(sig)),
-            None => format!("macro `{macro_name}` crashed"),
+            Some(sig) => format!("{subject} crashed ({})", signal_name(sig)),
+            None => format!("{subject} crashed"),
         }
     }
 
     fn classify_disconnect(
-        macro_name: &str,
+        subject: &str,
         status: Option<std::process::ExitStatus>,
         stderr: &[u8],
         io_detail: Option<&str>,
     ) -> String {
         if let Some(status) = status {
             if let Some(signal) = status.signal() {
-                return classify_crash(macro_name, Some(signal), stderr);
+                return classify_crash(subject, Some(signal), stderr);
             }
             if !status.success() {
                 let stderr_text = String::from_utf8_lossy(stderr);
                 if stderr_text.contains("overflowed its stack")
                     || stderr_text.contains("stack overflow")
                 {
-                    return format!("macro `{macro_name}` overflowed its stack");
+                    return format!("{subject} overflowed its stack");
                 }
-                return format!("macro `{macro_name}` crashed (exit status {status})");
+                return format!("{subject} crashed (exit status {status})");
             }
         }
         match io_detail {
-            Some(detail) => format!("macro `{macro_name}` crashed ({detail})"),
-            None => format!("macro `{macro_name}` crashed"),
+            Some(detail) => format!("{subject} crashed ({detail})"),
+            None => format!("{subject} crashed"),
         }
     }
 
@@ -789,7 +789,7 @@ mod tests {
     fn crash_classification_recognizes_stack_overflow_and_other_signals() {
         assert_eq!(
             unix::classify_crash(
-                "m",
+                "macro `m`",
                 Some(6),
                 b"thread 'macro-server-worker' has overflowed its stack\nfatal runtime error: stack overflow\n"
             ),
@@ -797,18 +797,18 @@ mod tests {
         );
         assert_eq!(
             unix::classify_crash(
-                "m",
+                "macro `m`",
                 Some(11),
                 b"fatal runtime error: stack overflow\n"
             ),
             "macro `m` overflowed its stack"
         );
         assert_eq!(
-            unix::classify_crash("m", Some(11), b""),
+            unix::classify_crash("macro `m`", Some(11), b""),
             "macro `m` crashed (SIGSEGV)"
         );
         assert_eq!(
-            unix::classify_crash("m", Some(9), b""),
+            unix::classify_crash("macro `m`", Some(9), b""),
             "macro `m` crashed (SIGKILL)"
         );
     }

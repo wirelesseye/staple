@@ -945,6 +945,34 @@ pub(crate) fn constant_entry_function(
     builder.entry(constant_entry_name(binding), items)
 }
 
+/// `{ let a = value_of_a; …; value }`: the initializer `value` of a block-level
+/// `const`, with the earlier local constants it reads bound to their folded
+/// values, as a library can't see the block they are in.
+pub(crate) fn with_local_constants(
+    binding: &Binding,
+    value: &Expression,
+    locals: Vec<(String, Expression)>,
+    next_syntax_id: &mut usize,
+    syntax_module: ModuleId,
+) -> Expression {
+    if locals.is_empty() {
+        return value.clone();
+    }
+    let mut builder = EntryBuilder {
+        like: binding.syntax.clone(),
+        syntax_module,
+        next_syntax_id,
+    };
+    let mut items = locals
+        .into_iter()
+        .map(|(name, local)| builder.bind(&name, local))
+        .collect::<Vec<_>>();
+    items.push(Item::Expression(value.clone()));
+    let mut syntax = builder.syntax();
+    syntax.span = value.syntax().span.clone();
+    Expression::Block(staple_syntax::BlockExpression { syntax, items })
+}
+
 impl EntryBuilder<'_> {
     /// `def name = (arguments: MatchNode) => Syntax :: { items; Splice.splice result }`.
     fn entry(&mut self, name: String, mut items: Vec<Item>) -> Binding {

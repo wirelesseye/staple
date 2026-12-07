@@ -2360,6 +2360,16 @@ struct MacroExpander {
     /// The modules collecting their computed `const` bindings for one
     /// library, innermost last, each with the bindings collected so far.
     constant_batches: Vec<(ModuleId, Vec<constants::PendingConstant>)>,
+    /// Top-level `const` bindings whose initializers are ready and wait for
+    /// their module's library. Reaching one while it is still expanding is no
+    /// cycle: a later library reads its value.
+    constants_collected: HashSet<SyntaxId>,
+    /// The `const` bindings whose initializers are being made ready, innermost
+    /// last, so a cycle found on the way is reported as one of a `const`.
+    constants_readying: Vec<String>,
+    /// The members of each cycle reported so far, sorted, so a cycle that
+    /// another of its members finds again is not reported twice.
+    reported_cycles: Vec<Vec<String>>,
     /// Helpers and macro declarations the check-program pass expanded, whose
     /// module items replace the raw forms in `CheckSnapshot::compile_time`.
     expanded_check_items: HashSet<SyntaxId>,
@@ -2370,6 +2380,10 @@ struct MacroExpander {
     /// The declarations of the user macros whose bodies are running,
     /// innermost last.
     running_macros: Vec<closure::ItemId>,
+    /// The local bindings in scope where expansion is, one frame per scope,
+    /// innermost last. A block-level `const` that has folded is recorded with
+    /// its binding, so a later `const` can read its value.
+    local_scopes: Vec<Vec<(String, Option<SyntaxId>)>>,
     /// See `MacroAnalysis::closure_misses`.
     closure_misses: Vec<(String, String)>,
     module_names: Vec<String>,
@@ -3326,10 +3340,14 @@ impl MacroExpander {
             constant_values: HashMap::new(),
             constant_failures: HashSet::new(),
             constant_batches: Vec::new(),
+            constants_collected: HashSet::new(),
+            constants_readying: Vec::new(),
+            reported_cycles: Vec::new(),
             expanded_check_items: HashSet::new(),
             cycles: Vec::new(),
             macro_ready_order: Vec::new(),
             running_macros: Vec::new(),
+            local_scopes: Vec::new(),
             closure_misses: Vec::new(),
             module_names: program
                 .modules()
@@ -6381,11 +6399,13 @@ impl MacroExpander {
                 if binding.kind == BindingKind::Const {
                     if self.computes_constant(binding) {
                         self.fold_constant(module, binding);
+                    } else if compiled_call::compiling() && binding.value.is_some() {
+                        self.fold_block_constant(module, binding);
                     } else {
                         // What the initializer calls has to be expanded first.
                         let ready = binding.value.as_ref().is_some_and(|value| {
                             let span = value.syntax().span.clone();
-                            self.ensure_expression_ready(module, value, &span).is_ok()
+                            self.ensure_expression_ready(module, value, &span, None).is_ok()
                         });
                         if ready {
                             self.evaluate_constant(module, binding);
@@ -6427,6 +6447,23 @@ impl MacroExpander {
         }
     }
 
+    /// Puts what the expanded block item `item` binds in the innermost local
+    /// scope: a folded `const` with its binding, anything else by name.
+    fn bind_local_item(&mut self, item: &Item) {
+        let names = match item {
+            Item::Binding(binding) => {
+                let folded = binding.kind == BindingKind::Const
+                    && self.constant_values.contains_key(&binding.syntax.id);
+                vec![(binding.name.clone(), folded.then_some(binding.syntax.id))]
+            }
+            Item::PatternBinding(binding) => pattern_names(&binding.pattern),
+            _ => Vec::new(),
+        };
+        if let Some(frame) = self.local_scopes.last_mut() {
+            frame.extend(names);
+        }
+    }
+
     fn expand_block(&mut self, module: ModuleId, block: &mut BlockExpression, depth: usize) {
         // Only the block's own submodules and imports change the scope, and
         // nested blocks restore theirs, so most blocks need no snapshot.
@@ -6450,10 +6487,31 @@ impl MacroExpander {
                 _ => {}
             }
         }
+        // A local `def` or `const` is in scope before its position, as name
+        // resolution hoists it, but a `const` has no value to read until it
+        // has folded.
+        let hoisted = block
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Binding(binding)
+                    if matches!(binding.kind, BindingKind::Def | BindingKind::Const) =>
+                {
+                    Some((binding.name.clone(), None))
+                }
+                _ => None,
+            })
+            .collect();
+        self.local_scopes.push(hoisted);
         let mut expanded = Vec::new();
         for item in std::mem::take(&mut block.items) {
-            expanded.extend(self.expand_block_item(module, item, depth));
+            let items = self.expand_block_item(module, item, depth);
+            for item in &items {
+                self.bind_local_item(item);
+            }
+            expanded.extend(items);
         }
+        self.local_scopes.pop();
         block.items = expanded;
         if let Some(outer) = outer {
             self.scopes[module.0] = outer;
@@ -6745,7 +6803,9 @@ impl MacroExpander {
 
         match expression {
             Expression::Function(mut function) => {
+                self.local_scopes.push(pattern_names(&function.pattern));
                 function.body = Box::new(self.expand_expression(module, *function.body, depth));
+                self.local_scopes.pop();
                 Expression::Function(function)
             }
             Expression::TypeApplication(mut application) => {
@@ -6761,7 +6821,9 @@ impl MacroExpander {
             Expression::Match(mut match_) => {
                 match_.subject = Box::new(self.expand_expression(module, *match_.subject, depth));
                 for arm in &mut match_.arms {
+                    self.local_scopes.push(pattern_names(&arm.pattern));
                     arm.body = self.expand_expression(module, arm.body.clone(), depth);
+                    self.local_scopes.pop();
                 }
                 Expression::Match(match_)
             }
@@ -14354,6 +14416,37 @@ fn type_contains_syntax(ty: &Type) -> bool {
             false
         }
     }
+}
+
+/// The local names `pattern` binds, as name resolution reads them: a
+/// capitalized name is a constructor, not a binding.
+fn pattern_names(pattern: &Pattern) -> Vec<(String, Option<SyntaxId>)> {
+    fn collect(pattern: &Pattern, names: &mut Vec<(String, Option<SyntaxId>)>) {
+        match pattern {
+            Pattern::Binding(binding) => {
+                if !binding.name.chars().next().is_some_and(char::is_uppercase) {
+                    names.push((binding.name.clone(), None));
+                }
+            }
+            Pattern::At(at) => {
+                names.push((at.binding.name.clone(), None));
+                collect(&at.pattern, names);
+            }
+            Pattern::Product(product) => {
+                for element in &product.elements {
+                    collect(element, names);
+                }
+            }
+            Pattern::Nominal(nominal) => collect(&nominal.argument, names),
+            Pattern::Wildcard(_)
+            | Pattern::StringLiteral(_)
+            | Pattern::CharLiteral(_)
+            | Pattern::Splice(_) => {}
+        }
+    }
+    let mut names = Vec::new();
+    collect(pattern, &mut names);
+    names
 }
 
 fn type_contains_unshadowed_syntax(ty: &Type, declared: &std::collections::HashSet<&str>) -> bool {

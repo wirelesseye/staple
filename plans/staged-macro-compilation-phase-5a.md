@@ -303,12 +303,21 @@ results.
   - A macro, or another `const`, whose closure reads it waits until it has
     folded.
 - A `const` that its own closure needs is reported as a cycle, with the same
-  chain diagnostic macros use. This replaces "rejected" unbounded recursion.
+  chain notes macros use: "constant `x` is needed to compute its own value",
+  then "note: `b` in main is needed by `a` in main" for each link. A chain
+  that closes on a macro keeps the macro wording. This replaces "rejected"
+  unbounded recursion.
 - A `const` whose initializer never finishes is stopped by the server's limits
-  (Decision 6), and reported at the `const`.
-- An initializer may use items but not the local bindings or parameters
-  around it. A block-level `const` that names a local is an error at that
-  name.
+  (Decision 6), and reported at the `const` in its own words: "constant `x`
+  did not finish within 2 s", "constant `x` overflowed its stack".
+- A block-level `const` moves to compiled code too. It tries the literal fast
+  path, and otherwise builds a library of its own when expansion reaches it,
+  since it can't be collected ahead of the walk.
+- An initializer may use items, and an earlier block-level `const` of an
+  enclosing block, read through its folded value. It may not use parameters,
+  `let`s, pattern bindings or any other local: naming one is "a `const`
+  initializer cannot use the local binding `n`", at that name. A local that
+  shadows an item is still that error.
 
 ### 10. Untyped integers compute at `I32`
 
@@ -541,7 +550,7 @@ example against the compiler.
 | 4. Constant entries and libraries | done | `61984cf5` | Full tier: workspace 2405 passed, 9 failed; macro-library tests 33 passed, 0 failed; engines: the standard library 45/45, the rest 2037/2080; ``could not be run as compiled code``: 0 inputs. The 43 engine differences: about 10 folded constants spelled `A :: lifted` with suffixes, one pointer-width constant that now folds, one function-valued constant that is now a type error, two that the fixes below cover, and the rest programs the interpreter rejects (`Lift`, splices, step limit against timeout, spans), as decision 1 expects. The expansion gate (188/232) and the closure check (1 input) timed out cold. The 9 failures, all fixed: six tests reading the evaluator's spelling, imports of re-exported names dropped from closures, `coro`/`await` not reaching `std.coroutine`'s types, and two float tests with untyped operands at `F32`, now suffixed by the user's decision. Then the quick tier, unscoped: workspace 2414 passed, 0 failed; macro-library tests 33 passed, 0 failed; closure check clean (232 inputs); the gate timed out on 32 inputs cold, and captured again warm matched 231/232, the difference `std/syntax.sta` (`Lift`, `@derive_lift`). See Findings. |
 | 5. Types | done | `367dd3e3` | Targeted: `tests/number_literals.rs` 13 passed, 0 failed. No quick tier: the task changed only a test and this plan. No compiler change: constants already had one type, so decision 3's `_` positions were dropped, and Phase 10 of the product-packs plan (`11200a69`) gave products their names. See Findings. |
 | 6. The literal fast path | done | `0a04e46c` | Quick tier: workspace 2453 passed; macro-library 35 passed; closure check clean. Expansion (re-captured warm): 226/232, differing in `std/number/types.sta` and `std/syntax.sta` (this task), `std/string.sta` (labeled implementation headers, newer than the baseline), and `std/rand.sta`, `closures_captures`, `finalizers` (older baseline differences). See Findings. |
-| 7. Stages, cycles and captures | not started | | |
+| 7. Stages, cycles and captures | done | | Quick tier: workspace 2457 passed, macro-library 38 passed, closure check clean; expansion gate 226/232 warm (182 cold, 46 timeouts), the six differences are the expected baseline. See Findings. |
 | 8. Overflow | not started | | |
 | 9. Floats | not started | | |
 | 10. Layout, target width and the language server | not started | | |
@@ -1004,3 +1013,82 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   empty cache that no constant entry runs. `fast_constants.rs` has a unit
   test of the `%g` text. `compiler.rs` and `number_literals.rs` read the new
   spellings and messages.
+
+### Task 7: stages, cycles and captures
+
+- **A computed `const`'s readiness is a hard stage step.** Under the compiled
+  engine, `ensure_expression_ready` no longer counts as soft for a `const`,
+  so an item still expanding that the initializer needs is a cycle. Before
+  settling, it looks for the innermost such item on the stage stack and
+  finds the shortest chain of references to it from the initializer, so the
+  notes go through what links the cycle: `a`, `b` and `c` that need each
+  other read "`b` is needed by `a`", "`c` … by `b`", "`a` … by `c`". The
+  closure is transitive, so without that search the first item reached was
+  `a` itself, and the note was "`a` is needed by `a`".
+- **Each cycle is reported once.** Every member of a cycle finds it again
+  when the walk reaches it, and a cycle through a macro was reported once in
+  the macro's words and once in the constant's. The expander now remembers
+  the members of each cycle it reported and skips one with the same members.
+  This applies to macro cycles too.
+- **A `const` waiting in its module's batch is no cycle.** The `const` that
+  opens a batch is still on the stage stack while the others of its module
+  are expanded ahead, and one of those may read it. Such a `const` is
+  recorded as collected, and reaching it is not a cycle: the later library
+  reads its value, as before.
+- **The fast path's own cycle** (`const x = x + 1`) is now found by the stage
+  check first. If the `const` was made ready where cycles are only recorded,
+  the fold reports it with the same message instead of calling the evaluator.
+- **A cycle through a macro keeps the macro wording.** In
+  `macro m = … A …` with `const A: I32 = m 1`, expanding `A`'s initializer
+  reaches `m` first, so the chain closes on `m`.
+- **The server's messages take a subject.** `MacroClient::call` takes
+  "macro `m`" or "constant `x`" rather than a bare name, so a timeout, a
+  stack overflow, a panic, a crash or forwarded output names a constant as a
+  constant.
+- **Block-level constants are compiled.** Expansion now keeps the local
+  scopes it is in: a function's and a match arm's pattern names, and a
+  block's bindings, with each local `def` and `const` hoisted as name
+  resolution does, but without a value. A block-level `const` is checked
+  against them: a name bound to a folded local `const` is read through its
+  value, and any other local is "a `const` initializer cannot use the local
+  binding `n`", at the name. The scan that finds the names is the closure
+  scanner's, so a lambda inside the initializer still binds its own
+  parameters. A name a macro wrote is not checked, as it resolves where the
+  macro is.
+  - For the fast path, the names of local constants are replaced by their
+    values (without the annotation's ascription, since a folded number
+    carries its suffix). For a build, the initializer becomes
+    `{ let a = value_of_a; …; e }`, so the library sees them without the
+    block.
+  - Each block-level `const` the fast path declines builds a library of its
+    own. In the evaluator a block-level `const` couldn't read another, so
+    reading an earlier one is new.
+- **Block-level constants in manifests.** A manifest found a `const` only
+  among its module's top-level items, so building a block-level one failed
+  with "no macro declaration or `const`". A block-level `const` is now named
+  `item.name` after the item it is written in (`total.c`), numbered among
+  constants of the same name in the order they are written, as macro
+  overloads are. Its stable key adds the number when it is not 0. Libraries
+  are labelled with that name in the stats.
+- **What happened before.** `const x: I32 = id x` built and failed with
+  "unknown name `x`", `id b`/`id a` likewise; `const x = x + 1` gave the
+  evaluator's "recursed too deeply"; a non-terminating initializer gave
+  "macro `x` did not finish within 2 s"; and `const k: I32 = n + 1` in a
+  function gave "compile-time name `n` is not available", or silently read
+  an item `n` that the parameter shadows. A macro that reads a computed
+  `const` already worked.
+- Tests:
+  - `compiler.rs`: `rejects_self_referential_const_bindings` now expects the
+    cycle for the fast path's `x + 1` and for a computed `id x`;
+    `constants_that_need_each_other_are_reported_as_one_cycle`;
+    `a_block_level_constant_that_needs_its_own_function_is_a_cycle`;
+    `a_block_level_constant_cannot_name_a_local` (a parameter shadowing an
+    item, and a local `const` written later, with their lines and columns);
+    `a_block_level_constant_reads_an_earlier_one`.
+  - `compiled_macros.rs`: `a_macro_reads_a_computed_constant`;
+    `a_constant_that_never_finishes_is_stopped_at_the_constant` (with
+    `STAPLE_MACRO_TIMEOUT=1s`); and
+    `block_level_constants_build_libraries_of_their_own`, which also checks
+    that a warm rebuild loads the block-level libraries by their keys.
+  - `macro_server.rs` and the client's unit tests pass the subject.
+

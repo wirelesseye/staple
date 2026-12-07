@@ -173,13 +173,180 @@ pub(crate) fn macro_overload_key(
             }
         }
     }
-    let binding = module_constants(program, module).find(|binding| binding.syntax.id == declaration_id)?;
+    if let Some(binding) = module_constants(program, module).find(|binding| binding.syntax.id == declaration_id) {
+        return Some(EntryKey {
+            module: module_key(program, module),
+            constant: true,
+            macro_name: binding.name.clone(),
+            overload_index: 0,
+        });
+    }
+    let (name, index, _) = block_constants(program, module)
+        .into_iter()
+        .find(|(_, _, binding)| binding.syntax.id == declaration_id)?;
     Some(EntryKey {
         module: module_key(program, module),
         constant: true,
-        macro_name: binding.name.clone(),
-        overload_index: 0,
+        macro_name: name,
+        overload_index: index,
     })
+}
+
+/// The `const` bindings written in blocks of `module`'s items, each named
+/// `item.name` after the item it is in, and numbered among those of the same
+/// name in the order they are written, as macro overloads are.
+pub(crate) fn block_constants(
+    program: &Program,
+    module: ModuleId,
+) -> Vec<(String, usize, &staple_syntax::Binding)> {
+    use staple_syntax::{Expression, StringTemplatePart};
+    struct Walk<'a> {
+        item: &'a str,
+        found: Vec<(String, usize, &'a staple_syntax::Binding)>,
+        counts: HashMap<String, usize>,
+    }
+    impl<'a> Walk<'a> {
+        fn top(&mut self, item: &'a Item) {
+            match item {
+                Item::Modified(modified) => self.top(&modified.item),
+                Item::Binding(binding) => {
+                    if let Some(value) = &binding.value {
+                        self.item = &binding.name;
+                        self.expression(value);
+                    }
+                }
+                Item::TraitImplementation(implementation) => {
+                    for member in &implementation.members {
+                        self.item = &member.name;
+                        self.expression(&member.value);
+                    }
+                }
+                Item::MacroDeclaration(declaration) => {
+                    if let Some(value) = &declaration.value {
+                        self.item = &declaration.name;
+                        self.expression(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn block_item(&mut self, item: &'a Item) {
+            match item {
+                Item::Modified(modified) => self.block_item(&modified.item),
+                Item::Binding(binding) => {
+                    if binding.kind == staple_syntax::BindingKind::Const {
+                        let name = format!("{}.{}", self.item, binding.name);
+                        let index = self.counts.entry(name.clone()).or_insert(0);
+                        self.found.push((name, *index, binding));
+                        *index += 1;
+                    }
+                    if let Some(value) = &binding.value {
+                        self.expression(value);
+                    }
+                }
+                Item::PatternBinding(binding) => self.expression(&binding.value),
+                Item::Assignment(assignment) => {
+                    self.expression(&assignment.target);
+                    self.expression(&assignment.value);
+                }
+                Item::Return(item) => self.expression(&item.value),
+                Item::Break(item) => {
+                    if let Some(value) = &item.value {
+                        self.expression(value);
+                    }
+                }
+                Item::Expression(expression) => self.expression(expression),
+                _ => {}
+            }
+        }
+
+        fn block(&mut self, block: &'a staple_syntax::BlockExpression) {
+            for item in &block.items {
+                self.block_item(item);
+            }
+        }
+
+        fn expression(&mut self, expression: &'a Expression) {
+            match expression {
+                Expression::Function(function) => self.expression(&function.body),
+                Expression::TypeAscription(ascription) => self.expression(&ascription.value),
+                Expression::TypeApplication(application) => self.expression(&application.value),
+                Expression::Match(match_) => {
+                    self.expression(&match_.subject);
+                    for arm in &match_.arms {
+                        self.expression(&arm.body);
+                    }
+                }
+                Expression::Loop(loop_) => self.block(&loop_.body),
+                Expression::Coro(coro) => self.block(&coro.body),
+                Expression::Await(await_) => self.expression(&await_.operand),
+                Expression::With(with) => {
+                    self.expression(&with.value);
+                    self.block(&with.body);
+                }
+                Expression::Block(block) => self.block(block),
+                Expression::Product(product) => {
+                    for element in &product.elements {
+                        self.expression(&element.value);
+                    }
+                }
+                Expression::RepeatedProduct(repeated) => self.expression(&repeated.value),
+                Expression::Call(call) => {
+                    self.expression(&call.callee);
+                    self.expression(&call.argument);
+                }
+                Expression::Access(access) => self.expression(&access.value),
+                Expression::Index(index) => {
+                    self.expression(&index.value);
+                    self.expression(&index.index);
+                }
+                Expression::Unary(unary) => self.expression(&unary.operand),
+                Expression::Try(try_) => self.expression(&try_.operand),
+                Expression::Conversion(conversion) => self.expression(&conversion.value),
+                Expression::Binary(binary) => {
+                    self.expression(&binary.left);
+                    self.expression(&binary.right);
+                }
+                Expression::Pipe(pipe) => {
+                    self.expression(&pipe.receiver);
+                    self.expression(&pipe.stage);
+                }
+                Expression::Logical(logical) => {
+                    self.expression(&logical.left);
+                    self.expression(&logical.right);
+                }
+                Expression::StringTemplate(template) => {
+                    for part in &template.parts {
+                        if let StringTemplatePart::Interpolation(interpolation) = part {
+                            self.expression(&interpolation.expression);
+                        }
+                    }
+                }
+                Expression::Resource(_)
+                | Expression::SyntaxArgument(_)
+                | Expression::VisibilityArgument(_)
+                | Expression::Quote(_)
+                | Expression::Splice(_)
+                | Expression::Name(_)
+                | Expression::String(_)
+                | Expression::CString(_)
+                | Expression::Char(_)
+                | Expression::Byte(_)
+                | Expression::Integer(_)
+                | Expression::Float(_) => {}
+            }
+        }
+    }
+    let mut walk = Walk {
+        item: "",
+        found: Vec::new(),
+        counts: HashMap::new(),
+    };
+    for item in &program.module(module).syntax.items {
+        walk.top(item);
+    }
+    walk.found
 }
 
 /// The `const` bindings written at the top level of `module`.
@@ -209,7 +376,9 @@ pub fn stable_entry_key(
     declaration_id: SyntaxId,
 ) -> Option<String> {
     let key = macro_overload_key(program, module, declaration_id)?;
-    Some(if key.constant {
+    Some(if key.constant && key.overload_index > 0 {
+        format!("{}#const#{}#{}", key.module.display(), key.macro_name, key.overload_index)
+    } else if key.constant {
         format!("{}#const#{}", key.module.display(), key.macro_name)
     } else {
         format!(
@@ -406,7 +575,14 @@ impl LibraryManifest {
                     entry.key.module.display()
                 )
             })?;
-            let declaration_id = if entry.key.constant {
+            let declaration_id = if entry.key.constant && entry.key.macro_name.contains('.') {
+                block_constants(program, module_id)
+                    .into_iter()
+                    .find(|(name, index, _)| {
+                        *name == entry.key.macro_name && *index == entry.key.overload_index
+                    })
+                    .map(|(_, _, binding)| binding.syntax.id)
+            } else if entry.key.constant {
                 module_constants(program, module_id)
                     .find(|binding| binding.name == entry.key.macro_name)
                     .map(|binding| binding.syntax.id)

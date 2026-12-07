@@ -13760,22 +13760,139 @@ fn rejects_const_initializers_that_cannot_be_folded_to_a_compile_time_constant()
     );
 }
 
-#[test]
-fn rejects_self_referential_const_bindings() {
+/// The diagnostics of resolving `source`, which should fail.
+fn constant_diagnostics(source: &str) -> Vec<Diagnostic> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let program = ProgramLoader::new()
         .with_standard_library_root(root.join("stdlib"))
-        .load_source("const x = x + 1\n", root)
+        .load_source(source, root)
         .expect("source should parse");
-    let diagnostics = NameResolver::new()
+    NameResolver::new()
         .resolve_program(program)
-        .expect_err_diagnostics("a self-referential const should be rejected, not hang or crash");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("recursed too deeply")),
-        "{diagnostics:?}"
+        .expect_err_diagnostics("the constants should be rejected, not hang or crash")
+}
+
+/// The messages of `diagnostics`, in order.
+fn messages(diagnostics: &[Diagnostic]) -> Vec<&str> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect()
+}
+
+#[test]
+fn rejects_self_referential_const_bindings() {
+    for source in [
+        "const x = x + 1\n",
+        "def id: I32 -> I32 = n => n\nconst x: I32 = id x\n",
+    ] {
+        let diagnostics = constant_diagnostics(source);
+        assert_eq!(
+            messages(&diagnostics),
+            vec![
+                "constant `x` is needed to compute its own value",
+                "note: `x` in <stdin> is needed by `x` in <stdin>",
+            ],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn constants_that_need_each_other_are_reported_as_one_cycle() {
+    let diagnostics = constant_diagnostics(concat!(
+        "def id: I32 -> I32 = n => n\n",
+        "const a: I32 = id b\n",
+        "const b: I32 = id c\n",
+        "const c: I32 = id a\n",
+    ));
+    assert_eq!(
+        messages(&diagnostics),
+        vec![
+            "constant `a` is needed to compute its own value",
+            "note: `b` in <stdin> is needed by `a` in <stdin>",
+            "note: `c` in <stdin> is needed by `b` in <stdin>",
+            "note: `a` in <stdin> is needed by `c` in <stdin>",
+        ]
     );
+}
+
+#[test]
+fn a_block_level_constant_that_needs_its_own_function_is_a_cycle() {
+    let diagnostics = constant_diagnostics(concat!(
+        "def f: I32 -> I32 = n => {\n",
+        "    const k: I32 = g 1\n",
+        "    k + n\n",
+        "}\n",
+        "def g: I32 -> I32 = n => f n\n",
+    ));
+    assert_eq!(
+        messages(&diagnostics),
+        vec![
+            "constant `k` is needed to compute its own value",
+            "note: `g` in <stdin> is needed by `f` in <stdin>",
+            "note: `f` in <stdin> is needed by `g` in <stdin>",
+        ]
+    );
+}
+
+#[test]
+fn a_block_level_constant_cannot_name_a_local() {
+    // A parameter, one that shadows an item, and a local constant written
+    // after it.
+    let diagnostics = constant_diagnostics(concat!(
+        "def n: I32 = 5\n",
+        "def f: I32 -> I32 = n => {\n",
+        "    const k: I32 = n + 1\n",
+        "    const a: I32 = b + 1\n",
+        "    const b: I32 = 2\n",
+        "    k + a\n",
+        "}\n",
+    ));
+    let at = |diagnostic: &Diagnostic| match &diagnostic.span {
+        staple_syntax::Span::User {
+            location: Some(location),
+            ..
+        } => Some((location.line, location.column)),
+        _ => None,
+    };
+    let found = diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.message.as_str(), at(diagnostic)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        vec![
+            ("a `const` initializer cannot use the local binding `n`", Some((3, 20))),
+            ("a `const` initializer cannot use the local binding `b`", Some((4, 20))),
+        ]
+    );
+}
+
+#[test]
+fn a_block_level_constant_reads_an_earlier_one() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let program = ProgramLoader::new()
+        .with_standard_library_root(root.join("stdlib"))
+        .load_source(
+            concat!(
+                "def f: I32 -> I32 = n => {\n",
+                "    const a: I32 = 6\n",
+                "    {\n",
+                "        const b: I32 = a * 7\n",
+                "        b + n\n",
+                "    }\n",
+                "}\n",
+            ),
+            root,
+        )
+        .expect("source should parse");
+    let resolved = NameResolver::new()
+        .resolve_program(program)
+        .expect("an earlier local constant should be readable");
+    TypeChecker::new()
+        .check(resolved)
+        .expect("the folded constants should type-check");
 }
 
 #[test]

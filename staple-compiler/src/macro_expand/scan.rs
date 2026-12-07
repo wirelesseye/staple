@@ -25,6 +25,9 @@ pub(super) struct Scan {
     /// Names used as methods or pipe stages, which resolve against the
     /// receiver's companion functions rather than against the scope.
     pub(super) methods: Vec<String>,
+    /// Names written as values, outside quotations and not bound inside what
+    /// was scanned: the first name of each path, with where it is written.
+    pub(super) values: Vec<(String, Syntax)>,
 }
 
 impl Scan {
@@ -107,6 +110,17 @@ impl Scanner {
         } else {
             self.scan.refs.push(reference);
         }
+    }
+
+    /// A path written as a value.
+    fn value(&mut self, path: Vec<String>, syntax: &Syntax) {
+        if self.quote_depth == 0
+            && let Some(first) = path.first()
+            && !self.is_local(first)
+        {
+            self.scan.values.push((first.clone(), syntax.clone()));
+        }
+        self.reference(path, syntax);
     }
 
     fn method(&mut self, name: &str) {
@@ -550,7 +564,7 @@ impl Scanner {
             }
             Expression::Access(access) => {
                 if let Some(path) = Self::path(expression) {
-                    self.reference(path, &access.syntax);
+                    self.value(path, &access.syntax);
                 } else {
                     if let Accessor::Method(name) = &access.accessor {
                         self.method(name);
@@ -679,7 +693,7 @@ impl Scanner {
                 }
                 self.quote_depth -= 1;
             }
-            Expression::Name(name) => self.reference(vec![name.name.clone()], &name.syntax),
+            Expression::Name(name) => self.value(vec![name.name.clone()], &name.syntax),
             Expression::StringTemplate(template) => {
                 for part in &template.parts {
                     if let staple_syntax::StringTemplatePart::Interpolation(interpolation) = part {

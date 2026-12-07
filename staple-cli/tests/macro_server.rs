@@ -456,7 +456,7 @@ mod unix_tests {
         client.call(
             library,
             &info.entry_shim,
-            &info.name,
+            &format!("macro `{}`", info.name),
             CallContext {
                 definition_module: info.definition_module,
                 next_mark: mark,

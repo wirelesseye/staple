@@ -53,7 +53,10 @@ impl MacroExpander {
         };
         let span = value.syntax().span.clone();
         // What the initializer calls has to be expanded first.
-        if self.ensure_expression_ready(module, value, &span).is_err() {
+        if self
+            .ensure_expression_ready(module, value, &span, Some(&binding.name))
+            .is_err()
+        {
             self.constant_failures.insert(id);
             return;
         }
@@ -67,10 +70,19 @@ impl MacroExpander {
                 self.constant_failures.insert(id);
                 return;
             }
-            // Until cycles are stage errors, the evaluator reports them.
-            fast_constants::FastFold::Cycle => return self.evaluate_constant(module, binding),
+            // The stage check above finds a `const` that reaches itself, unless
+            // it was made ready where cycles are only recorded.
+            fast_constants::FastFold::Cycle => {
+                self.constant_failures.insert(id);
+                self.diagnostics.push(Diagnostic::new(
+                    span,
+                    format!("constant `{}` is needed to compute its own value", binding.name),
+                ));
+                return;
+            }
             fast_constants::FastFold::Declined => {}
         }
+        self.constants_collected.insert(id);
         let pending = PendingConstant {
             module,
             binding: binding.clone(),
@@ -94,6 +106,105 @@ impl MacroExpander {
         if let Some(value) = self.constant_values.get(&id) {
             binding.value = Some(value.clone());
         }
+    }
+
+    /// Gives the block-level `const` `binding` its value under the compiled
+    /// engine: folded by the compiler if it can, and otherwise built in a
+    /// library of its own, since it can't be collected ahead of the walk. Its
+    /// initializer may read an earlier local `const` but no other local.
+    pub(super) fn fold_block_constant(&mut self, module: ModuleId, binding: &mut Binding) {
+        let id = binding.syntax.id;
+        if let Some(value) = self.constant_values.get(&id) {
+            binding.value = Some(value.clone());
+            return;
+        }
+        if self.constant_failures.contains(&id) {
+            return;
+        }
+        let Some(value) = binding.value.clone() else {
+            return;
+        };
+        let span = value.syntax().span.clone();
+        let Some(locals) = self.local_constants_read(&value) else {
+            self.constant_failures.insert(id);
+            return;
+        };
+        let readied = match self.syntax_module {
+            Some(syntax_module) => check_program::with_local_constants(
+                binding,
+                &value,
+                locals.clone(),
+                &mut self.next_syntax_id,
+                syntax_module,
+            ),
+            None => value.clone(),
+        };
+        if self
+            .ensure_expression_ready(module, &readied, &span, Some(&binding.name))
+            .is_err()
+        {
+            self.constant_failures.insert(id);
+            return;
+        }
+        if let Some(substituted) = substitute_local_constants(&value, &locals) {
+            let mut candidate = binding.clone();
+            candidate.value = Some(substituted);
+            match self.fold_constant_here(module, &candidate) {
+                fast_constants::FastFold::Folded(value) => {
+                    self.constant_values.insert(id, value.clone());
+                    binding.value = Some(value);
+                    return;
+                }
+                fast_constants::FastFold::Failed => {
+                    self.constant_failures.insert(id);
+                    return;
+                }
+                fast_constants::FastFold::Cycle | fast_constants::FastFold::Declined => {}
+            }
+        }
+        let mut pending = binding.clone();
+        pending.value = Some(readied);
+        self.build_constants(vec![PendingConstant { module, binding: pending }], &span);
+        if let Some(value) = self.constant_values.get(&id) {
+            binding.value = Some(value.clone());
+        }
+    }
+
+    /// The earlier local constants `initializer` reads, with their folded
+    /// values, or `None` when it names another local, which is reported.
+    fn local_constants_read(&mut self, initializer: &Expression) -> Option<Vec<(String, Expression)>> {
+        let scan = super::scan::Scan::expression(initializer, &[], self.closure.std_modules());
+        let mut locals: Vec<(String, Expression)> = Vec::new();
+        let mut allowed = true;
+        for (name, syntax) in scan.values {
+            // A name a macro wrote resolves where that macro is.
+            if syntax.definition_module().is_some() {
+                continue;
+            }
+            let local = self
+                .local_scopes
+                .iter()
+                .rev()
+                .find_map(|frame| frame.iter().rev().find(|(bound, _)| *bound == name));
+            match local {
+                None => {}
+                Some((_, Some(constant))) => {
+                    if !locals.iter().any(|(read, _)| *read == name)
+                        && let Some(value) = self.constant_values.get(constant)
+                    {
+                        locals.push((name, value.clone()));
+                    }
+                }
+                Some((_, None)) => {
+                    allowed = false;
+                    self.diagnostics.push(Diagnostic::new(
+                        syntax.span.clone(),
+                        format!("a `const` initializer cannot use the local binding `{name}`"),
+                    ));
+                }
+            }
+        }
+        allowed.then_some(locals)
     }
 
     /// The top-level computed `const` items of `module` other than `except`
@@ -380,6 +491,64 @@ impl MacroExpander {
             self.closure.record_expansion(id, replace(&group), complete);
         }
     }
+}
+
+/// `initializer` with each name of `locals` replaced by its value, when the
+/// names are only inside the shapes the compiler folds; `None` otherwise.
+fn substitute_local_constants(
+    initializer: &Expression,
+    locals: &[(String, Expression)],
+) -> Option<Expression> {
+    if locals.is_empty() {
+        return Some(initializer.clone());
+    }
+    let substitute = |expression: &Expression| substitute_local_constants(expression, locals);
+    Some(match initializer {
+        // A folded value writes a suffix on every number, so the ascription of
+        // an annotated `const` adds nothing here.
+        Expression::Name(name) => match locals.iter().find(|(local, _)| *local == name.name) {
+            Some((_, Expression::TypeAscription(ascription))) => (*ascription.value).clone(),
+            Some((_, value)) => value.clone(),
+            None => initializer.clone(),
+        },
+        Expression::Access(access) => {
+            let mut access = access.clone();
+            access.value = Box::new(substitute(&access.value)?);
+            Expression::Access(access)
+        }
+        Expression::Unary(unary) => {
+            let mut unary = unary.clone();
+            unary.operand = Box::new(substitute(&unary.operand)?);
+            Expression::Unary(unary)
+        }
+        Expression::Binary(binary) => {
+            let mut binary = binary.clone();
+            binary.left = Box::new(substitute(&binary.left)?);
+            binary.right = Box::new(substitute(&binary.right)?);
+            Expression::Binary(binary)
+        }
+        Expression::Product(product) => {
+            let mut product = product.clone();
+            for element in &mut product.elements {
+                element.value = substitute(&element.value)?;
+            }
+            Expression::Product(product)
+        }
+        Expression::TypeAscription(ascription) => {
+            let mut ascription = ascription.clone();
+            ascription.value = Box::new(substitute(&ascription.value)?);
+            Expression::TypeAscription(ascription)
+        }
+        Expression::Call(call) => {
+            let mut call = call.clone();
+            call.argument = Box::new(substitute(&call.argument)?);
+            Expression::Call(call)
+        }
+        Expression::Integer(_) | Expression::Float(_) | Expression::String(_) | Expression::Char(_) => {
+            initializer.clone()
+        }
+        _ => return None,
+    })
 }
 
 /// Whether `initializer` is made only of literals, `-` on them, a float's

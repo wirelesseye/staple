@@ -559,6 +559,11 @@ impl ClosureIndex {
     }
 
     /// The unit that holds the declaration with syntax id `inner`.
+    /// The standard-library modules operator syntax resolves against.
+    pub(super) fn std_modules(&self) -> StdModules {
+        self.std_modules
+    }
+
     pub(super) fn unit_of(&self, inner: SyntaxId) -> Option<ItemId> {
         let unit = self.inner.get(&inner).copied().unwrap_or(inner);
         self.items.contains_key(&unit).then_some(unit)
@@ -1045,6 +1050,46 @@ impl ClosureIndex {
         let scan = Scan::expression(expression, &[], self.std_modules);
         let seed = Rc::new(self.resolve_scan(lookup, module, None, &scan));
         self.close(lookup, None, seed, is_template)
+    }
+
+    /// The shortest chain of items, each referring to the next, from what
+    /// `expression` names in `module` to `target`, ending with `target`.
+    pub(super) fn path_from_expression(
+        &mut self,
+        lookup: &Lookup,
+        module: ModuleId,
+        expression: &Expression,
+        target: ItemId,
+    ) -> Option<Vec<ItemId>> {
+        let scan = Scan::expression(expression, &[], self.std_modules);
+        let seed = self.resolve_scan(lookup, module, None, &scan);
+        let mut previous: HashMap<ItemId, Option<ItemId>> = HashMap::new();
+        let mut queue = std::collections::VecDeque::new();
+        for item in seed.items.iter().chain(&seed.macros) {
+            if previous.insert(*item, None).is_none() {
+                queue.push_back(*item);
+            }
+        }
+        while let Some(item) = queue.pop_front() {
+            if item == target {
+                let mut path = vec![item];
+                let mut at = item;
+                while let Some(Some(before)) = previous.get(&at) {
+                    path.push(*before);
+                    at = *before;
+                }
+                path.reverse();
+                return Some(path);
+            }
+            let resolved = self.resolved(lookup, item);
+            for next in resolved.items.iter().chain(&resolved.macros) {
+                if !previous.contains_key(next) {
+                    previous.insert(*next, Some(item));
+                    queue.push_back(*next);
+                }
+            }
+        }
+        None
     }
 
     /// The closure items referenced by a list of `(module, item)` pairs

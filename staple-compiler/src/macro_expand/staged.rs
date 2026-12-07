@@ -27,6 +27,7 @@ pub(super) struct SavedState {
     steps: usize,
     compile_time_depth: usize,
     running_macros: Vec<ItemId>,
+    local_scopes: Vec<Vec<(String, Option<SyntaxId>)>>,
 }
 
 /// A step of the staged expansion in progress: a macro being made ready or an
@@ -64,6 +65,7 @@ impl MacroExpander {
             steps: std::mem::take(&mut self.steps),
             compile_time_depth: std::mem::take(&mut self.compile_time_depth),
             running_macros: std::mem::take(&mut self.running_macros),
+            local_scopes: std::mem::take(&mut self.local_scopes),
         }
     }
 
@@ -85,6 +87,7 @@ impl MacroExpander {
         self.steps = saved.steps;
         self.compile_time_depth = saved.compile_time_depth;
         self.running_macros = saved.running_macros;
+        self.local_scopes = saved.local_scopes;
     }
 
     /// Makes `definition` ready to run: its closure is expanded, and so are
@@ -482,16 +485,33 @@ impl MacroExpander {
 
     /// Makes an expression that compile-time code evaluates in `module`, such
     /// as a `const` initializer, ready to run: what it reaches is expanded.
+    /// With `constant`, the initializer of that `const`, which compiled code
+    /// computes: an item it reaches that is still expanding is a cycle,
+    /// reported at `call_span`. Otherwise the evaluator rejects a `const` that
+    /// reaches itself, so loops are only recorded.
     pub(super) fn ensure_expression_ready(
         &mut self,
         module: ModuleId,
         expression: &Expression,
         call_span: &Span,
+        constant: Option<&str>,
     ) -> Result<(), ()> {
+        if let Some(name) = constant
+            && self.soft_stage == 0
+            && let Some(chain) = self.constant_cycle(module, expression)
+        {
+            self.constants_readying.push(name.to_owned());
+            self.record_cycle(&chain[0]);
+            self.report_cycle(chain, call_span);
+            self.constants_readying.pop();
+            return Err(());
+        }
         let saved = self.save_state();
-        // A `const` whose initializer reaches itself is the evaluator's to
-        // reject, so loops are only recorded here.
-        self.soft_stage += 1;
+        let soft = usize::from(constant.is_none());
+        self.soft_stage += soft;
+        if let Some(name) = constant {
+            self.constants_readying.push(name.to_owned());
+        }
         let outcome = self.settle(call_span, |expander| {
             let templates = &expander.template_items;
             let lookup = Lookup {
@@ -505,9 +525,50 @@ impl MacroExpander {
                     templates.contains(&item)
                 })
         });
-        self.soft_stage -= 1;
+        if constant.is_some() {
+            self.constants_readying.pop();
+        }
+        self.soft_stage -= soft;
         self.restore_state(saved);
         outcome.map(|_| ())
+    }
+
+    /// The chain back to an item still expanding that the `const` initializer
+    /// `expression` needs, innermost such item first, with the items between
+    /// them, so a cycle is reported through what links it rather than through
+    /// whichever item of the closure is reached first.
+    fn constant_cycle(&mut self, module: ModuleId, expression: &Expression) -> Option<Vec<StageNode>> {
+        let templates = &self.template_items;
+        let lookup = Lookup {
+            scopes: &self.scopes,
+            parents: &self.parent_modules,
+            companions: &self.companion_modules,
+        };
+        let closure = self
+            .closure
+            .closure_of_expression(&lookup, module, expression, &|item| templates.contains(&item));
+        for (position, node) in self.stage_stack.iter().enumerate().rev() {
+            let StageNode::Item(id) = node else {
+                continue;
+            };
+            let waiting = closure.items.contains(id)
+                && self
+                    .closure
+                    .items
+                    .get(id)
+                    .is_some_and(|indexed| !indexed.expanded && !indexed.generates)
+                && !self.constants_collected.contains(id);
+            if !waiting {
+                continue;
+            }
+            let path = self
+                .closure
+                .path_from_expression(&lookup, module, expression, *id)?;
+            let mut chain = self.stage_stack[position..].to_vec();
+            chain.extend(path.into_iter().map(StageNode::Item));
+            return Some(chain);
+        }
+        None
     }
 
     /// Expands everything `compute` says is needed, and the macros it calls,
@@ -618,6 +679,10 @@ impl MacroExpander {
         // matched loosely, so a cycle through one is recorded, not reported.
         let report = indexed.generates;
         let node = StageNode::Item(id);
+        // A `const` waiting for its module's library gets its value there.
+        if self.constants_collected.contains(&id) && self.stage_stack.contains(&node) {
+            return Ok(false);
+        }
         let in_progress = match call_span {
             Some(span) if !report && self.soft_stage == 0 => self.cycle_at(&node, span),
             _ => self.record_cycle(&node),
@@ -815,17 +880,35 @@ impl MacroExpander {
     /// Reports a chain of nodes that leads back to its first: the macro that
     /// needs itself, then one note per link, each at the node it names.
     fn report_cycle(&mut self, chain: Vec<StageNode>, call_span: &Span) {
-        let name = chain
-            .iter()
-            .find_map(|entry| match entry {
-                StageNode::Macro(key) => Some(key.name.clone()),
-                StageNode::Item(_) => None,
-            })
-            .unwrap_or_default();
-        self.diagnostics.push(Diagnostic::new(
-            call_span.clone(),
-            format!("macro `{name}` is needed to expand code that `{name}` itself depends on"),
-        ));
+        // Each member of a cycle finds it again, so each cycle is reported once.
+        let mut members = chain.iter().map(|node| self.node_label(node)).collect::<Vec<_>>();
+        members.sort();
+        members.dedup();
+        if self.reported_cycles.contains(&members) {
+            return;
+        }
+        self.reported_cycles.push(members);
+        let macro_name = || {
+            chain
+                .iter()
+                .find_map(|entry| match entry {
+                    StageNode::Macro(key) => Some(key.name.clone()),
+                    StageNode::Item(_) => None,
+                })
+                .unwrap_or_default()
+        };
+        // A chain that closes on a macro is that macro's; otherwise a `const`
+        // being made ready is what needs itself.
+        let message = match (chain.first(), self.constants_readying.last()) {
+            (Some(StageNode::Item(_)), Some(constant)) => {
+                format!("constant `{constant}` is needed to compute its own value")
+            }
+            _ => {
+                let name = macro_name();
+                format!("macro `{name}` is needed to expand code that `{name}` itself depends on")
+            }
+        };
+        self.diagnostics.push(Diagnostic::new(call_span.clone(), message));
         for link in chain.windows(2) {
             self.diagnostics.push(Diagnostic::new(
                 self.node_span(&link[1]),

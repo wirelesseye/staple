@@ -1798,3 +1798,118 @@ fn the_standard_library_builds_no_constant_library() {
     assert!(stats.contains("closure libraries built"), "{stats}");
     assert!(!stats.contains("calls: const"), "{stats}");
 }
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn a_macro_reads_a_computed_constant() {
+    let temp = TempDir::new("macro-reads-constant");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "macro_reads_constant",
+        "\
+use std.io.println
+use std.syntax.(parse_quote, Expr)
+
+def square = (x: I32) => x * x
+
+const Area: I32 = square 3
+
+macro area_plus: Expr -> Expr = value => {
+    let area = Area
+    if (area == 9) { parse_quote { ($value) + 9 } } else { parse_quote { 0 } }
+}
+
+println \"${area_plus 1}\"
+",
+    );
+    let (stdout, stats) = run_constants(&pkg, &cache);
+    assert_eq!(stdout, "10\n");
+    // The constant folds before the macro that reads it is built.
+    assert_eq!(
+        closure_libraries(&stats),
+        vec!["Area".to_owned(), "area_plus".to_owned()],
+        "{stats}"
+    );
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn a_constant_that_never_finishes_is_stopped_at_the_constant() {
+    let temp = TempDir::new("endless-constant");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "endless_constant",
+        "\
+use std.io.println
+
+def spin = (start: I32) => {
+    let mut at = start
+    while (at >= 0) { at = at * 1 }
+    at
+}
+
+const Endless: I32 = spin 0
+
+println \"${Endless}\"
+",
+    );
+    let output = staple_cmd(&pkg, &cache)
+        .env("STAPLE_MACRO_TIMEOUT", "1s")
+        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .arg(repo_root().join("stdlib"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("constant `Endless` did not finish within 1 s at line 9, column 22"),
+        "{stderr}"
+    );
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn block_level_constants_build_libraries_of_their_own() {
+    let temp = TempDir::new("block-constants");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "block_constants",
+        "\
+use std.io.println
+
+def square = (x: I32) => x * x
+
+def total = (n: I32) => {
+    const a: I32 = 6
+    const b: I32 = a * 7
+    const c: I32 = square a
+    b + c + n
+}
+
+def other = () => {
+    const c: I32 = square 2
+    c
+}
+
+println \"${total 1} ${other ()}\"
+",
+    );
+    let (first, first_stats) = run_constants(&pkg, &cache);
+    assert_eq!(first, "79 4\n");
+    // `a` and `b` fold in the compiler, `b` through `a`'s value.
+    assert_eq!(
+        closure_libraries(&first_stats),
+        vec!["total.c".to_owned(), "other.c".to_owned()],
+        "{first_stats}"
+    );
+    let (second, second_stats) = run_constants(&pkg, &cache);
+    assert_eq!(second, first);
+    assert!(
+        closure_libraries(&second_stats).is_empty(),
+        "a warm rebuild should build nothing: {second_stats}"
+    );
+    assert!(second_stats.contains("calls: const c 2"), "{second_stats}");
+}

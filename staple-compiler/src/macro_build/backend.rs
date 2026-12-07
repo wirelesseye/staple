@@ -1050,7 +1050,8 @@ impl MacroBackend for CompiledMacroBackend {
             identifier_mark: None,
         };
         let started = Instant::now();
-        let result = self.client.call(handle, &shim, call.name, context, Vec::new());
+        let subject = format!("constant `{}`", call.name);
+        let result = self.client.call(handle, &shim, &subject, context, Vec::new());
         let mut stats = self.stats.lock().expect("macro stats");
         let entry = stats.calls.entry(format!("const {}", call.name)).or_default();
         entry.0 += 1;
@@ -1067,10 +1068,11 @@ impl MacroBackend for CompiledMacroBackend {
             identifier_mark: None,
         };
         let started = Instant::now();
+        let subject = format!("macro `{}`", call.declaration.name);
         let result = self.client.call(
             handle,
             &shim,
-            &call.declaration.name,
+            &subject,
             context,
             call.arguments.clone(),
         );
@@ -1618,6 +1620,12 @@ fn entry_meta(
                     crate::macro_runtime::manifest::module_constants(program, *module)
                         .find(|binding| binding.syntax.id == *decl_id)
                         .map(|binding| (binding.name.clone(), binding.syntax.span.clone()))
+                })
+                .or_else(|| {
+                    crate::macro_runtime::manifest::block_constants(program, *module)
+                        .into_iter()
+                        .find(|(_, _, binding)| binding.syntax.id == *decl_id)
+                        .map(|(name, _, binding)| (name, binding.syntax.span.clone()))
                 })
                 .unwrap_or_else(|| (entry_name.clone(), Span::Compiler));
             (*module, *decl_id, entry_name.clone(), name, span)
