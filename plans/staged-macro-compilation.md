@@ -300,6 +300,12 @@ expression at compile time is wanted later. Both should take the same path.
 The reference's `const` section changes with this: types, overflow, recursion
 and NaN bits. Phase 5a confirms or changes each point.
 
+Phase 5a changed some of this; its breakdown's decisions are the current
+rules. The compiler, not `Lift`, writes an annotated constant's ascription,
+and `Lift` writes every literal with its suffix. Sums are `Lift` structurally.
+The layout rule covers only queries from outside the standard library. NaN
+bits keep the promise, with the checks built into constant libraries.
+
 ## Phases
 
 Each phase leaves `main` working, and the interpreter stays the default until
@@ -657,6 +663,35 @@ What Phase 4 leaves for this phase (details in its Findings):
 
 Breakdown and status: [`staged-macro-compilation-phase-5a.md`](staged-macro-compilation-phase-5a.md).
 
+**Status (2026-12-08): done.** With compiled code, a `const` is computed by
+an entry `Lift.lift (e)` that the compiler writes, built with the module's
+other constants into one cached library and run on the macro server. An
+initializer of literals, folded constants and integer `+`, `-` and `*` folds
+in the compiler with no build, so the standard library builds no constant
+library. `Lift` is in `std.syntax`, with implementations for the integers,
+floats, `Char`, `String`, the `Bool`, `Option` and `Result` alternatives and
+products, structural ones for sums, and `@derive_lift`. It can't be
+implemented for a type with `Drop`, a memory handle, a pointer, a function or
+syntax. The compiler ascribes an annotated constant's type, and every lifted
+literal carries its suffix. A constant is a stage item: one its own closure
+needs is a cycle error, and the server's limits stop one that never
+finishes. A block-level `const` can't use locals. Untyped integers compute at
+`I32`. Arithmetic traps while a constant is computed, the standard library's
+included, and reports "arithmetic overflow while computing constant `X`" with
+the operator's location, through `@track_caller` on the operator traits. A
+constant can't query a layout from outside the standard library, and lowering
+checks every `USize` and `ISize` literal against the target's pointer width.
+Constant libraries give the reference's NaN bits on every host, about 10%
+slower on float code. The language server leaves a constant without a library
+as written. At the close, the workspace tests pass, the closure check is
+clean, the expansion comparison matches 223/232 (the standard library's
+sources changed), and the engine comparison, now comparing constants by
+value, matches the standard library 45/45 and 2087 of 2134 inputs overall. No
+constant has a different value under the two engines; the 47 differences are
+errors one engine reports, and the interpreter's limits and wording, listed
+in the breakdown's Findings. `Staple.md` documents `Lift`, `@derive_lift`
+and the new `const` rules.
+
 Apart from instantiating templates, folding `const` initializers is the only
 job the evaluator still does with compiled code as the default. This phase
 moves it to the path Decision 9 describes, while the interpreter is still there
@@ -684,16 +719,18 @@ to compare against.
 What Phase 5 leaves for this phase:
 
 - **Where the interpreter is still reached with compiled code as the default.**
-  - `const` initializers are folded by the evaluator
-    (`expand_block_item_contents`); Phase 5a replaces that.
+  - `const` initializers reach the evaluator only under
+    `--macro-engine=interp`, and when there is no backend or no `std.syntax`
+    module (`evaluate_constants`), which with compiled code means a program
+    without the standard library. Both go with the interpreter.
   - Template instantiation evaluates its quotation (`instantiate_template`),
     as below.
   - Argument matching builds the interpreter's `Value`s, and `record_call`
     builds the `ArgTree` from them.
   - The interpreter's static check (`validate_compile_time_code`) runs on
     every expansion, once on the written syntax to record the contextual
-    types templates read (`prepare_compile_time_evaluation`; Phase 5a removes
-    `const` folding's use of them), and again on expanded syntax.
+    types templates read (`prepare_compile_time_evaluation`; with compiled code
+    `const` no longer reads them), and again on expanded syntax.
   - A macro body that would reach the evaluator is refused instead
     (`refuse_interpreter`), with ``could not be run as compiled code``; no
     comparison input reports it.
@@ -713,9 +750,12 @@ What Phase 5 leaves for this phase:
   with `--macro-engine`, drop its two steps from `scripts/verify.sh`, and
   rely on the expansion comparison
   against the compiled baseline, the closure check and the workspace tests.
-  Its 16 remaining differences are the interpreter's limits and wording, so
-  none carries over, and its ``could not be run as compiled code`` count goes
-  with `refuse_interpreter`.
+  Its 47 remaining differences are the interpreter's limits and wording and
+  the constant errors Phase 5a changed on purpose (overflow, cycles,
+  pointer width, earlier type errors), so none carries over. Its canonical
+  constant values (`macro_runtime/canonical/constants.rs`) go with it, and
+  its ``could not be run as compiled code`` count goes with
+  `refuse_interpreter`.
 - `Staple.md` no longer says that integers have no width for dispatch; the
   "Compile-time evaluation supports …" paragraph is still there.
 

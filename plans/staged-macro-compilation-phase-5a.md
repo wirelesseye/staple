@@ -576,8 +576,8 @@ example against the compiler.
 | 9. Floats | done | a4e83d9d | Quick tier: workspace 2457 passed, macro-library 43 passed; expansion gate 223/232 warm (199 cold, 28 timeouts). The differences are the nine Task 8 ones. See Findings. |
 | 10. Layout, target width and the language server | done | 403773f9 | Quick tier: workspace 2458 passed, macro-library 46 passed, closure check clean; expansion gate 223/232 warm (195 cold, 32 timeouts), with the nine Task 8 differences. See Findings. |
 | 11. Comparison | done | 163344cc | Full tier: workspace 2459 passed, 0 failed; macro-library tests 46 passed, 0 failed; expansion gate 223/232, the nine Task 8 differences; closure check clean (232 inputs); engines: the standard library 45/45, the rest 2087/2134. Of the 47 differences, 18 are the constant inputs listed in Findings; the other 29 are programs the interpreter rejects or words differently (`Lift` and `@derive_lift`, splices, `parse_quote` contexts, the step limit against the timeout, panic messages), as decision 1 expects. ``could not be run as compiled code``: 0 inputs. See Findings. |
-| 12. Language reference | not started | | |
-| 13. Close out | not started | | |
+| 12. Language reference | done | | Documentation only, so no verification run. Every example in the new sections, and each diagnostic they quote, was run with the Task 11 build. See Findings. |
+| 13. Close out | done | | No code changed after Task 11, so its full run is the close-out run. The umbrella's Phase 5a status paragraph is written, and Phase 6 and Decision 9 are updated. The Measurements section's library build and call times and B1–B3 were not measured; only Task 9's float cost was. See Findings. |
 
 ## Measurements
 
@@ -1319,3 +1319,43 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   - `await` is the type checker's error (task 4): `ebe4c859`.
 - No input reports "could not be run as compiled code".
 
+### Task 12: language reference
+
+- `Staple.md`'s `const` section is rewritten in four parts: what a constant
+  can hold (`Lift`, the ascription), integer types and overflow (the default
+  `I32`, the overflow error and note, the target-width check), floats (the NaN
+  promise), and order, cycles and limits (the cycle error, the server's
+  limits, effects, layout queries, block-level constants, the language
+  server).
+- A new "Lifting values with `Lift`" subsection, after `Parse` in the macro
+  section, gives the trait, the table of spellings, the standard library's
+  implementations, `@derive_lift` and the impl rule.
+- Each example and quoted diagnostic was run. Some initializers didn't work
+  as first written:
+  - `const Under: U8 = 0 - 1` reports the type checker's "could not infer
+    all trait method arguments", the `7ee42155` difference Task 11 recorded.
+    The reference uses `const Next = 255u8 + 1u8` instead.
+  - `-128i8` is rejected as in ordinary code, so negative examples are
+    written `-127i8 - 1`.
+- **The impl rule is checked when compile-time code reaches the impl.** An
+  `impl Lift` for a type with a `Drop` impl that no macro or constant uses is
+  dropped with the other compile-time code and never reported. A constant of
+  that type reports it. The reference says so.
+- **`staple expand` prints a lifted slotted product with commas.**
+  `Lift.lift` of `(1u8; 2u8)` prints as `(1u8, 2u8)`, but its type is still
+  slotted: a `(U8, U8)` target rejects it with "expected `(U8 ^ 2)`, found
+  `(U8 ^ 2;)`". Only the printing is off; values and types are unaffected.
+- `fibonacci` in the `const` section now branches with `if`, not a `Bool`
+  `match`.
+
+### Task 13: close out
+
+- No code changed after Task 11, so its full run is the close-out run.
+- **One evaluator path is left with compiled code.** `evaluate_constants` is
+  the fallback when no backend is active or `std.syntax` isn't loaded. Under
+  the compiled engine that is only a program without the standard library,
+  which has no `Lift` to build against. It goes with the interpreter.
+- **Measurements not taken.** The library build and call times for one and
+  for 20 constants, and B1–B3, were not measured. The standard library builds
+  no constant library (`the_standard_library_builds_no_constant_library`),
+  so macros' warm costs have no new constant work.
