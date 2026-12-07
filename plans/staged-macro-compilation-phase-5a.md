@@ -571,7 +571,7 @@ example against the compiler.
 | 6. The literal fast path | done | `0a04e46c` | Quick tier: workspace 2453 passed; macro-library 35 passed; closure check clean. Expansion (re-captured warm): 226/232, differing in `std/number/types.sta` and `std/syntax.sta` (this task), `std/string.sta` (labeled implementation headers, newer than the baseline), and `std/rand.sta`, `closures_captures`, `finalizers` (older baseline differences). See Findings. |
 | 7. Stages, cycles and captures | done | eaf6487a | Quick tier: workspace 2457 passed, macro-library 38 passed, closure check clean; expansion gate 226/232 warm (182 cold, 46 timeouts), the six differences are the expected baseline. See Findings. |
 | 8. Overflow | done | fc0d9d4a | Quick tier: workspace 2457 passed (one test updated afterward and rerun), macro-library 42 passed, closure check clean; expansion gate 223/232 warm (200 cold, 27 timeouts). The differences are the six baseline ones plus `std/hash.sta`, `std/number.sta` and `std/ops.sta`, whose sources changed. See Findings. |
-| 9. Floats | done | | Quick tier: workspace 2457 passed, macro-library 43 passed; expansion gate 223/232 warm (199 cold, 28 timeouts). The differences are the nine Task 8 ones. See Findings. |
+| 9. Floats | done | a4e83d9d | Quick tier: workspace 2457 passed, macro-library 43 passed; expansion gate 223/232 warm (199 cold, 28 timeouts). The differences are the nine Task 8 ones. See Findings. |
 | 10. Layout, target width and the language server | not started | | |
 | 11. Comparison | not started | | |
 | 12. Language reference | not started | | |
