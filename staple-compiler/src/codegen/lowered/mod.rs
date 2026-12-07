@@ -146,6 +146,9 @@ struct LoopContext<'context> {
     incoming: Vec<(BasicValueEnum<'context>, BasicBlock<'context>)>,
 }
 
+/// The byte each library's entry shims set: 1 while a constant is computed.
+const OVERFLOW_SWITCH: &str = "__staple_overflow_checks";
+
 pub(super) struct LoweredEmitter<'program, 'context> {
     view: EmissionView<'program>,
     unit: EmissionUnit,
@@ -2951,6 +2954,8 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             buffer.set_linkage(inkwell::module::Linkage::Internal);
             buffer.set_initializer(&buffer_type.const_zero());
             buffer.set_alignment(16);
+            let switch = self.overflow_switch();
+            switch.set_initializer(&context.i8_type().const_zero());
             let code = self
                 .backend
                 .llvm_module
@@ -3109,6 +3114,13 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     .map_err(compiler_diagnostic)?;
                 builder.position_at_end(run);
             }
+            let checked = library.checked_entries.contains(&index);
+            builder
+                .build_store(
+                    self.overflow_switch().as_pointer_value(),
+                    context.i8_type().const_int(u64::from(checked), false),
+                )
+                .map_err(compiler_diagnostic)?;
             let argument = shim.get_nth_param(0).expect("shim has one parameter");
             let result = builder
                 .build_direct_call(target, &[pointer.const_null().into(), argument.into()], "")
@@ -9217,6 +9229,42 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
     }
 
     /// Builds the lowered Bool representation of a comparison result.
+    /// The library's overflow switch, which each entry shim sets: on while
+    /// a constant is computed. Programs never check for overflow.
+    fn overflow_switch(&self) -> GlobalValue<'context> {
+        let module = &self.backend.llvm_module;
+        module.get_global(OVERFLOW_SWITCH).unwrap_or_else(|| {
+            let global = module.add_global(self.backend.context.i8_type(), None, OVERFLOW_SWITCH);
+            // Hidden, so the standard library's prebuilt object binds to the
+            // switch of the library it is linked into.
+            global.set_visibility(inkwell::GlobalVisibility::Hidden);
+            global
+        })
+    }
+
+    /// Whether integer operators check for overflow here (`__overflow_checks`).
+    fn overflow_checks(&self) -> CodeGenerationResult<inkwell::values::IntValue<'context>> {
+        let context = self.backend.context;
+        if !self.unit.reads_overflow_switch() {
+            return Ok(context.bool_type().const_zero());
+        }
+        let byte = self
+            .backend
+            .builder
+            .build_load(context.i8_type(), self.overflow_switch().as_pointer_value(), "overflow.switch")
+            .map_err(compiler_diagnostic)?
+            .into_int_value();
+        self.backend
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::NE,
+                byte,
+                context.i8_type().const_zero(),
+                "overflow.checks",
+            )
+            .map_err(compiler_diagnostic)
+    }
+
     fn build_intrinsic_bool(
         &self,
         condition: inkwell::values::IntValue<'context>,
@@ -9715,6 +9763,10 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 let signature = self.backend.compile_closure_function_type(function_type)?;
                 self.install_gc_closure_finalizer(*pointer, closure, signature, false, &span)?;
                 Ok(self.backend.unit_value())
+            }
+            IntrinsicFunction::OverflowChecks => {
+                let checks = self.overflow_checks()?;
+                self.build_intrinsic_bool(checks, result_type, span)
             }
             IntrinsicFunction::Trap => {
                 self.backend.build_trap(span)?;

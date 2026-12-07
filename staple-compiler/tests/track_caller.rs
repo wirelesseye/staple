@@ -539,10 +539,22 @@ fn trait_members_report_their_callers() {
 
 #[cfg(unix)]
 #[test]
-fn dictionary_passing_keeps_tracked_trait_calls_static() {
+fn dictionary_passing_tracked_trait_calls_name_no_place() {
+    // A bounded generic run with dictionaries dispatches the member through
+    // a run-time dictionary, which does not know the caller, and a forwarded
+    // location inside such a body is unknown too.
     let source = format!("{PRELUDE}{TRACKED_TRAIT}");
     let output = run_with(&source, true);
-    assert_eq!(output.lines().collect::<Vec<_>>(), TRACKED_TRAIT_SITES);
+    assert_eq!(
+        output.lines().collect::<Vec<_>>(),
+        [
+            "default@<stdin>.sta:14:10",
+            "b@<stdin>.sta:15:15",
+            "default@<unknown>:0:0",
+            "b@<unknown>:0:0",
+            "b@<stdin>.sta:18:22",
+        ]
+    );
 }
 
 #[test]

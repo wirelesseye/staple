@@ -17,6 +17,7 @@ use super::{
     DelimitedValueContents, MacroArgument, MacroDefinition, MacroExpander, MetaType, SyntaxValue,
     Value, match_syntax_fragment, syntax_category,
 };
+use crate::codegen::UNKNOWN_CALLER_FILE;
 use crate::macro_runtime::args::ArgTree;
 use crate::{ModuleId, Program};
 
@@ -250,6 +251,10 @@ pub(super) fn prepare_compiled_library(
     ENGINE.with(|current| *current.borrow_mut() = Some(active));
     Some(result)
 }
+
+/// The message `std.number`'s operators panic with when they overflow while
+/// a constant is computed.
+const OVERFLOW_PANIC: &str = "arithmetic overflow";
 
 /// Runs a `const`'s entry, if compiled code is making calls and has it.
 pub(super) fn call_compiled_constant(call: &ConstantCall<'_>) -> Option<Result<(Syntax, u64), String>> {
@@ -502,10 +507,31 @@ impl MacroExpander {
                 value.into_expression().ok_or(())
             }
             Err(message) => {
-                self.diagnostics.push(Diagnostic::new(call_site.clone(), message));
+                let overflow = format!("constant `{}` panicked: {OVERFLOW_PANIC} at ", binding.name);
+                match message.strip_prefix(&overflow) {
+                    Some(location) => self.report_constant_overflow(&binding.name, call_site, location),
+                    None => self.diagnostics.push(Diagnostic::new(call_site.clone(), message)),
+                }
                 Err(())
             }
         })
+    }
+
+    /// Reports that computing the constant `name`, at `span`, overflowed at
+    /// `location` (`file:line:column`). An operator reached through a
+    /// run-time trait dictionary has no location, so there is no note.
+    pub(super) fn report_constant_overflow(&mut self, name: &str, span: &Span, location: &str) {
+        self.diagnostics.push(Diagnostic::new(
+            span.clone(),
+            format!("arithmetic overflow while computing constant `{name}`"),
+        ));
+        if location.starts_with(&format!("{UNKNOWN_CALLER_FILE}:")) {
+            return;
+        }
+        self.diagnostics.push(Diagnostic::new(
+            span.clone(),
+            format!("note: the overflow happened at {location}"),
+        ));
     }
 
     /// Records a modifier call: its argument, when it has one, and the item.

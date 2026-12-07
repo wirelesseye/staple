@@ -133,6 +133,7 @@ pub fn prepare_macro_library_object(
         entries: entry_symbols,
         host_symbols: intrinsics::host_symbols(),
         trap_exit: true,
+        checked_entries: Vec::new(),
     };
     let context = inkwell::context::Context::create();
     CodeGenerator::new(&context)

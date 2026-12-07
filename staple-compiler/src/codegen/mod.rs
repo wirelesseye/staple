@@ -52,6 +52,7 @@ mod conversions;
 pub mod corpus;
 mod dynamic;
 mod ir;
+pub(crate) use ir::UNKNOWN_CALLER_FILE;
 mod layout;
 mod lowered;
 mod runtime;
@@ -115,6 +116,10 @@ pub struct EmissionUnit {
     include_runtime: bool,
     library: Option<LibrarySpec>,
     optimization: IrOptimization,
+    /// Whether `__overflow_checks` reads the library's switch, which each
+    /// entry shim sets, instead of being false. Libraries and the objects
+    /// linked into them read it; programs don't.
+    overflow_switch: bool,
 }
 
 /// The LLVM IR pass pipeline a unit runs before code generation. Programs
@@ -163,6 +168,9 @@ pub struct LibrarySpec {
     /// returns `u64::MAX`, or from `__staple_library_init`, which then returns
     /// 1. Either leaves the code in `__staple_library_exit_code`.
     pub trap_exit: bool,
+    /// The entries, by index, that compute a constant: their shims turn on
+    /// the overflow switch, and every other entry's turns it off.
+    pub checked_entries: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +191,7 @@ impl EmissionUnit {
             include_runtime: true,
             library: None,
             optimization: IrOptimization::O0,
+            overflow_switch: false,
         }
     }
 
@@ -211,6 +220,7 @@ impl EmissionUnit {
             include_runtime: false,
             library: None,
             optimization: IrOptimization::O0,
+            overflow_switch: false,
         }
     }
 
@@ -245,6 +255,17 @@ impl EmissionUnit {
         self.emit_main = false;
         self.library = Some(library);
         self
+    }
+
+    /// Makes `__overflow_checks` read the switch of the library this object
+    /// is linked into, for an object built only to be linked into libraries.
+    pub fn with_overflow_switch(mut self, overflow_switch: bool) -> Self {
+        self.overflow_switch = overflow_switch;
+        self
+    }
+
+    pub(crate) fn reads_overflow_switch(&self) -> bool {
+        self.overflow_switch || self.library.is_some()
     }
 
     /// Runs `optimization`'s IR pass pipeline over the unit.

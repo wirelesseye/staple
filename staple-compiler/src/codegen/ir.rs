@@ -16,6 +16,8 @@ use super::{Backend, CodeGenerationResult, Diagnostic, Span, compiler_diagnostic
 
 /// The tag of `True` in the `Bool` sum; `False` is tag 0.
 pub(crate) const BOOL_TRUE_TAG: usize = 1;
+/// The file a caller location names when the caller is not known.
+pub(crate) const UNKNOWN_CALLER_FILE: &str = "<unknown>";
 
 impl<'program, 'context> Backend<'program, 'context> {
     /// Registers a GC heap region `[pointer, pointer + size)` as a root.
@@ -603,6 +605,13 @@ impl<'program, 'context> Backend<'program, 'context> {
             ],
             false,
         )
+    }
+
+    /// The position a `@track_caller` function receives when its caller is
+    /// not known, as through a run-time trait dictionary: file
+    /// `UNKNOWN_CALLER_FILE`, line 0, column 0.
+    pub(crate) fn unknown_caller_site(&self) -> PointerValue<'context> {
+        self.caller_site_global(UNKNOWN_CALLER_FILE, 0, 0)
     }
 
     /// The private constant holding one reference position, shared by every

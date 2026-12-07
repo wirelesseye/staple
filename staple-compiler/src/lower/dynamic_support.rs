@@ -77,6 +77,9 @@ pub(crate) enum RejectionReason {
     /// `__caller_file`, `__caller_line`, `__caller_column`, or a reference to
     /// a `@track_caller` function. Not supported by the dynamic emitter.
     CallerLocationIntrinsic,
+    /// `__overflow_checks`, which reads the library's overflow switch. Not
+    /// supported by the dynamic emitter.
+    OverflowSwitch,
     /// A run-time `Natural` count (a restriction).
     RuntimeNaturalCount,
     /// A function value behind a reference, slice, buffer, or shared cell
@@ -102,6 +105,7 @@ impl RejectionReason {
                 | RejectionReason::SignalAssignment
                 | RejectionReason::BufferClone
                 | RejectionReason::CallerLocationIntrinsic
+                | RejectionReason::OverflowSwitch
                 | RejectionReason::RuntimeNaturalCount
                 | RejectionReason::FunctionBehindReference
         )
@@ -129,6 +133,7 @@ impl RejectionReason {
             RejectionReason::SignalAssignment => "signal assignment",
             RejectionReason::BufferClone => "buffer clone",
             RejectionReason::CallerLocationIntrinsic => "caller location intrinsic",
+            RejectionReason::OverflowSwitch => "overflow switch intrinsic",
             RejectionReason::RuntimeNaturalCount => "run-time Natural count",
             RejectionReason::FunctionBehindReference => "function value behind a reference",
         }
@@ -144,6 +149,7 @@ fn intrinsic_rejection(intrinsic: crate::IntrinsicFunction) -> RejectionReason {
         IntrinsicFunction::CallerFile
         | IntrinsicFunction::CallerLine
         | IntrinsicFunction::CallerColumn => RejectionReason::CallerLocationIntrinsic,
+        IntrinsicFunction::OverflowChecks => RejectionReason::OverflowSwitch,
         IntrinsicFunction::ReactiveScope
         | IntrinsicFunction::Reaction
         | IntrinsicFunction::Batch
@@ -1151,17 +1157,9 @@ impl SupportWalker<'_> {
         if call.reactive.is_some() {
             self.reject(RejectionReason::ReactiveCall);
         }
-        if call.caller_location.is_some()
-            || matches!(
-                call.target,
-                LoweredCallableTarget::DirectFunction {
-                    environment: crate::LoweredCallEnvironment::CallerLocation(_),
-                    ..
-                }
-            )
-        {
-            self.reject(RejectionReason::CallerLocationIntrinsic);
-        }
+        // A `@track_caller` call passes its own position, or the unknown
+        // location where it would forward or dispatch through a run-time
+        // dictionary, so it needs no rejection.
         if let Some(reason) = signature_function_restriction(&call.function_type) {
             self.reject(reason);
         }

@@ -3294,6 +3294,9 @@ pub(crate) struct LoweredTraitMethodMetadata {
     pub scheme: crate::CheckedScheme,
     pub own_parameters: Vec<crate::typecheck::CheckedSchemeParameter>,
     pub default_function: Option<FunctionId>,
+    /// Whether the member is `@track_caller`, so its implementations read
+    /// their closure environment as the caller's location.
+    pub track_caller: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -3779,6 +3782,7 @@ impl LoweredProgram {
                         - trait_.declaration.associated_types.len()..]
                         .to_vec(),
                     default_function: trait_.default_methods.get(method).copied(),
+                    track_caller: module.resolved().is_track_caller_method(*method),
                 };
                 if let Err(diagnostic) =
                     self.trait_methods
@@ -14581,6 +14585,7 @@ fn intrinsic_route(intrinsic: IntrinsicFunction) -> Option<IntrinsicRoute> {
         | Intrinsic::IntegerBitwise { .. }
         | Intrinsic::IntegerNot { .. }
         | Intrinsic::IntegerOverflowing { .. }
+        | Intrinsic::OverflowChecks
         | Intrinsic::IntegerCount { .. }
         | Intrinsic::IntegerUnary { .. }
         | Intrinsic::IntegerSignCast { .. }

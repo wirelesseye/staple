@@ -1913,3 +1913,157 @@ println \"${total 1} ${other ()}\"
     );
     assert!(second_stats.contains("calls: const c 2"), "{second_stats}");
 }
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn an_overflow_while_computing_a_constant_is_reported_at_the_operator() {
+    let temp = TempDir::new("overflowing-constant");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "overflowing_constant",
+        "\
+use std.io.println
+
+def bump = (n: U8) => n + 1u8
+def lowest = (n: I8) => -n
+
+const Bumped: U8 = bump 255u8
+const Lowest: I8 = lowest I8.Min
+
+println \"${Bumped} ${Lowest}\"
+",
+    );
+    let output = staple_cmd(&pkg, &cache)
+        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .arg(repo_root().join("stdlib"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    // The note names the user's operator, not the standard library's
+    // implementation of it.
+    for expected in [
+        "arithmetic overflow while computing constant `Bumped` at line 6, column 20",
+        "note: the overflow happened at src/main.sta:3:25 at line 6, column 20",
+        "arithmetic overflow while computing constant `Lowest` at line 7, column 20",
+        "note: the overflow happened at src/main.sta:4:25 at line 7, column 20",
+    ] {
+        assert!(stderr.contains(expected), "missing `{expected}`: {stderr}");
+    }
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn macro_arithmetic_still_wraps() {
+    let temp = TempDir::new("wrapping-macro");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "wrapping_macro",
+        "\
+use std.io.println
+use std.syntax.(parse_quote, Expr)
+
+def top = () => U8 :: 255
+
+macro wrapped: Expr -> Expr = value => {
+    if (top () + 1 == 0) { parse_quote { ($value) + 1 } } else { parse_quote { 0 } }
+}
+
+println \"${wrapped 41}\"
+",
+    );
+    let (stdout, _) = run_constants(&pkg, &cache);
+    assert_eq!(stdout, "42\n");
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn constants_run_standard_library_code_that_wraps() {
+    let temp = TempDir::new("wrapping-library-code");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "wrapping_library_code",
+        "\
+use std.io.println
+use std.hash.(Hash, Hasher)
+use std.rand.Rng
+
+def digest = (text: String) => U64 :: {
+    let mut hasher = Hasher.new ()
+    Hash.hash (text, hasher)
+    Hasher.finish hasher
+}
+
+def first_draw = (seed: U64) => U64 :: {
+    let mut rng = Rng.seeded seed
+    Rng.next_u64 rng
+}
+
+def quotient = (left: I32, right: I32) => I32 :: left / right
+
+const Digest: U64 = digest \"constant\"
+const Draw: U64 = first_draw 1
+const Quotient: I32 = quotient (I32.Min, I32.Max)
+const Wrapped: U8 = U8.wrapping_add 200 100
+
+println \"${Digest == digest \"constant\"} ${Draw} ${Quotient} ${Wrapped}\"
+",
+    );
+    let (stdout, _) = run_constants(&pkg, &cache);
+    assert_eq!(stdout, "True 12966619160104079557 -1 44\n");
+}
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn an_overflow_through_a_polymorphic_value_names_no_place() {
+    let source = |tail: &str| {
+        format!(
+            "\
+use std.io.println
+use std.ops.Add
+
+def doubled: <T where Add T, Copy T> T -> T = <T where Add T, Copy T> value => value + value
+
+def via_value = (n: U8) => U8 :: {{
+    let double: <T where Add T, Copy T> T -> T = doubled
+    double n
+}}
+
+{tail}"
+        )
+    };
+    // The `+` dispatches through a run-time dictionary, which does not know
+    // its caller, so the error has no note.
+    let temp = TempDir::new("polymorphic-overflow");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "polymorphic_overflow",
+        &source("const Big: U8 = via_value 200u8\n\nprintln \"${Big}\"\n"),
+    );
+    let output = staple_cmd(&pkg, &cache)
+        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .arg(repo_root().join("stdlib"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("arithmetic overflow while computing constant `Big` at line 11, column 17"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("note: the overflow happened"), "{stderr}");
+    // A program still wraps.
+    let temp = TempDir::new("polymorphic-wrapping");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "polymorphic_wrapping",
+        &source("println \"${via_value 200u8}\"\n"),
+    );
+    let (stdout, _) = run_constants(&pkg, &cache);
+    assert_eq!(stdout, "144\n");
+}

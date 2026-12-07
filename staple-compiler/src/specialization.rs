@@ -2994,6 +2994,7 @@ mod tests {
                 prerequisites: Vec::new(),
                 associated: Vec::new(),
                 methods: Vec::new(),
+                tracked_methods: Vec::new(),
                 expanded: false,
             }),
             LoweredArtifactPlan::TraitMemberEntry(crate::lower::TraitMemberEntryPlan {

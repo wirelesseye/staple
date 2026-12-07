@@ -627,6 +627,9 @@ pub enum IntrinsicFunction {
     GcUnpin,
     GcFinalizeWith,
     Trap,
+    /// Whether integer operators check for overflow: true while a constant
+    /// is computed, false in macros and in ordinary programs.
+    OverflowChecks,
     CheckedMul,
     PointerRead,
     PointerDropInPlace,
@@ -2843,6 +2846,11 @@ impl NameResolver {
                     value: NumericType::Integer(integer),
                 },
             ));
+            // `std.number`'s operator implementations check for overflow
+            // with these while a constant is computed.
+            for (suffix, intrinsic) in integer_companion_intrinsics(integer).into_iter().take(3) {
+                expected.push((format!("__{}_{}", integer.intrinsic_name(), suffix), intrinsic));
+            }
             for (suffix, operation) in [
                 ("add", IntegerBinaryOperation::Add),
                 ("subtract", IntegerBinaryOperation::Subtract),
@@ -2994,6 +3002,7 @@ impl NameResolver {
                 IntrinsicFunction::GcFinalizeWith,
             ),
             ("std.process", "__trap", IntrinsicFunction::Trap),
+            ("std.number", "__overflow_checks", IntrinsicFunction::OverflowChecks),
             ("std.alloc", "__checked_mul", IntrinsicFunction::CheckedMul),
             (
                 "std.alloc",

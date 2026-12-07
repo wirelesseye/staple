@@ -80,6 +80,9 @@ pub(crate) struct TraitDictionaryPlan {
     pub prerequisites: Vec<Option<PlannedArtifact>>,
     pub associated: Vec<PlannedArtifact>,
     pub methods: Vec<PlannedInstance>,
+    /// For each method, whether it is `@track_caller`: its pair's
+    /// environment is then the unknown caller location instead of null.
+    pub tracked_methods: Vec<bool>,
     pub expanded: bool,
 }
 

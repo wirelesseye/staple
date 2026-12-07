@@ -6,6 +6,7 @@ use package.cmp.*
 use package.alloc.MemLayout
 use package.convert.checked_conversion
 use package.process.(panic)
+use package.source.(track_caller)
 
 use package.default.Default
 use package.string.String
@@ -29,56 +30,87 @@ extern "staple-intrinsic" {
     __usize_to_string: USize -> String
     __f32_to_string: F32 -> String
     __f64_to_string: F64 -> String
+    __overflow_checks: () -> Bool
     __i8_add: (I8, I8) -> I8
     __i8_subtract: (I8, I8) -> I8
     __i8_multiply: (I8, I8) -> I8
     __i8_divide: (I8, I8) -> I8
     __i8_remainder: (I8, I8) -> I8
+    __i8_overflowing_add: (I8, I8) -> (U8, I8)
+    __i8_overflowing_subtract: (I8, I8) -> (U8, I8)
+    __i8_overflowing_multiply: (I8, I8) -> (U8, I8)
     __i16_add: (I16, I16) -> I16
     __i16_subtract: (I16, I16) -> I16
     __i16_multiply: (I16, I16) -> I16
     __i16_divide: (I16, I16) -> I16
     __i16_remainder: (I16, I16) -> I16
+    __i16_overflowing_add: (I16, I16) -> (U8, I16)
+    __i16_overflowing_subtract: (I16, I16) -> (U8, I16)
+    __i16_overflowing_multiply: (I16, I16) -> (U8, I16)
     __i32_add: (I32, I32) -> I32
     __i32_subtract: (I32, I32) -> I32
     __i32_multiply: (I32, I32) -> I32
     __i32_divide: (I32, I32) -> I32
     __i32_remainder: (I32, I32) -> I32
+    __i32_overflowing_add: (I32, I32) -> (U8, I32)
+    __i32_overflowing_subtract: (I32, I32) -> (U8, I32)
+    __i32_overflowing_multiply: (I32, I32) -> (U8, I32)
     __i64_add: (I64, I64) -> I64
     __i64_subtract: (I64, I64) -> I64
     __i64_multiply: (I64, I64) -> I64
     __i64_divide: (I64, I64) -> I64
     __i64_remainder: (I64, I64) -> I64
+    __i64_overflowing_add: (I64, I64) -> (U8, I64)
+    __i64_overflowing_subtract: (I64, I64) -> (U8, I64)
+    __i64_overflowing_multiply: (I64, I64) -> (U8, I64)
     __u8_add: (U8, U8) -> U8
     __u8_subtract: (U8, U8) -> U8
     __u8_multiply: (U8, U8) -> U8
     __u8_divide: (U8, U8) -> U8
     __u8_remainder: (U8, U8) -> U8
+    __u8_overflowing_add: (U8, U8) -> (U8, U8)
+    __u8_overflowing_subtract: (U8, U8) -> (U8, U8)
+    __u8_overflowing_multiply: (U8, U8) -> (U8, U8)
     __u16_add: (U16, U16) -> U16
     __u16_subtract: (U16, U16) -> U16
     __u16_multiply: (U16, U16) -> U16
     __u16_divide: (U16, U16) -> U16
     __u16_remainder: (U16, U16) -> U16
+    __u16_overflowing_add: (U16, U16) -> (U8, U16)
+    __u16_overflowing_subtract: (U16, U16) -> (U8, U16)
+    __u16_overflowing_multiply: (U16, U16) -> (U8, U16)
     __u32_add: (U32, U32) -> U32
     __u32_subtract: (U32, U32) -> U32
     __u32_multiply: (U32, U32) -> U32
     __u32_divide: (U32, U32) -> U32
     __u32_remainder: (U32, U32) -> U32
+    __u32_overflowing_add: (U32, U32) -> (U8, U32)
+    __u32_overflowing_subtract: (U32, U32) -> (U8, U32)
+    __u32_overflowing_multiply: (U32, U32) -> (U8, U32)
     __u64_add: (U64, U64) -> U64
     __u64_subtract: (U64, U64) -> U64
     __u64_multiply: (U64, U64) -> U64
     __u64_divide: (U64, U64) -> U64
     __u64_remainder: (U64, U64) -> U64
+    __u64_overflowing_add: (U64, U64) -> (U8, U64)
+    __u64_overflowing_subtract: (U64, U64) -> (U8, U64)
+    __u64_overflowing_multiply: (U64, U64) -> (U8, U64)
     __isize_add: (ISize, ISize) -> ISize
     __isize_subtract: (ISize, ISize) -> ISize
     __isize_multiply: (ISize, ISize) -> ISize
     __isize_divide: (ISize, ISize) -> ISize
     __isize_remainder: (ISize, ISize) -> ISize
+    __isize_overflowing_add: (ISize, ISize) -> (U8, ISize)
+    __isize_overflowing_subtract: (ISize, ISize) -> (U8, ISize)
+    __isize_overflowing_multiply: (ISize, ISize) -> (U8, ISize)
     __usize_add: (USize, USize) -> USize
     __usize_subtract: (USize, USize) -> USize
     __usize_multiply: (USize, USize) -> USize
     __usize_divide: (USize, USize) -> USize
     __usize_remainder: (USize, USize) -> USize
+    __usize_overflowing_add: (USize, USize) -> (U8, USize)
+    __usize_overflowing_subtract: (USize, USize) -> (U8, USize)
+    __usize_overflowing_multiply: (USize, USize) -> (U8, USize)
     __i8_equal: (I8, I8) -> Bool
     __i8_not_equal: (I8, I8) -> Bool
     __i8_lt: (I8, I8) -> Bool
@@ -225,24 +257,50 @@ impl Debug USize { fmt = (value, mut formatter) => Display.fmt (value, formatter
 impl Debug F32 { fmt = (value, mut formatter) => Display.fmt (value, formatter) }
 impl Debug F64 { fmt = (value, mut formatter) => Display.fmt (value, formatter) }
 
+/// Panics at the operator when an operation that checks for overflow
+/// reports one.
+@track_caller
+def check_overflow = status: U8 => () :: if (status != 0) {
+    panic "arithmetic overflow"
+}
+
 impl Add I8 {
-    add = (left; right) => __i8_add (left, right)
+    add = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i8_overflowing_add (left, right)
+        check_overflow status
+        value
+    } else {
+        __i8_add (left, right)
+    }
 }
 
 impl Subtract I8 {
-    subtract = (left; right) => __i8_subtract (left, right)
+    subtract = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i8_overflowing_subtract (left, right)
+        check_overflow status
+        value
+    } else {
+        __i8_subtract (left, right)
+    }
 }
 
 impl Multiply I8 {
-    multiply = (left; right) => __i8_multiply (left, right)
+    multiply = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i8_overflowing_multiply (left, right)
+        check_overflow status
+        value
+    } else {
+        __i8_multiply (left, right)
+    }
 }
 
 impl Divide I8 {
     divide = (left; right) => when {
         right == 0 => panic "division by zero",
         // Only `MIN / -1` overflows (`right + 1 == 0` tests for `-1`): `MIN`
-        // is the one negative value whose negation is still negative.
-        right + 1 == 0 && left < 0 && 0 - left < 0 => panic "integer division overflow",
+        // is the one negative value whose negation is still negative. Both
+        // tests wrap, so they never panic while a constant is computed.
+        __i8_add (right, 1) == 0 && left < 0 && __i8_subtract (0, left) < 0 => panic "integer division overflow",
         else => __i8_divide (left, right),
     }
 }
@@ -250,7 +308,7 @@ impl Divide I8 {
 impl Remainder I8 {
     remainder = (left; right) => if (right == 0) {
         panic "remainder by zero"
-    } else if (right + 1 == 0) {
+    } else if (__i8_add (right, 1) == 0) {
         // Every remainder by `-1` (`right + 1 == 0`) is zero, and `MIN % -1`
         // would overflow.
         0
@@ -260,23 +318,42 @@ impl Remainder I8 {
 }
 
 impl Add I16 {
-    add = (left; right) => __i16_add (left, right)
+    add = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i16_overflowing_add (left, right)
+        check_overflow status
+        value
+    } else {
+        __i16_add (left, right)
+    }
 }
 
 impl Subtract I16 {
-    subtract = (left; right) => __i16_subtract (left, right)
+    subtract = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i16_overflowing_subtract (left, right)
+        check_overflow status
+        value
+    } else {
+        __i16_subtract (left, right)
+    }
 }
 
 impl Multiply I16 {
-    multiply = (left; right) => __i16_multiply (left, right)
+    multiply = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i16_overflowing_multiply (left, right)
+        check_overflow status
+        value
+    } else {
+        __i16_multiply (left, right)
+    }
 }
 
 impl Divide I16 {
     divide = (left; right) => when {
         right == 0 => panic "division by zero",
         // Only `MIN / -1` overflows (`right + 1 == 0` tests for `-1`): `MIN`
-        // is the one negative value whose negation is still negative.
-        right + 1 == 0 && left < 0 && 0 - left < 0 => panic "integer division overflow",
+        // is the one negative value whose negation is still negative. Both
+        // tests wrap, so they never panic while a constant is computed.
+        __i16_add (right, 1) == 0 && left < 0 && __i16_subtract (0, left) < 0 => panic "integer division overflow",
         else => __i16_divide (left, right),
     }
 }
@@ -284,7 +361,7 @@ impl Divide I16 {
 impl Remainder I16 {
     remainder = (left; right) => if (right == 0) {
         panic "remainder by zero"
-    } else if (right + 1 == 0) {
+    } else if (__i16_add (right, 1) == 0) {
         // Every remainder by `-1` (`right + 1 == 0`) is zero, and `MIN % -1`
         // would overflow.
         0
@@ -294,23 +371,42 @@ impl Remainder I16 {
 }
 
 impl Add I32 {
-    add = (left; right) => __i32_add (left, right)
+    add = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i32_overflowing_add (left, right)
+        check_overflow status
+        value
+    } else {
+        __i32_add (left, right)
+    }
 }
 
 impl Subtract I32 {
-    subtract = (left; right) => __i32_subtract (left, right)
+    subtract = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i32_overflowing_subtract (left, right)
+        check_overflow status
+        value
+    } else {
+        __i32_subtract (left, right)
+    }
 }
 
 impl Multiply I32 {
-    multiply = (left; right) => __i32_multiply (left, right)
+    multiply = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i32_overflowing_multiply (left, right)
+        check_overflow status
+        value
+    } else {
+        __i32_multiply (left, right)
+    }
 }
 
 impl Divide I32 {
     divide = (left; right) => when {
         right == 0 => panic "division by zero",
         // Only `MIN / -1` overflows (`right + 1 == 0` tests for `-1`): `MIN`
-        // is the one negative value whose negation is still negative.
-        right + 1 == 0 && left < 0 && 0 - left < 0 => panic "integer division overflow",
+        // is the one negative value whose negation is still negative. Both
+        // tests wrap, so they never panic while a constant is computed.
+        __i32_add (right, 1) == 0 && left < 0 && __i32_subtract (0, left) < 0 => panic "integer division overflow",
         else => __i32_divide (left, right),
     }
 }
@@ -318,7 +414,7 @@ impl Divide I32 {
 impl Remainder I32 {
     remainder = (left; right) => if (right == 0) {
         panic "remainder by zero"
-    } else if (right + 1 == 0) {
+    } else if (__i32_add (right, 1) == 0) {
         // Every remainder by `-1` (`right + 1 == 0`) is zero, and `MIN % -1`
         // would overflow.
         0
@@ -328,23 +424,42 @@ impl Remainder I32 {
 }
 
 impl Add I64 {
-    add = (left; right) => __i64_add (left, right)
+    add = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i64_overflowing_add (left, right)
+        check_overflow status
+        value
+    } else {
+        __i64_add (left, right)
+    }
 }
 
 impl Subtract I64 {
-    subtract = (left; right) => __i64_subtract (left, right)
+    subtract = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i64_overflowing_subtract (left, right)
+        check_overflow status
+        value
+    } else {
+        __i64_subtract (left, right)
+    }
 }
 
 impl Multiply I64 {
-    multiply = (left; right) => __i64_multiply (left, right)
+    multiply = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __i64_overflowing_multiply (left, right)
+        check_overflow status
+        value
+    } else {
+        __i64_multiply (left, right)
+    }
 }
 
 impl Divide I64 {
     divide = (left; right) => when {
         right == 0 => panic "division by zero",
         // Only `MIN / -1` overflows (`right + 1 == 0` tests for `-1`): `MIN`
-        // is the one negative value whose negation is still negative.
-        right + 1 == 0 && left < 0 && 0 - left < 0 => panic "integer division overflow",
+        // is the one negative value whose negation is still negative. Both
+        // tests wrap, so they never panic while a constant is computed.
+        __i64_add (right, 1) == 0 && left < 0 && __i64_subtract (0, left) < 0 => panic "integer division overflow",
         else => __i64_divide (left, right),
     }
 }
@@ -352,7 +467,7 @@ impl Divide I64 {
 impl Remainder I64 {
     remainder = (left; right) => if (right == 0) {
         panic "remainder by zero"
-    } else if (right + 1 == 0) {
+    } else if (__i64_add (right, 1) == 0) {
         // Every remainder by `-1` (`right + 1 == 0`) is zero, and `MIN % -1`
         // would overflow.
         0
@@ -362,15 +477,33 @@ impl Remainder I64 {
 }
 
 impl Add U8 {
-    add = (left; right) => __u8_add (left, right)
+    add = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u8_overflowing_add (left, right)
+        check_overflow status
+        value
+    } else {
+        __u8_add (left, right)
+    }
 }
 
 impl Subtract U8 {
-    subtract = (left; right) => __u8_subtract (left, right)
+    subtract = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u8_overflowing_subtract (left, right)
+        check_overflow status
+        value
+    } else {
+        __u8_subtract (left, right)
+    }
 }
 
 impl Multiply U8 {
-    multiply = (left; right) => __u8_multiply (left, right)
+    multiply = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u8_overflowing_multiply (left, right)
+        check_overflow status
+        value
+    } else {
+        __u8_multiply (left, right)
+    }
 }
 
 impl Divide U8 {
@@ -390,15 +523,33 @@ impl Remainder U8 {
 }
 
 impl Add U16 {
-    add = (left; right) => __u16_add (left, right)
+    add = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u16_overflowing_add (left, right)
+        check_overflow status
+        value
+    } else {
+        __u16_add (left, right)
+    }
 }
 
 impl Subtract U16 {
-    subtract = (left; right) => __u16_subtract (left, right)
+    subtract = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u16_overflowing_subtract (left, right)
+        check_overflow status
+        value
+    } else {
+        __u16_subtract (left, right)
+    }
 }
 
 impl Multiply U16 {
-    multiply = (left; right) => __u16_multiply (left, right)
+    multiply = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u16_overflowing_multiply (left, right)
+        check_overflow status
+        value
+    } else {
+        __u16_multiply (left, right)
+    }
 }
 
 impl Divide U16 {
@@ -418,15 +569,33 @@ impl Remainder U16 {
 }
 
 impl Add U32 {
-    add = (left; right) => __u32_add (left, right)
+    add = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u32_overflowing_add (left, right)
+        check_overflow status
+        value
+    } else {
+        __u32_add (left, right)
+    }
 }
 
 impl Subtract U32 {
-    subtract = (left; right) => __u32_subtract (left, right)
+    subtract = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u32_overflowing_subtract (left, right)
+        check_overflow status
+        value
+    } else {
+        __u32_subtract (left, right)
+    }
 }
 
 impl Multiply U32 {
-    multiply = (left; right) => __u32_multiply (left, right)
+    multiply = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u32_overflowing_multiply (left, right)
+        check_overflow status
+        value
+    } else {
+        __u32_multiply (left, right)
+    }
 }
 
 impl Divide U32 {
@@ -446,15 +615,33 @@ impl Remainder U32 {
 }
 
 impl Add U64 {
-    add = (left; right) => __u64_add (left, right)
+    add = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u64_overflowing_add (left, right)
+        check_overflow status
+        value
+    } else {
+        __u64_add (left, right)
+    }
 }
 
 impl Subtract U64 {
-    subtract = (left; right) => __u64_subtract (left, right)
+    subtract = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u64_overflowing_subtract (left, right)
+        check_overflow status
+        value
+    } else {
+        __u64_subtract (left, right)
+    }
 }
 
 impl Multiply U64 {
-    multiply = (left; right) => __u64_multiply (left, right)
+    multiply = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __u64_overflowing_multiply (left, right)
+        check_overflow status
+        value
+    } else {
+        __u64_multiply (left, right)
+    }
 }
 
 impl Divide U64 {
@@ -474,23 +661,42 @@ impl Remainder U64 {
 }
 
 impl Add ISize {
-    add = (left; right) => __isize_add (left, right)
+    add = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __isize_overflowing_add (left, right)
+        check_overflow status
+        value
+    } else {
+        __isize_add (left, right)
+    }
 }
 
 impl Subtract ISize {
-    subtract = (left; right) => __isize_subtract (left, right)
+    subtract = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __isize_overflowing_subtract (left, right)
+        check_overflow status
+        value
+    } else {
+        __isize_subtract (left, right)
+    }
 }
 
 impl Multiply ISize {
-    multiply = (left; right) => __isize_multiply (left, right)
+    multiply = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __isize_overflowing_multiply (left, right)
+        check_overflow status
+        value
+    } else {
+        __isize_multiply (left, right)
+    }
 }
 
 impl Divide ISize {
     divide = (left; right) => when {
         right == 0 => panic "division by zero",
         // Only `MIN / -1` overflows (`right + 1 == 0` tests for `-1`): `MIN`
-        // is the one negative value whose negation is still negative.
-        right + 1 == 0 && left < 0 && 0 - left < 0 => panic "integer division overflow",
+        // is the one negative value whose negation is still negative. Both
+        // tests wrap, so they never panic while a constant is computed.
+        __isize_add (right, 1) == 0 && left < 0 && __isize_subtract (0, left) < 0 => panic "integer division overflow",
         else => __isize_divide (left, right),
     }
 }
@@ -498,7 +704,7 @@ impl Divide ISize {
 impl Remainder ISize {
     remainder = (left; right) => if (right == 0) {
         panic "remainder by zero"
-    } else if (right + 1 == 0) {
+    } else if (__isize_add (right, 1) == 0) {
         // Every remainder by `-1` (`right + 1 == 0`) is zero, and `MIN % -1`
         // would overflow.
         0
@@ -508,15 +714,33 @@ impl Remainder ISize {
 }
 
 impl Add USize {
-    add = (left; right) => __usize_add (left, right)
+    add = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __usize_overflowing_add (left, right)
+        check_overflow status
+        value
+    } else {
+        __usize_add (left, right)
+    }
 }
 
 impl Subtract USize {
-    subtract = (left; right) => __usize_subtract (left, right)
+    subtract = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __usize_overflowing_subtract (left, right)
+        check_overflow status
+        value
+    } else {
+        __usize_subtract (left, right)
+    }
 }
 
 impl Multiply USize {
-    multiply = (left; right) => __usize_multiply (left, right)
+    multiply = (left; right) => if (__overflow_checks ()) {
+        let (status, value) = __usize_overflowing_multiply (left, right)
+        check_overflow status
+        value
+    } else {
+        __usize_multiply (left, right)
+    }
 }
 
 impl Divide USize {

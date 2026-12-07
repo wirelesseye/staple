@@ -273,20 +273,27 @@ fn mixed_or_overflowing_folds_are_rejected() {
         "{diagnostics:?}"
     );
 
-    // A folded value out of its type's range is an error in either
-    // direction, and the message names the value rather than a literal the
-    // user never wrote.
-    for (source, message) in [
-        ("const Big = 255u8 + 1u8\n", "constant value `256` does not fit in `U8`"),
-        ("const Under = 0u8 - 1u8\n", "constant value `-1` does not fit in `U8`"),
-        ("const Wide = 0x7F_i8 + 1\n", "constant value `128` does not fit in `I8`"),
-        ("const Low = I8.Min - 1\n", "constant value `-129` does not fit in `I8`"),
+    // Arithmetic that leaves its type's range is an overflow in either
+    // direction, reported at the constant with a note at the operator.
+    for (source, name, operator) in [
+        ("const Big = 255u8 + 1u8\n", "Big", ":1:19"),
+        ("const Under = 0u8 - 1u8\n", "Under", ":1:19"),
+        ("const Wide = 0x7F_i8 + 1\n", "Wide", ":1:22"),
+        ("const Low = I8.Min - 1\n", "Low", ":1:20"),
     ] {
-        let diagnostics = check(source).expect_err("out-of-range constant");
+        let diagnostics = check(source).expect_err("overflowing constant");
+        let messages = diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(messages.len(), 2, "{source}: {diagnostics:?}");
+        assert_eq!(
+            messages[0],
+            format!("arithmetic overflow while computing constant `{name}`"),
+            "{source}"
+        );
         assert!(
-            diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.message.contains(message)),
+            messages[1].starts_with("note: the overflow happened at ") && messages[1].ends_with(operator),
             "{source}: {diagnostics:?}"
         );
     }

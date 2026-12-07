@@ -52,7 +52,15 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         }
         // Static methods are concrete closures without captured environments.
         // Each slot thunk addresses its own pair through the dictionary pointer.
-        for method in &plan.methods {
+        // A `@track_caller` method reads its environment as the caller's
+        // location, which a call through a dictionary does not know.
+        if plan.tracked_methods.len() != plan.methods.len() {
+            return Err(Diagnostic::new(
+                span.clone(),
+                "dictionary method flags disagree with its methods",
+            ));
+        }
+        for (method, tracked) in plan.methods.iter().zip(&plan.tracked_methods) {
             let instance = method
                 .instance
                 .ok_or_else(|| Diagnostic::new(span.clone(), "unbound dictionary method"))?;
@@ -60,7 +68,11 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 Diagnostic::new(span.clone(), "missing concrete dictionary method")
             })?;
             fields.push(function.as_global_value().as_pointer_value());
-            fields.push(pointer.const_null());
+            fields.push(if *tracked {
+                self.backend.unknown_caller_site()
+            } else {
+                pointer.const_null()
+            });
         }
         self.descriptor_global(ordinal, span)?
             .set_initializer(&pointer.const_array(&fields));

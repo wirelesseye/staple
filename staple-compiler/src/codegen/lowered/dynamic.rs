@@ -524,6 +524,29 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         }
     }
 
+    /// The location a `@track_caller` call in a dynamic body passes: its own
+    /// position, or the unknown location where it would forward, since a
+    /// dynamic body's environment is never a caller location.
+    fn dynamic_caller_location(
+        &self,
+        location: crate::lower::LoweredCallerLocation,
+        span: &staple_syntax::Span,
+    ) -> Result<inkwell::values::PointerValue<'context>, Diagnostic> {
+        match location {
+            crate::lower::LoweredCallerLocation::Site(id) => {
+                let site = self.view.caller_site(id).ok_or_else(|| {
+                    Diagnostic::new(span.clone(), "caller site is in the site arena")
+                })?;
+                Ok(self
+                    .backend
+                    .caller_site_global(&site.file, site.line, site.column))
+            }
+            crate::lower::LoweredCallerLocation::Forward => {
+                Ok(self.backend.unknown_caller_site())
+            }
+        }
+    }
+
     /// Call a trait member through its dictionary slot with the dynamic ABI:
     /// every value by pointer, the result through `result`. The member
     /// has no resources, so only value arguments follow.
@@ -9415,12 +9438,13 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         environment,
                     );
                 }
-                if call.caller_location.is_some() {
-                    return Err(Diagnostic::new(
-                        call.origin.span.clone(),
-                        "a `@track_caller` call is not supported by the dynamic emitter",
-                    ));
-                }
+                // A `@track_caller` trait member's location reaches the
+                // implementation only when the implementation is known here;
+                // a run-time dictionary's pair passes the unknown location.
+                let trait_location = call
+                    .caller_location
+                    .map(|location| self.dynamic_caller_location(location, &call.origin.span))
+                    .transpose()?;
                 if let Some(LoweredBoundTarget::Dictionary(dispatch)) =
                     self.view.binding(owner, LoweredBindingSite::Call(call_id))
                 {
@@ -9465,17 +9489,15 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 let callee_dynamic =
                     callee.is_some_and(|callee| self.view.instance_is_dynamic(callee));
                 let closure = match route {
-                    LoweredCallEnvironment::None => self
-                        .backend
-                        .context
-                        .ptr_type(AddressSpace::default())
-                        .const_null(),
+                    LoweredCallEnvironment::None => trait_location.unwrap_or_else(|| {
+                        self.backend
+                            .context
+                            .ptr_type(AddressSpace::default())
+                            .const_null()
+                    }),
                     LoweredCallEnvironment::Current => environment.closure,
-                    LoweredCallEnvironment::CallerLocation(_) => {
-                        return Err(Diagnostic::new(
-                            call.origin.span.clone(),
-                            "a `@track_caller` call is not supported by the dynamic emitter",
-                        ));
+                    LoweredCallEnvironment::CallerLocation(location) => {
+                        self.dynamic_caller_location(location, &call.origin.span)?
                     }
                 };
                 let mut arguments = vec![closure.into()];

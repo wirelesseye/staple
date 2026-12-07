@@ -37,17 +37,17 @@ def sip_round = (v0: U64, v1: U64, v2: U64, v3: U64) => (U64, U64, U64, U64) :: 
     let mut b = v1
     let mut c = v2
     let mut d = v3
-    a = a + b
+    a = U64.wrapping_add a b
     b = U64.rotate_left b 13
     b = BitXor.bit_xor (b; a)
     a = U64.rotate_left a 32
-    c = c + d
+    c = U64.wrapping_add c d
     d = U64.rotate_left d 16
     d = BitXor.bit_xor (d; c)
-    a = a + d
+    a = U64.wrapping_add a d
     d = U64.rotate_left d 21
     d = BitXor.bit_xor (d; a)
-    c = c + b
+    c = U64.wrapping_add c b
     b = U64.rotate_left b 17
     b = BitXor.bit_xor (b; c)
     c = U64.rotate_left c 32
@@ -62,7 +62,7 @@ def write_block = (mut hasher: Hasher; block: U64; count: U64) => () :: {
     hasher.v1 = v1
     hasher.v2 = v2
     hasher.v3 = v3
-    hasher.length = hasher.length + count
+    hasher.length = U64.wrapping_add hasher.length count
 }
 
 companion Hasher {

@@ -2156,6 +2156,7 @@ mod library_tests {
                 .map(|intrinsic| intrinsic.symbol.to_owned())
                 .collect(),
             trap_exit: true,
+            checked_entries: Vec::new(),
         };
         let context = inkwell::context::Context::create();
         CodeGenerator::new(&context)

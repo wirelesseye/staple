@@ -19081,8 +19081,9 @@ fn track_caller_flags_only_the_outer_stage() {
     assert!(!resolved.is_track_caller(tracked("plain")[0].id));
     // The curried inner stage and every other function stay untracked, apart
     // from the standard library's `Location.caller`, `panic`, the
-    // `Try` blanket companion's `unwrap` and `expect`, and the number module's
-    // `Divide`/`Remainder` implementations and float `clamp`.
+    // `Try` blanket companion's `unwrap` and `expect`, the number module's
+    // operator implementations and float `clamp`, and `String`'s `Add`, which
+    // inherit their traits' `@track_caller`.
     assert_eq!(
         resolved
             .functions()
@@ -19093,6 +19094,7 @@ fn track_caller_flags_only_the_outer_stage() {
                     && !function.name.ends_with("panic")
                     && !function.name.contains("std.try.")
                     && !function.name.contains("std.number.")
+                    && !function.name.contains("std.string.")
             })
             .count(),
         1,

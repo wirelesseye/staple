@@ -680,7 +680,8 @@ impl CompiledMacroBackend {
                     .emit_unit_object(
                         &build.lowered,
                         &EmissionUnit::packages([built_package])
-                            .with_optimization(PACKAGE_OPTIMIZATION),
+                            .with_optimization(PACKAGE_OPTIMIZATION)
+                            .with_overflow_switch(true),
                         path,
                         None,
                     )
@@ -718,6 +719,7 @@ impl CompiledMacroBackend {
                 .collect(),
             host_symbols: intrinsics::host_symbols(),
             trap_exit: true,
+            checked_entries: Vec::new(),
         };
         let shim_path = self.temp_dir.join(format!(
             "package-{}-{}.o",
@@ -1299,6 +1301,13 @@ impl CompiledMacroBackend {
             entries: entry_symbols,
             host_symbols: intrinsics::host_symbols(),
             trap_exit: true,
+            // A constant's entry checks integer operators for overflow.
+            checked_entries: entry_meta
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, _, entry_name, _, _))| entry_name.starts_with("const#"))
+                .map(|(index, _)| index)
+                .collect(),
         };
         let context = inkwell::context::Context::create();
         let generator = CodeGenerator::new(&context);

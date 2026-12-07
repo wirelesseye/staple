@@ -64,12 +64,12 @@ pub typegroup DistributionError {
 // ---------------------------------------------------------------------------
 
 def splitmix_next = state: U64 => (U64, U64) :: {
-    let next = state + 11400714819323198485
+    let next = U64.wrapping_add state 11400714819323198485
     let mut z = next
     z = BitXor.bit_xor (z; U64.wrapping_shift_right z 30)
-    z = z * 13787848793156543929
+    z = U64.wrapping_multiply z 13787848793156543929
     z = BitXor.bit_xor (z; U64.wrapping_shift_right z 27)
-    z = z * 10723151780598845931
+    z = U64.wrapping_multiply z 10723151780598845931
     (next, BitXor.bit_xor (z; U64.wrapping_shift_right z 31))
 }
 
@@ -321,7 +321,7 @@ def sample_bounded = (mut rng: Rng; span: U64) => U64 :: {
     let mut x = Rng.next_u64 rng
     let (mut low, mut high) = U64.widening_multiply x span
     if (low < span) {
-        let threshold = (0 - span) % span
+        let threshold = (U64.wrapping_subtract 0 span) % span
         while (low < threshold) {
             x = Rng.next_u64 rng
             let (next_low, next_high) = U64.widening_multiply x span
@@ -338,7 +338,8 @@ def sample_bounded = (mut rng: Rng; span: U64) => U64 :: {
 def sample_bits = (mut rng: Rng; start: U64; end: U64; inclusive: Bool) => U64 :: {
     let span = if (inclusive) {
         if (end < start) { panic "between: empty range" }
-        (end - start) + 1
+        // The full range wraps to zero, which `sample_bounded` reads as 2^64.
+        U64.wrapping_add (end - start) 1
     } else {
         if (end <= start) { panic "between: empty range" }
         end - start

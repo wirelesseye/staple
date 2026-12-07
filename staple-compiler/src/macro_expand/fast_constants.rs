@@ -34,8 +34,9 @@ pub(super) enum FastFold {
 /// Why a fold stopped.
 enum Stop {
     Declined,
-    Failed,
     Cycle,
+    /// Integer arithmetic overflowed its type at this operator.
+    Overflow(Span),
 }
 
 /// A folded value.
@@ -101,8 +102,14 @@ impl MacroExpander {
         let folded = match self.fold_binding(module, binding, &mut visiting) {
             Ok(folded) => folded,
             Err(Stop::Declined) => return FastFold::Declined,
-            Err(Stop::Failed) => return FastFold::Failed,
             Err(Stop::Cycle) => return FastFold::Cycle,
+            Err(Stop::Overflow(operator)) => {
+                let location = self
+                    .source_position_text(&operator)
+                    .unwrap_or_else(|| "an unknown place".to_owned());
+                self.report_constant_overflow(&binding.name, &span, &location);
+                return FastFold::Failed;
+            }
         };
         let Some(written) = self.write_folded(&folded, &span) else {
             return FastFold::Declined;
@@ -148,11 +155,17 @@ impl MacroExpander {
         }
     }
 
-    /// Gives each untyped number its default type, `I32` or `F64`, checking
-    /// that an integer fits.
+    /// Gives each untyped number its default type, `I32` or `F64`. A literal
+    /// that doesn't fit is the type checker's to report.
     fn default_types(&mut self, folded: Folded, span: &Span) -> Result<Folded, Stop> {
         Ok(match folded {
-            Folded::Integer(value, None) => self.typed_integer(value, IntegerType::I32, span)?,
+            Folded::Integer(value, None) => {
+                let (min, max) = integer_range(IntegerType::I32).ok_or(Stop::Declined)?;
+                if value < min || value > max {
+                    return Err(Stop::Declined);
+                }
+                Folded::Integer(value, Some(IntegerType::I32))
+            }
             Folded::UntypedFloat(digits) => Self::typed_float(&digits, FloatType::F64)?,
             Folded::Product { slotted, elements } => Folded::Product {
                 slotted,
@@ -163,20 +176,6 @@ impl MacroExpander {
             },
             folded => folded,
         })
-    }
-
-    /// `value` at `integer`, or the error that it doesn't fit.
-    fn typed_integer(&mut self, value: i128, integer: IntegerType, span: &Span) -> Result<Folded, Stop> {
-        // The width of `ISize` and `USize` is the target's.
-        let (min, max) = integer_range(integer).ok_or(Stop::Declined)?;
-        if value < min || value > max {
-            self.diagnostics.push(Diagnostic::new(
-                span.clone(),
-                format!("constant value `{value}` does not fit in `{}`", integer.name()),
-            ));
-            return Err(Stop::Failed);
-        }
-        Ok(Folded::Integer(value, Some(integer)))
     }
 
     /// The float literal `digits` read at `float`. A literal that doesn't
@@ -382,9 +381,11 @@ impl MacroExpander {
                     _ => left.checked_mul(right),
                 }
                 .ok_or(Stop::Declined)?;
-                let Folded::Integer(value, _) = self.typed_integer(value, integer, span)? else {
-                    return Err(Stop::Declined);
-                };
+                // The width of `ISize` and `USize` is the target's.
+                let (min, max) = integer_range(integer).ok_or(Stop::Declined)?;
+                if value < min || value > max {
+                    return Err(Stop::Overflow(binary.operator_syntax.span.clone()));
+                }
                 Ok(value)
             }
             Expression::Integer(_) | Expression::Name(_) | Expression::Access(_) | Expression::TypeAscription(_) => {

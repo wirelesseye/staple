@@ -2606,6 +2606,7 @@ pub(super) fn static_request(
             prerequisites: Vec::new(),
             associated: Vec::new(),
             methods: Vec::new(),
+            tracked_methods: Vec::new(),
             expanded: false,
         }),
         kind: super::LoweredArtifactDependencyKind::TraitDictionary,
@@ -2727,6 +2728,7 @@ pub(super) fn expand(
     }
     plan.slots.clear();
     plan.methods.clear();
+    plan.tracked_methods.clear();
     plan.prerequisites.clear();
     plan.associated.clear();
     let mut requests = Vec::new();
@@ -2796,6 +2798,12 @@ pub(super) fn expand(
             instance: None,
             kind: InstanceKind::TraitMethod,
         });
+        plan.tracked_methods.push(
+            program
+                .trait_methods
+                .get(*method)
+                .is_some_and(|member| member.track_caller),
+        );
         let generic_key = resolved.key.clone();
         let generic_map = resolved.environment.substitution_map();
         method_requests.push(ClosureRequest::Instance {

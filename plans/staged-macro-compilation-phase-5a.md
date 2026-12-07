@@ -333,18 +333,32 @@ results.
 
 ### 11. Overflow traps in compile-time libraries
 
-- Constant libraries are built in a mode where:
-  - integer `+`, `-`, `*` and unary `-` use the `with.overflow` intrinsics
-    and trap on overflow;
-  - the explicit `wrapping_*` and `overflowing_*` members keep their
-    meaning.
-- The server reports the trap like a panic, with the operator's location. The
-  parent reports it at the `const`, with a note at the operator:
-  "arithmetic overflow while computing this constant".
-- This replaces "constant value `256` does not fit in `U8`", since the trap
-  doesn't know the exact result. The fast path (decision 8) uses the new
-  wording too, so the two paths agree.
-- Macro libraries keep wrapping arithmetic.
+- While a constant is computed, integer `+`, `-`, `*` and unary `-` check
+  for overflow with the `with.overflow` intrinsics and panic when it happens.
+  - This holds for all code the constant runs, the standard library's
+    included, by the user's decision.
+  - The explicit `wrapping_*` and `overflowing_*` members keep their meaning.
+    Standard-library code that relies on wrapping (`std.hash`'s SipHash,
+    `std.rand`'s SplitMix, the division guards) says so with them or with
+    the wrapping intrinsics.
+- The operator's location comes from `@track_caller`, by the user's
+  decision. `Add.add`, `Subtract.subtract`, `Multiply.multiply` and
+  `Neg.negate` become `@track_caller`, as `Divide.divide` already is, so the
+  panic names the user's operator.
+- Polymorphic values, by the user's decision, accept `@track_caller` calls
+  instead of rejecting them. Dictionary-passing code compiles a polymorphic
+  value's implementation; a direct call there passes its own position, and a
+  trait call through a run-time dictionary passes an unknown location, so
+  the panic still happens but names no place. This also lifts the existing
+  rejection of `/` and `%` there. Carrying the location through a
+  dictionary is later work.
+- The wording, by the user's decision: the error "arithmetic overflow while
+  computing constant `X`", at the `const`, and the note "the overflow
+  happened at main.sta:3:20", at the operator. The fast path (decision 8)
+  uses the same wording, so the two paths agree.
+- This replaces "constant value `256` does not fit in `U8`", since the check
+  doesn't know the exact result.
+- Macros and ordinary programs keep wrapping arithmetic.
 
 ### 12. Layout queries and target width
 
@@ -551,7 +565,7 @@ example against the compiler.
 | 5. Types | done | `367dd3e3` | Targeted: `tests/number_literals.rs` 13 passed, 0 failed. No quick tier: the task changed only a test and this plan. No compiler change: constants already had one type, so decision 3's `_` positions were dropped, and Phase 10 of the product-packs plan (`11200a69`) gave products their names. See Findings. |
 | 6. The literal fast path | done | `0a04e46c` | Quick tier: workspace 2453 passed; macro-library 35 passed; closure check clean. Expansion (re-captured warm): 226/232, differing in `std/number/types.sta` and `std/syntax.sta` (this task), `std/string.sta` (labeled implementation headers, newer than the baseline), and `std/rand.sta`, `closures_captures`, `finalizers` (older baseline differences). See Findings. |
 | 7. Stages, cycles and captures | done | eaf6487a | Quick tier: workspace 2457 passed, macro-library 38 passed, closure check clean; expansion gate 226/232 warm (182 cold, 46 timeouts), the six differences are the expected baseline. See Findings. |
-| 8. Overflow | not started | | |
+| 8. Overflow | done | | Quick tier: workspace 2457 passed (one test updated afterward and rerun), macro-library 42 passed, closure check clean; expansion gate 223/232 warm (200 cold, 27 timeouts). The differences are the six baseline ones plus `std/hash.sta`, `std/number.sta` and `std/ops.sta`, whose sources changed. See Findings. |
 | 9. Floats | not started | | |
 | 10. Layout, target width and the language server | not started | | |
 | 11. Comparison | not started | | |
@@ -1092,3 +1106,76 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
     that a warm rebuild loads the block-level libraries by their keys.
   - `macro_server.rs` and the client's unit tests pass the subject.
 
+
+### Task 8: overflow
+
+- **A switch per call, not a build mode.** Every closure library links the
+  standard library's prebuilt macro-mode object, so a separate build of it
+  for constants would have meant a second object and fingerprint. Instead
+  `std.number` reads `__overflow_checks ()`:
+  - in a library and the objects linked into it, a hidden byte,
+    `__staple_overflow_checks`, defined in the library's own object;
+  - each entry shim sets the byte before calling its entry, to 1 for a
+    constant's entry and to 0 for a macro's, so the byte is never stale
+    after a panic;
+  - in a program it is `false`, so programs and their run time are
+    unchanged apart from the location argument below.
+- **The operators.** Each integer `Add`, `Subtract` and `Multiply`
+  implementation calls the `__T_overflowing_*` intrinsic when the switch is
+  on, and `check_overflow`, a `@track_caller` helper, panics with
+  "arithmetic overflow". Prefix `-` on a signed integer is `0 - value`, so it
+  checks too. `std.number` declares the overflowing intrinsics at module
+  level for this, beside the companions' copies.
+- **`@track_caller` on the operator traits.** Locations chain through
+  `@track_caller` callers, so the panic names the user's operator: a `-n` in
+  a function named the `-`, not `Neg`'s `0 - value`. The cost in programs is
+  one constant location pointer per operator call. `String`'s `Add`
+  inherits it too.
+- **Polymorphic values.** The dictionary-passing emitter, which compiles a
+  polymorphic value's implementation, rejected every `@track_caller` call,
+  so the trait change broke polymorphic values that use `+`, `-`, `*` or
+  prefix `-` (the quick tier's corpus and differential tests found it). By
+  the user's decision it now accepts them: a direct call passes its own
+  position, a forwarded location is unknown, and each trait dictionary's
+  method pair holds the unknown location (`<unknown>:0:0`) for a
+  `@track_caller` member, where it held null. A constant whose overflow
+  has that location gets the error without the note.
+  `an_overflow_through_a_polymorphic_value_names_no_place` checks both
+  this and that a program still wraps. The hidden dictionary-passing
+  lowering option, used only by the differential tests, used to keep a
+  bounded generic static when it made a tracked call; it now runs it with
+  dictionaries, so `dictionary_passing_tracked_trait_calls_name_no_place`
+  expects the unknown location where a dictionary dispatches.
+- **Wording.** The client's "constant `X` panicked: arithmetic overflow at
+  F:L:C" becomes the two diagnostics of decision 11 at the initializer. The
+  fast path stops at the operator and writes its location the same way, with
+  `source_position_text`. A literal out of range with no operator, such as
+  `const Big = 3_000_000_000`, is now declined by the fast path and left to
+  the type checker, since it isn't an overflow.
+- **What relied on wrapping.** An audit built ordinary programs with the
+  switch forced on and ran the standard library's suites (`hash`, `rand`,
+  `dict`, `string_operations`, `string_builder`, `iterator_operations`,
+  `char`, `conversions`, `allocation`, `integer_operations`, `io`,
+  `unique_gc`, `track_caller`, `large_arrays`). Fixed:
+  - `wrapping_add`, `wrapping_subtract`, `wrapping_multiply` and
+    `wrapping_negate` were written with the operators; they now use the
+    overflowing intrinsics.
+  - SipHash's rounds and length, SplitMix's steps, Lemire's threshold and
+    the full-range span in `std.rand` now use `wrapping_*`.
+  - The signed division and remainder guards' `right + 1 == 0` overflowed
+    for `right == Max`, and the `MIN` test negated by wrapping; they use the
+    wrapping intrinsics.
+  - `unsigned_abs` negated `Min` by wrapping; it uses `wrapping_negate`.
+  - The only hits left are `I8.pow 2 7` and `U8`'s, which the edge tests
+    expect to wrap. `pow` and `abs` now say they overflow as `*` and prefix
+    `-` do.
+- **Macros still wrap.** A macro's entry turns the switch off, and
+  `macro_arithmetic_still_wraps` checks it.
+- Tests: `number_literals.rs` rewrites the four range errors to the new
+  error and note, with the operator's column. `compiled_macros.rs` adds
+  `an_overflow_while_computing_a_constant_is_reported_at_the_operator`
+  (`+` in a function, and `-` on `I8.Min`), `macro_arithmetic_still_wraps`,
+  and `constants_run_standard_library_code_that_wraps` (a string's SipHash,
+  `Rng.seeded`'s first draw, `I32.Min / I32.Max` and `U8.wrapping_add` in
+  constants, compared with their run-time values).
+- `Staple.md` still says the operators wrap; task 12 updates it.

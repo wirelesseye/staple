@@ -163,13 +163,22 @@ companion I8 {
     }
 
     /// Returns `left + right`, wrapping on overflow.
-    pub def wrapping_add = (left: I8; right: I8) => I8 :: left + right
+    pub def wrapping_add = (left: I8; right: I8) => I8 :: {
+        let (_, value) = __i8_overflowing_add (left, right)
+        value
+    }
 
     /// Returns `left - right`, wrapping on overflow.
-    pub def wrapping_subtract = (left: I8; right: I8) => I8 :: left - right
+    pub def wrapping_subtract = (left: I8; right: I8) => I8 :: {
+        let (_, value) = __i8_overflowing_subtract (left, right)
+        value
+    }
 
     /// Returns `left * right`, wrapping on overflow.
-    pub def wrapping_multiply = (left: I8; right: I8) => I8 :: left * right
+    pub def wrapping_multiply = (left: I8; right: I8) => I8 :: {
+        let (_, value) = __i8_overflowing_multiply (left, right)
+        value
+    }
 
     /// Returns `value` shifted left by `count`, reducing the count modulo the
     /// width.
@@ -272,7 +281,7 @@ companion I8 {
         }
     }
 
-    /// Returns `base` raised to `exponent`, wrapping like `*`.
+    /// Returns `base` raised to `exponent`, overflowing as `*` does.
     pub def pow = (base: I8; exponent: U32) => I8 :: {
         let mut result: I8 = 1
         let mut factor = base
@@ -417,7 +426,7 @@ companion I8 {
     /// Reinterprets the bits as the unsigned type of the same width.
     pub def cast_unsigned = (value: I8) => U8 :: __i8_cast_sign value
 
-    /// Returns the absolute value, wrapping at `Min` like prefix `-`.
+    /// Returns the absolute value, overflowing at `Min` as prefix `-` does.
     pub def abs = (value: I8) => I8 :: if (value < 0) { 0 - value } else { value }
 
     /// Returns the absolute value, or `None` at `Min`.
@@ -433,7 +442,7 @@ companion I8 {
                 _ => 0,
             }
         } else {
-            let negated = 0 - value
+            let negated = wrapping_negate value
             if (negated >= 0) {
                 match (Result<U8, ConversionError> :: TryConvert.try_convert negated) {
                     Ok result => result,
@@ -452,7 +461,10 @@ companion I8 {
     }
 
     /// Returns `-value`, wrapping at `Min`.
-    pub def wrapping_negate = (value: I8) => I8 :: 0 - value
+    pub def wrapping_negate = (value: I8) => I8 :: {
+        let (_, negated) = __i8_overflowing_subtract (0, value)
+        negated
+    }
 
     /// Returns -1, 0, or 1 according to the sign of `value`.
     pub def signum = (value: I8) => I8 :: when {
@@ -579,13 +591,22 @@ companion I16 {
     }
 
     /// Returns `left + right`, wrapping on overflow.
-    pub def wrapping_add = (left: I16; right: I16) => I16 :: left + right
+    pub def wrapping_add = (left: I16; right: I16) => I16 :: {
+        let (_, value) = __i16_overflowing_add (left, right)
+        value
+    }
 
     /// Returns `left - right`, wrapping on overflow.
-    pub def wrapping_subtract = (left: I16; right: I16) => I16 :: left - right
+    pub def wrapping_subtract = (left: I16; right: I16) => I16 :: {
+        let (_, value) = __i16_overflowing_subtract (left, right)
+        value
+    }
 
     /// Returns `left * right`, wrapping on overflow.
-    pub def wrapping_multiply = (left: I16; right: I16) => I16 :: left * right
+    pub def wrapping_multiply = (left: I16; right: I16) => I16 :: {
+        let (_, value) = __i16_overflowing_multiply (left, right)
+        value
+    }
 
     /// Returns `value` shifted left by `count`, reducing the count modulo the
     /// width.
@@ -688,7 +709,7 @@ companion I16 {
         }
     }
 
-    /// Returns `base` raised to `exponent`, wrapping like `*`.
+    /// Returns `base` raised to `exponent`, overflowing as `*` does.
     pub def pow = (base: I16; exponent: U32) => I16 :: {
         let mut result: I16 = 1
         let mut factor = base
@@ -833,7 +854,7 @@ companion I16 {
     /// Reinterprets the bits as the unsigned type of the same width.
     pub def cast_unsigned = (value: I16) => U16 :: __i16_cast_sign value
 
-    /// Returns the absolute value, wrapping at `Min` like prefix `-`.
+    /// Returns the absolute value, overflowing at `Min` as prefix `-` does.
     pub def abs = (value: I16) => I16 :: if (value < 0) { 0 - value } else { value }
 
     /// Returns the absolute value, or `None` at `Min`.
@@ -849,7 +870,7 @@ companion I16 {
                 _ => 0,
             }
         } else {
-            let negated = 0 - value
+            let negated = wrapping_negate value
             if (negated >= 0) {
                 match (Result<U16, ConversionError> :: TryConvert.try_convert negated) {
                     Ok result => result,
@@ -868,7 +889,10 @@ companion I16 {
     }
 
     /// Returns `-value`, wrapping at `Min`.
-    pub def wrapping_negate = (value: I16) => I16 :: 0 - value
+    pub def wrapping_negate = (value: I16) => I16 :: {
+        let (_, negated) = __i16_overflowing_subtract (0, value)
+        negated
+    }
 
     /// Returns -1, 0, or 1 according to the sign of `value`.
     pub def signum = (value: I16) => I16 :: when {
@@ -995,13 +1019,22 @@ companion I32 {
     }
 
     /// Returns `left + right`, wrapping on overflow.
-    pub def wrapping_add = (left: I32; right: I32) => I32 :: left + right
+    pub def wrapping_add = (left: I32; right: I32) => I32 :: {
+        let (_, value) = __i32_overflowing_add (left, right)
+        value
+    }
 
     /// Returns `left - right`, wrapping on overflow.
-    pub def wrapping_subtract = (left: I32; right: I32) => I32 :: left - right
+    pub def wrapping_subtract = (left: I32; right: I32) => I32 :: {
+        let (_, value) = __i32_overflowing_subtract (left, right)
+        value
+    }
 
     /// Returns `left * right`, wrapping on overflow.
-    pub def wrapping_multiply = (left: I32; right: I32) => I32 :: left * right
+    pub def wrapping_multiply = (left: I32; right: I32) => I32 :: {
+        let (_, value) = __i32_overflowing_multiply (left, right)
+        value
+    }
 
     /// Returns `value` shifted left by `count`, reducing the count modulo the
     /// width.
@@ -1104,7 +1137,7 @@ companion I32 {
         }
     }
 
-    /// Returns `base` raised to `exponent`, wrapping like `*`.
+    /// Returns `base` raised to `exponent`, overflowing as `*` does.
     pub def pow = (base: I32; exponent: U32) => I32 :: {
         let mut result: I32 = 1
         let mut factor = base
@@ -1249,7 +1282,7 @@ companion I32 {
     /// Reinterprets the bits as the unsigned type of the same width.
     pub def cast_unsigned = (value: I32) => U32 :: __i32_cast_sign value
 
-    /// Returns the absolute value, wrapping at `Min` like prefix `-`.
+    /// Returns the absolute value, overflowing at `Min` as prefix `-` does.
     pub def abs = (value: I32) => I32 :: if (value < 0) { 0 - value } else { value }
 
     /// Returns the absolute value, or `None` at `Min`.
@@ -1265,7 +1298,7 @@ companion I32 {
                 _ => 0,
             }
         } else {
-            let negated = 0 - value
+            let negated = wrapping_negate value
             if (negated >= 0) {
                 match (Result<U32, ConversionError> :: TryConvert.try_convert negated) {
                     Ok result => result,
@@ -1284,7 +1317,10 @@ companion I32 {
     }
 
     /// Returns `-value`, wrapping at `Min`.
-    pub def wrapping_negate = (value: I32) => I32 :: 0 - value
+    pub def wrapping_negate = (value: I32) => I32 :: {
+        let (_, negated) = __i32_overflowing_subtract (0, value)
+        negated
+    }
 
     /// Returns -1, 0, or 1 according to the sign of `value`.
     pub def signum = (value: I32) => I32 :: when {
@@ -1411,13 +1447,22 @@ companion I64 {
     }
 
     /// Returns `left + right`, wrapping on overflow.
-    pub def wrapping_add = (left: I64; right: I64) => I64 :: left + right
+    pub def wrapping_add = (left: I64; right: I64) => I64 :: {
+        let (_, value) = __i64_overflowing_add (left, right)
+        value
+    }
 
     /// Returns `left - right`, wrapping on overflow.
-    pub def wrapping_subtract = (left: I64; right: I64) => I64 :: left - right
+    pub def wrapping_subtract = (left: I64; right: I64) => I64 :: {
+        let (_, value) = __i64_overflowing_subtract (left, right)
+        value
+    }
 
     /// Returns `left * right`, wrapping on overflow.
-    pub def wrapping_multiply = (left: I64; right: I64) => I64 :: left * right
+    pub def wrapping_multiply = (left: I64; right: I64) => I64 :: {
+        let (_, value) = __i64_overflowing_multiply (left, right)
+        value
+    }
 
     /// Returns `value` shifted left by `count`, reducing the count modulo the
     /// width.
@@ -1514,7 +1559,7 @@ companion I64 {
         }
     }
 
-    /// Returns `base` raised to `exponent`, wrapping like `*`.
+    /// Returns `base` raised to `exponent`, overflowing as `*` does.
     pub def pow = (base: I64; exponent: U32) => I64 :: {
         let mut result: I64 = 1
         let mut factor = base
@@ -1659,7 +1704,7 @@ companion I64 {
     /// Reinterprets the bits as the unsigned type of the same width.
     pub def cast_unsigned = (value: I64) => U64 :: __i64_cast_sign value
 
-    /// Returns the absolute value, wrapping at `Min` like prefix `-`.
+    /// Returns the absolute value, overflowing at `Min` as prefix `-` does.
     pub def abs = (value: I64) => I64 :: if (value < 0) { 0 - value } else { value }
 
     /// Returns the absolute value, or `None` at `Min`.
@@ -1675,7 +1720,7 @@ companion I64 {
                 _ => 0,
             }
         } else {
-            let negated = 0 - value
+            let negated = wrapping_negate value
             if (negated >= 0) {
                 match (Result<U64, ConversionError> :: TryConvert.try_convert negated) {
                     Ok result => result,
@@ -1694,7 +1739,10 @@ companion I64 {
     }
 
     /// Returns `-value`, wrapping at `Min`.
-    pub def wrapping_negate = (value: I64) => I64 :: 0 - value
+    pub def wrapping_negate = (value: I64) => I64 :: {
+        let (_, negated) = __i64_overflowing_subtract (0, value)
+        negated
+    }
 
     /// Returns -1, 0, or 1 according to the sign of `value`.
     pub def signum = (value: I64) => I64 :: when {
@@ -1809,13 +1857,22 @@ companion U8 {
     }
 
     /// Returns `left + right`, wrapping on overflow.
-    pub def wrapping_add = (left: U8; right: U8) => U8 :: left + right
+    pub def wrapping_add = (left: U8; right: U8) => U8 :: {
+        let (_, value) = __u8_overflowing_add (left, right)
+        value
+    }
 
     /// Returns `left - right`, wrapping on underflow.
-    pub def wrapping_subtract = (left: U8; right: U8) => U8 :: left - right
+    pub def wrapping_subtract = (left: U8; right: U8) => U8 :: {
+        let (_, value) = __u8_overflowing_subtract (left, right)
+        value
+    }
 
     /// Returns `left * right`, wrapping on overflow.
-    pub def wrapping_multiply = (left: U8; right: U8) => U8 :: left * right
+    pub def wrapping_multiply = (left: U8; right: U8) => U8 :: {
+        let (_, value) = __u8_overflowing_multiply (left, right)
+        value
+    }
 
     /// Returns the low and high halves of the exact product.
     pub def widening_multiply = (left: U8; right: U8) => (low: U8, high: U8) :: {
@@ -1907,7 +1964,7 @@ companion U8 {
         if (left % right == 0) { quotient } else { quotient + 1 }
     }
 
-    /// Returns `base` raised to `exponent`, wrapping like `*`.
+    /// Returns `base` raised to `exponent`, overflowing as `*` does.
     pub def pow = (base: U8; exponent: U32) => U8 :: {
         let mut result: U8 = 1
         let mut factor = base
@@ -2194,13 +2251,22 @@ companion U16 {
     }
 
     /// Returns `left + right`, wrapping on overflow.
-    pub def wrapping_add = (left: U16; right: U16) => U16 :: left + right
+    pub def wrapping_add = (left: U16; right: U16) => U16 :: {
+        let (_, value) = __u16_overflowing_add (left, right)
+        value
+    }
 
     /// Returns `left - right`, wrapping on underflow.
-    pub def wrapping_subtract = (left: U16; right: U16) => U16 :: left - right
+    pub def wrapping_subtract = (left: U16; right: U16) => U16 :: {
+        let (_, value) = __u16_overflowing_subtract (left, right)
+        value
+    }
 
     /// Returns `left * right`, wrapping on overflow.
-    pub def wrapping_multiply = (left: U16; right: U16) => U16 :: left * right
+    pub def wrapping_multiply = (left: U16; right: U16) => U16 :: {
+        let (_, value) = __u16_overflowing_multiply (left, right)
+        value
+    }
 
     /// Returns the low and high halves of the exact product.
     pub def widening_multiply = (left: U16; right: U16) => (low: U16, high: U16) :: {
@@ -2292,7 +2358,7 @@ companion U16 {
         if (left % right == 0) { quotient } else { quotient + 1 }
     }
 
-    /// Returns `base` raised to `exponent`, wrapping like `*`.
+    /// Returns `base` raised to `exponent`, overflowing as `*` does.
     pub def pow = (base: U16; exponent: U32) => U16 :: {
         let mut result: U16 = 1
         let mut factor = base
@@ -2579,13 +2645,22 @@ companion U32 {
     }
 
     /// Returns `left + right`, wrapping on overflow.
-    pub def wrapping_add = (left: U32; right: U32) => U32 :: left + right
+    pub def wrapping_add = (left: U32; right: U32) => U32 :: {
+        let (_, value) = __u32_overflowing_add (left, right)
+        value
+    }
 
     /// Returns `left - right`, wrapping on underflow.
-    pub def wrapping_subtract = (left: U32; right: U32) => U32 :: left - right
+    pub def wrapping_subtract = (left: U32; right: U32) => U32 :: {
+        let (_, value) = __u32_overflowing_subtract (left, right)
+        value
+    }
 
     /// Returns `left * right`, wrapping on overflow.
-    pub def wrapping_multiply = (left: U32; right: U32) => U32 :: left * right
+    pub def wrapping_multiply = (left: U32; right: U32) => U32 :: {
+        let (_, value) = __u32_overflowing_multiply (left, right)
+        value
+    }
 
     /// Returns the low and high halves of the exact product.
     pub def widening_multiply = (left: U32; right: U32) => (low: U32, high: U32) :: {
@@ -2671,7 +2746,7 @@ companion U32 {
         if (left % right == 0) { quotient } else { quotient + 1 }
     }
 
-    /// Returns `base` raised to `exponent`, wrapping like `*`.
+    /// Returns `base` raised to `exponent`, overflowing as `*` does.
     pub def pow = (base: U32; exponent: U32) => U32 :: {
         let mut result: U32 = 1
         let mut factor = base
@@ -2958,13 +3033,22 @@ companion U64 {
     }
 
     /// Returns `left + right`, wrapping on overflow.
-    pub def wrapping_add = (left: U64; right: U64) => U64 :: left + right
+    pub def wrapping_add = (left: U64; right: U64) => U64 :: {
+        let (_, value) = __u64_overflowing_add (left, right)
+        value
+    }
 
     /// Returns `left - right`, wrapping on underflow.
-    pub def wrapping_subtract = (left: U64; right: U64) => U64 :: left - right
+    pub def wrapping_subtract = (left: U64; right: U64) => U64 :: {
+        let (_, value) = __u64_overflowing_subtract (left, right)
+        value
+    }
 
     /// Returns `left * right`, wrapping on overflow.
-    pub def wrapping_multiply = (left: U64; right: U64) => U64 :: left * right
+    pub def wrapping_multiply = (left: U64; right: U64) => U64 :: {
+        let (_, value) = __u64_overflowing_multiply (left, right)
+        value
+    }
 
     /// Returns the low and high halves of the exact product.
     pub def widening_multiply = (left: U64; right: U64) => (low: U64, high: U64) :: {
@@ -3052,7 +3136,7 @@ companion U64 {
         if (left % right == 0) { quotient } else { quotient + 1 }
     }
 
-    /// Returns `base` raised to `exponent`, wrapping like `*`.
+    /// Returns `base` raised to `exponent`, overflowing as `*` does.
     pub def pow = (base: U64; exponent: U32) => U64 :: {
         let mut result: U64 = 1
         let mut factor = base
@@ -3311,7 +3395,10 @@ companion ISize {
     }
 
     /// Returns `-value`, wrapping at the minimum value.
-    pub def wrapping_negate = (value: ISize) => ISize :: 0 - value
+    pub def wrapping_negate = (value: ISize) => ISize :: {
+        let (_, negated) = __isize_overflowing_subtract (0, value)
+        negated
+    }
 
     /// Returns the absolute value, or `None` at the minimum value.
     pub def checked_abs = (value: ISize) => Option<ISize> :: {
@@ -3326,7 +3413,7 @@ companion ISize {
                 _ => 0,
             }
         } else {
-            let negated = 0 - value
+            let negated = wrapping_negate value
             if (negated >= 0) {
                 match (Result<USize, ConversionError> :: TryConvert.try_convert negated) {
                     Ok result => result,
@@ -3386,13 +3473,22 @@ companion ISize {
     }
 
     /// Returns `left + right`, wrapping on overflow.
-    pub def wrapping_add = (left: ISize; right: ISize) => ISize :: left + right
+    pub def wrapping_add = (left: ISize; right: ISize) => ISize :: {
+        let (_, value) = __isize_overflowing_add (left, right)
+        value
+    }
 
     /// Returns `left - right`, wrapping on overflow.
-    pub def wrapping_subtract = (left: ISize; right: ISize) => ISize :: left - right
+    pub def wrapping_subtract = (left: ISize; right: ISize) => ISize :: {
+        let (_, value) = __isize_overflowing_subtract (left, right)
+        value
+    }
 
     /// Returns `left * right`, wrapping on overflow.
-    pub def wrapping_multiply = (left: ISize; right: ISize) => ISize :: left * right
+    pub def wrapping_multiply = (left: ISize; right: ISize) => ISize :: {
+        let (_, value) = __isize_overflowing_multiply (left, right)
+        value
+    }
 
     /// Returns `value` shifted left by `count`, or `None` when the count is not
     /// smaller than the width.
@@ -3504,7 +3600,7 @@ companion ISize {
         }
     }
 
-    /// Returns `base` raised to `exponent`, wrapping like `*`.
+    /// Returns `base` raised to `exponent`, overflowing as `*` does.
     pub def pow = (base: ISize; exponent: U32) => ISize :: {
         let mut result: ISize = 1
         let mut factor = base
@@ -3759,13 +3855,22 @@ companion USize {
     }
 
     /// Returns `left + right`, wrapping on overflow.
-    pub def wrapping_add = (left: USize; right: USize) => USize :: left + right
+    pub def wrapping_add = (left: USize; right: USize) => USize :: {
+        let (_, value) = __usize_overflowing_add (left, right)
+        value
+    }
 
     /// Returns `left - right`, wrapping on underflow.
-    pub def wrapping_subtract = (left: USize; right: USize) => USize :: left - right
+    pub def wrapping_subtract = (left: USize; right: USize) => USize :: {
+        let (_, value) = __usize_overflowing_subtract (left, right)
+        value
+    }
 
     /// Returns `left * right`, wrapping on overflow.
-    pub def wrapping_multiply = (left: USize; right: USize) => USize :: left * right
+    pub def wrapping_multiply = (left: USize; right: USize) => USize :: {
+        let (_, value) = __usize_overflowing_multiply (left, right)
+        value
+    }
 
     /// Returns the low and high halves of the exact product.
     pub def widening_multiply = (left: USize; right: USize) => (low: USize, high: USize) :: {
@@ -3862,7 +3967,7 @@ companion USize {
         if (left % right == 0) { quotient } else { quotient + 1 }
     }
 
-    /// Returns `base` raised to `exponent`, wrapping like `*`.
+    /// Returns `base` raised to `exponent`, overflowing as `*` does.
     pub def pow = (base: USize; exponent: U32) => USize :: {
         let mut result: USize = 1
         let mut factor = base

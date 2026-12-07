@@ -8479,9 +8479,20 @@ impl TypeChecker {
 
                 crate::IntrinsicFunction::CallerFile
                 | crate::IntrinsicFunction::CallerLine
-                | crate::IntrinsicFunction::CallerColumn => {
+                | crate::IntrinsicFunction::CallerColumn
+                | crate::IntrinsicFunction::OverflowChecks => {
                     let result = match intrinsic {
                         crate::IntrinsicFunction::CallerFile => CheckedType::String,
+                        crate::IntrinsicFunction::OverflowChecks => self
+                            .symbol_value_type(*symbol)
+                            .and_then(|value| match value {
+                                CheckedType::Function(function) => {
+                                    Some(function.result.as_ref().clone())
+                                }
+                                _ => None,
+                            })
+                            .filter(|value| bool_sum(Some(module), value).is_some())
+                            .unwrap_or(CheckedType::Error),
                         _ => CheckedType::U32,
                     };
                     CheckedType::Function(CheckedFunctionType {
