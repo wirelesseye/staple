@@ -77,7 +77,7 @@ pub(crate) enum RejectionReason {
     /// `__caller_file`, `__caller_line`, `__caller_column`, or a reference to
     /// a `@track_caller` function. Not supported by the dynamic emitter.
     CallerLocationIntrinsic,
-    /// `__overflow_checks`, which reads the library's overflow switch. Not
+    /// `__overflow_checks`, which reads the library's constant switch. Not
     /// supported by the dynamic emitter.
     OverflowSwitch,
     /// A run-time `Natural` count (a restriction).

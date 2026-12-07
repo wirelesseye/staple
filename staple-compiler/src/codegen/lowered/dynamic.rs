@@ -4714,8 +4714,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             }
             crate::IntrinsicFunction::SyntaxSpellingValue => values[0],
             crate::IntrinsicFunction::NumericConvert { from, to } => self
-                .backend
-                .build_numeric_conversion(from, to, values[0])?
+                .emit_numeric_conversion(from, to, values[0])?
                 .as_basic_value_enum(),
             crate::IntrinsicFunction::PointerOffset => self
                 .backend
@@ -4800,8 +4799,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 )?
                 .as_basic_value_enum(),
             crate::IntrinsicFunction::FloatBinary { float, operation } => self
-                .backend
-                .build_float_binary(
+                .emit_float_binary(
                     float,
                     operation,
                     values[0].into_float_value(),
@@ -4809,12 +4807,10 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 )?
                 .as_basic_value_enum(),
             crate::IntrinsicFunction::FloatUnary { float, operation } => self
-                .backend
-                .build_float_unary(float, operation, values[0].into_float_value())?
+                .emit_float_unary(float, operation, values[0].into_float_value())?
                 .as_basic_value_enum(),
             crate::IntrinsicFunction::FloatTernary { float, operation } => self
-                .backend
-                .build_float_ternary(
+                .emit_float_ternary(
                     float,
                     operation,
                     values[0].into_float_value(),

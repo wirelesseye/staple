@@ -152,6 +152,7 @@ impl<'program, 'context> Backend<'program, 'context> {
         from: NumericType,
         to: NumericType,
         value: BasicValueEnum<'context>,
+        constant_nans: Option<IntValue<'context>>,
     ) -> CodeGenerationResult<StructValue<'context>> {
         let zero = self.context.i8_type().const_zero();
         let (status, converted): (_, BasicValueEnum<'context>) = match (from, to) {
@@ -278,6 +279,12 @@ impl<'program, 'context> Backend<'program, 'context> {
                     .builder
                     .build_float_cast(value, self.compile_float_type(to), "conversion.float")
                     .map_err(compiler_diagnostic)?;
+                let converted = match constant_nans {
+                    Some(enabled) => {
+                        self.build_constant_nan_conversion(from, to, value, converted, enabled)?
+                    }
+                    None => converted,
+                };
                 if from == FloatType::F32 || from == to {
                     (zero, converted.into())
                 } else {
@@ -546,7 +553,7 @@ impl<'program, 'context> Backend<'program, 'context> {
                 "parse.in_range",
             )
             .map_err(compiler_diagnostic)?;
-        let result = self.build_numeric_conversion(from, to, parsed)?;
+        let result = self.build_numeric_conversion(from, to, parsed, None)?;
         let conversion_status = self
             .builder
             .build_extract_value(result, 0, "parse.conversion_status")

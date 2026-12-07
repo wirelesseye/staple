@@ -2067,3 +2067,55 @@ def via_value = (n: U8) => U8 :: {{
     let (stdout, _) = run_constants(&pkg, &cache);
     assert_eq!(stdout, "144\n");
 }
+
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn constants_give_the_reference_s_nans() {
+    // The reference's NaN examples, two NaN operands (the left wins), `min`
+    // ignoring a signaling NaN, which arm64's instruction does not, and NaNs
+    // converted between `F32` and `F64`.
+    let temp = TempDir::new("constant-nans");
+    let cache = temp.0.join("cache");
+    let pkg = write_package(
+        &temp.0,
+        "constant_nans",
+        "\
+use std.io.println
+use std.convert.(Convert, TryConvert)
+
+def widen = (value: F32) => F64 :: Convert.convert value
+def narrow_of = (value: F64) => F32 :: match (value |> try_convert.<_, F32>) {
+    Ok narrowed => narrowed,
+    _ => 0.0f32,
+}
+
+const Signaling: F64 = F64.from_bits 9218868437227405313
+const Propagated: F64 = Signaling + 1.0
+const Negative: F64 = F64.from_bits 18444492273895866368 * 2.0
+const Root: F64 = F64.sqrt (-1.0)
+const Magnitude: F64 = F64.abs (F64.from_bits 18444492273895866368)
+const Narrow: F32 = 0.0f32 / 0.0f32
+const NarrowPropagated: F32 = F32.from_bits 2139095041 * 2.0
+const BothLeft: F64 = F64.from_bits 9221120237041090565 + F64.from_bits 18442240474082181127
+const BothRight: F64 = F64.from_bits 18442240474082181127 + F64.from_bits 9221120237041090565
+const Least: F64 = F64.min Signaling 1.0
+const Widened: F64 = widen (F32.from_bits 4286578689)
+const Narrowed: F32 = narrow_of (F64.from_bits 9218868437764276224)
+
+println \"${F64.to_bits Propagated} ${F64.to_bits Negative} ${F64.to_bits Root} ${F64.to_bits Magnitude}\"
+println \"${F32.to_bits Narrow} ${F32.to_bits NarrowPropagated}\"
+println \"${F64.to_bits BothLeft} ${F64.to_bits BothRight} ${F64.to_bits Least}\"
+println \"${F64.to_bits Widened} ${F32.to_bits Narrowed}\"
+",
+    );
+    let (stdout, _) = run_constants(&pkg, &cache);
+    assert_eq!(
+        stdout,
+        concat!(
+            "9221120237041090561 18444492273895866368 9221120237041090560 9221120237041090560\n",
+            "2143289344 2143289345\n",
+            "9221120237041090565 18444492273895866375 4607182418800017408\n",
+            "18444492274432737280 2143289345\n",
+        )
+    );
+}

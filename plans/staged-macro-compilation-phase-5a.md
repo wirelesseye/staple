@@ -376,16 +376,21 @@ through `MemLayout`.
 ### 13. NaN bits
 
 - Constant libraries are built so that float operations give the reference's
-  NaNs:
-  - after `+`, `-`, `*`, `/`, `sqrt` and the conversions, a NaN produced from
-    non-NaN operands becomes the positive quiet NaN;
-  - a NaN operand propagates quieted, with its sign and payload, and the left
-    operand wins when both are NaN.
-- This keeps both of the reference's promises on any compiler host, at a cost
-  only in these libraries.
-- The fallback, if the build mode turns out too intrusive, is to narrow the
-  promise to an operation on non-NaN operands and let a NaN operand's payload
-  be the host's. Task 9 decides between the two with the user.
+  NaNs. The checks sit behind the constant switch, so macros running the same
+  object code keep the host's NaNs.
+  - After `+`, `-`, `*`, `/`, `%`, `sqrt`, rounding, `mul_add` and the
+    conversions, a NaN produced from non-NaN operands becomes the positive
+    quiet NaN.
+  - A NaN operand propagates quieted, with its sign and payload, and the
+    leftmost NaN operand wins.
+  - `min` and `max` ignore a NaN operand; two NaNs give the left one,
+    quieted.
+  - Converting a NaN between `F32` and `F64` keeps its sign and the leading
+    bits of its payload, quieted.
+  - `abs` and `copysign` only touch the sign bit and aren't checked.
+- This keeps both of the reference's promises on any compiler host. The cost
+  falls only on code computing constants: about 10% on a float-only loop,
+  with the replacement in a cold branch.
 - Library functions such as `sin` give the compiler host's libm results, as
   the evaluator's do today. The reference says so.
 
@@ -566,7 +571,7 @@ example against the compiler.
 | 6. The literal fast path | done | `0a04e46c` | Quick tier: workspace 2453 passed; macro-library 35 passed; closure check clean. Expansion (re-captured warm): 226/232, differing in `std/number/types.sta` and `std/syntax.sta` (this task), `std/string.sta` (labeled implementation headers, newer than the baseline), and `std/rand.sta`, `closures_captures`, `finalizers` (older baseline differences). See Findings. |
 | 7. Stages, cycles and captures | done | eaf6487a | Quick tier: workspace 2457 passed, macro-library 38 passed, closure check clean; expansion gate 226/232 warm (182 cold, 46 timeouts), the six differences are the expected baseline. See Findings. |
 | 8. Overflow | done | fc0d9d4a | Quick tier: workspace 2457 passed (one test updated afterward and rerun), macro-library 42 passed, closure check clean; expansion gate 223/232 warm (200 cold, 27 timeouts). The differences are the six baseline ones plus `std/hash.sta`, `std/number.sta` and `std/ops.sta`, whose sources changed. See Findings. |
-| 9. Floats | not started | | |
+| 9. Floats | done | | Quick tier: workspace 2457 passed, macro-library 43 passed; expansion gate 223/232 warm (199 cold, 28 timeouts). The differences are the nine Task 8 ones. See Findings. |
 | 10. Layout, target width and the language server | not started | | |
 | 11. Comparison | not started | | |
 | 12. Language reference | not started | | |
@@ -1179,3 +1184,53 @@ counted as computed. `F32.Pi + F64.Pi` was corrected by hand.
   `Rng.seeded`'s first draw, `I32.Min / I32.Max` and `U8.wrapping_add` in
   constants, compared with their run-time values).
 - `Staple.md` still says the operators wrap; task 12 updates it.
+
+### Task 9: floats
+
+- **The NaN mode follows the constant switch.** Task 8's switch now governs
+  both checks, so it is renamed `__staple_constant_mode` (and
+  `with_constant_switch`, `reads_constant_switch`). Code that reads it, the
+  constant libraries and the standard library's prebuilt macro-mode object,
+  checks each float operation's result while a constant is computed. Macros
+  and programs keep the host's NaNs, and code that can't be a library
+  doesn't check at all.
+- **What each operation does** (`codegen/nans.rs`):
+  - `+`, `-`, `*`, `/`, `%`, `sqrt`, `floor`, `ceil`, `trunc`, `round`,
+    `round_even` and `mul_add`: a NaN result becomes the leftmost NaN
+    operand, quieted, with its sign and payload, or the positive quiet NaN
+    when no operand is a NaN. Decision 13 listed only `+`, `-`, `*`, `/`,
+    `sqrt` and the conversions. The others follow the reference's general
+    wording ("an operation on non-NaN operands … a NaN operand
+    propagates").
+  - `min` and `max` ignore a NaN operand, as the reference says, and give
+    the left NaN, quieted, when both are. arm64's instruction gives a quiet
+    NaN for a signaling operand instead: at run time `F64.min` of a
+    signaling NaN and `1.0` is a NaN on this host, while the constant is
+    `1.0`.
+  - `abs` and `copysign` change only the sign, so they aren't checked.
+  - `F32` to `F64` and back: a NaN keeps its sign and its payload's leading
+    bits, quieted, built bit by bit. Both arm64 and x86-64 convert this way,
+    but LLVM promises neither. The reference promises nothing for `F64` to
+    `F32`; this just makes it the same everywhere.
+- **The replacement is a cold branch.** The first version computed the
+  replacement with selects on every operation, and it cost 58% on a
+  float-only loop. A branch to a cold block, weighted as unlikely, leaves
+  one compare and a branch on the common path.
+- **Cost** (macOS arm64, release compiler): a constant that runs 50 million
+  iterations of five float operations (`*`, `+`, `/`, `sqrt`, `floor`)
+  takes about 918 ms with the checks and 837 ms without them, measured with
+  a temporary switch since removed. That is about 10%, or 0.3 ns per
+  operation. Building the library takes the same 2.0 s either way.
+- **Tests.** `constants_give_the_reference_s_nans` (`compiled_macros.rs`)
+  checks the reference's examples (`signaling + 1.0`, a negative NaN times
+  `2.0`, `F64.sqrt (-1.0)`, `F64.abs` of a NaN, `0.0f32 / 0.0f32`, an
+  `F32` signaling NaN times `2.0`) plus two NaN operands each way round,
+  `min` with a signaling NaN, and a NaN converted each way, all by their
+  bits.
+- **Other hosts.** Only macOS arm64 was tested. Docker is installed here,
+  but its daemon wasn't running, and there was no Linux or x86-64 machine.
+  On arm64 the hardware already gives the reference's NaNs for everything
+  but `min` and `max`, so this host checks the mode's logic more than its
+  need. x86-64, whose generated NaN is negative, is the host that needs it.
+- **Settled.** The build mode stays, and decision 13 now lists every
+  operation above. An x86-64 run is still owed, once a host is available.

@@ -146,8 +146,10 @@ struct LoopContext<'context> {
     incoming: Vec<(BasicValueEnum<'context>, BasicBlock<'context>)>,
 }
 
-/// The byte each library's entry shims set: 1 while a constant is computed.
-const OVERFLOW_SWITCH: &str = "__staple_overflow_checks";
+/// The byte each library's entry shims set: 1 while a constant is computed,
+/// so integer operators check for overflow and float operations give the
+/// same NaNs on every compiler host.
+const CONSTANT_SWITCH: &str = "__staple_constant_mode";
 
 pub(super) struct LoweredEmitter<'program, 'context> {
     view: EmissionView<'program>,
@@ -2954,7 +2956,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             buffer.set_linkage(inkwell::module::Linkage::Internal);
             buffer.set_initializer(&buffer_type.const_zero());
             buffer.set_alignment(16);
-            let switch = self.overflow_switch();
+            let switch = self.constant_switch();
             switch.set_initializer(&context.i8_type().const_zero());
             let code = self
                 .backend
@@ -3117,7 +3119,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             let checked = library.checked_entries.contains(&index);
             builder
                 .build_store(
-                    self.overflow_switch().as_pointer_value(),
+                    self.constant_switch().as_pointer_value(),
                     context.i8_type().const_int(u64::from(checked), false),
                 )
                 .map_err(compiler_diagnostic)?;
@@ -9228,13 +9230,12 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             .map_err(compiler_diagnostic)
     }
 
-    /// Builds the lowered Bool representation of a comparison result.
-    /// The library's overflow switch, which each entry shim sets: on while
-    /// a constant is computed. Programs never check for overflow.
-    fn overflow_switch(&self) -> GlobalValue<'context> {
+    /// The library's constant switch, which each entry shim sets: on while
+    /// a constant is computed. Programs never read it.
+    fn constant_switch(&self) -> GlobalValue<'context> {
         let module = &self.backend.llvm_module;
-        module.get_global(OVERFLOW_SWITCH).unwrap_or_else(|| {
-            let global = module.add_global(self.backend.context.i8_type(), None, OVERFLOW_SWITCH);
+        module.get_global(CONSTANT_SWITCH).unwrap_or_else(|| {
+            let global = module.add_global(self.backend.context.i8_type(), None, CONSTANT_SWITCH);
             // Hidden, so the standard library's prebuilt object binds to the
             // switch of the library it is linked into.
             global.set_visibility(inkwell::GlobalVisibility::Hidden);
@@ -9242,16 +9243,18 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         })
     }
 
-    /// Whether integer operators check for overflow here (`__overflow_checks`).
-    fn overflow_checks(&self) -> CodeGenerationResult<inkwell::values::IntValue<'context>> {
+    /// Whether a constant is being computed here: integer operators check
+    /// for overflow (`__overflow_checks`) and float NaNs are made the same
+    /// on every host. A constant false where the unit can't be a library.
+    fn constant_mode(&self) -> CodeGenerationResult<inkwell::values::IntValue<'context>> {
         let context = self.backend.context;
-        if !self.unit.reads_overflow_switch() {
+        if !self.unit.reads_constant_switch() {
             return Ok(context.bool_type().const_zero());
         }
         let byte = self
             .backend
             .builder
-            .build_load(context.i8_type(), self.overflow_switch().as_pointer_value(), "overflow.switch")
+            .build_load(context.i8_type(), self.constant_switch().as_pointer_value(), "constant.switch")
             .map_err(compiler_diagnostic)?
             .into_int_value();
         self.backend
@@ -9260,11 +9263,97 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 inkwell::IntPredicate::NE,
                 byte,
                 context.i8_type().const_zero(),
-                "overflow.checks",
+                "constant.mode",
             )
             .map_err(compiler_diagnostic)
     }
 
+    /// Float arithmetic, with the reference's NaNs while a constant is
+    /// computed. `copysign` changes only the sign, so it needs none.
+    pub(super) fn emit_float_binary(
+        &self,
+        float: crate::FloatType,
+        operation: crate::FloatBinaryOperation,
+        left: inkwell::values::FloatValue<'context>,
+        right: inkwell::values::FloatValue<'context>,
+    ) -> CodeGenerationResult<inkwell::values::FloatValue<'context>> {
+        use crate::FloatBinaryOperation;
+        let value = self.backend.build_float_binary(float, operation, left, right)?;
+        if !self.unit.reads_constant_switch() {
+            return Ok(value);
+        }
+        match operation {
+            FloatBinaryOperation::CopySign => Ok(value),
+            FloatBinaryOperation::Min | FloatBinaryOperation::Max => {
+                let enabled = self.constant_mode()?;
+                self.backend
+                    .build_constant_min_max(float, value, left, right, enabled)
+            }
+            _ => {
+                let enabled = self.constant_mode()?;
+                self.backend
+                    .build_constant_nan(float, value, &[left, right], enabled)
+            }
+        }
+    }
+
+    /// A one-operand float operation, with the reference's NaNs while a
+    /// constant is computed. `abs` changes only the sign, so it needs none.
+    pub(super) fn emit_float_unary(
+        &self,
+        float: crate::FloatType,
+        operation: crate::FloatUnaryOperation,
+        value: inkwell::values::FloatValue<'context>,
+    ) -> CodeGenerationResult<inkwell::values::FloatValue<'context>> {
+        let result = self.backend.build_float_unary(float, operation, value)?;
+        if !self.unit.reads_constant_switch() || operation == crate::FloatUnaryOperation::Abs {
+            return Ok(result);
+        }
+        let enabled = self.constant_mode()?;
+        self.backend.build_constant_nan(float, result, &[value], enabled)
+    }
+
+    /// A three-operand float operation, with the reference's NaNs while a
+    /// constant is computed.
+    pub(super) fn emit_float_ternary(
+        &self,
+        float: crate::FloatType,
+        operation: crate::FloatTernaryOperation,
+        first: inkwell::values::FloatValue<'context>,
+        second: inkwell::values::FloatValue<'context>,
+        third: inkwell::values::FloatValue<'context>,
+    ) -> CodeGenerationResult<inkwell::values::FloatValue<'context>> {
+        let result = self
+            .backend
+            .build_float_ternary(float, operation, first, second, third)?;
+        if !self.unit.reads_constant_switch() {
+            return Ok(result);
+        }
+        let enabled = self.constant_mode()?;
+        self.backend
+            .build_constant_nan(float, result, &[first, second, third], enabled)
+    }
+
+    /// A numeric conversion, converting a NaN between `F32` and `F64` the
+    /// same way on every host while a constant is computed.
+    pub(super) fn emit_numeric_conversion(
+        &self,
+        from: crate::NumericType,
+        to: crate::NumericType,
+        value: BasicValueEnum<'context>,
+    ) -> CodeGenerationResult<inkwell::values::StructValue<'context>> {
+        let enabled = match (from, to) {
+            (crate::NumericType::Float(from), crate::NumericType::Float(to))
+                if from != to && self.unit.reads_constant_switch() =>
+            {
+                Some(self.constant_mode()?)
+            }
+            _ => None,
+        };
+        self.backend.build_numeric_conversion(from, to, value, enabled)
+    }
+
+    /// Builds the lowered Bool representation of a comparison result.
     fn build_intrinsic_bool(
         &self,
         condition: inkwell::values::IntValue<'context>,
@@ -9374,8 +9463,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 let value = BasicValueEnum::try_from(*argument)
                     .map_err(|_| unsupported("numeric conversion operand"))?;
                 Ok(self
-                    .backend
-                    .build_numeric_conversion(from, to, value)?
+                    .emit_numeric_conversion(from, to, value)?
                     .as_any_value_enum())
             }
 
@@ -9591,9 +9679,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         "float arithmetic intrinsic operands must be floats",
                     ));
                 };
-                let value = self
-                    .backend
-                    .build_float_binary(float, operation, *left, *right)?;
+                let value = self.emit_float_binary(float, operation, *left, *right)?;
                 Ok(value.as_any_value_enum())
             }
             IntrinsicFunction::FloatUnary { float, operation } => {
@@ -9603,7 +9689,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         "float unary intrinsic operand must be a float",
                     ));
                 };
-                let value = self.backend.build_float_unary(float, operation, *value)?;
+                let value = self.emit_float_unary(float, operation, *value)?;
                 Ok(value.as_any_value_enum())
             }
             IntrinsicFunction::FloatTernary { float, operation } => {
@@ -9618,9 +9704,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         "float ternary intrinsic operands must be floats",
                     ));
                 };
-                let value = self
-                    .backend
-                    .build_float_ternary(float, operation, *first, *second, *third)?;
+                let value = self.emit_float_ternary(float, operation, *first, *second, *third)?;
                 Ok(value.as_any_value_enum())
             }
             IntrinsicFunction::FloatToBits { float } => {
@@ -9765,7 +9849,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 Ok(self.backend.unit_value())
             }
             IntrinsicFunction::OverflowChecks => {
-                let checks = self.overflow_checks()?;
+                let checks = self.constant_mode()?;
                 self.build_intrinsic_bool(checks, result_type, span)
             }
             IntrinsicFunction::Trap => {

@@ -681,7 +681,7 @@ impl CompiledMacroBackend {
                         &build.lowered,
                         &EmissionUnit::packages([built_package])
                             .with_optimization(PACKAGE_OPTIMIZATION)
-                            .with_overflow_switch(true),
+                            .with_constant_switch(true),
                         path,
                         None,
                     )
