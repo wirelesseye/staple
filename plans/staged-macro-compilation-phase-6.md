@@ -1,0 +1,436 @@
+# Staged macro compilation, Phase 6: delete the interpreter
+
+Breakdown of Phase 6 in [`staged-macro-compilation.md`](staged-macro-compilation.md).
+Line references are against `docs/staged-macro-plan` at `7f47910e`
+(2026-12-08), the end of Phase 5a.
+
+Since Phase 5a, compiled code runs every macro body, every helper and every
+`const` by default. The interpreter is still in the compiler, and still
+reached in these places:
+
+- template instantiation;
+- argument matching, which builds the interpreter's values first;
+- the interpreter's static check, which runs on every expansion;
+- the language server's fallback;
+- the hidden `--macro-engine=interp`.
+
+Phase 6 takes each of those off the interpreter, removes the engine switch and
+the tools that compare the two engines, and then deletes the interpreter:
+
+- its values;
+- its type model;
+- its trait dispatch;
+- its static check;
+- the standard library's interpreter-only items.
+
+The expander keeps signature matching, overload selection, hygiene, the
+built-in macros, templates and staging.
+
+## Rules for the implementor
+
+- **Keep the status section of this file up to date.** Each time you finish a
+  task, find a blocker or measure something, update
+  [Implementation status](#implementation-status) in the same commit. Mark the
+  task done, partly done or blocked, add the commit, and write down what you
+  found. Anything that changes the plan goes in [Findings](#findings). When the
+  phase ends, update the Phase 6 section of the umbrella plan with a short
+  status paragraph.
+- Commit everything to `docs/staged-macro-plan`, with no pull requests. A task
+  can take several commits, but the tests pass after each one.
+- Don't refer to the plan files or phase numbers in the code and
+  documentation, except from the plan files themselves.
+- Don't run `staple fmt` (see `AGENTS.md`), and don't use its output in tests.
+- Each language or behavior decision below is a proposal for the user to
+  confirm before it is implemented. If the user changes one, update the
+  decision here first.
+- **Expansion must not change** except where a decision says so. The check is
+  `scripts/compare-expansion.py` against the compiled baseline, which task 1
+  captures again at the start of the phase. Explain every difference in
+  Findings. `compare-engines.py` stays a check until task 6 deletes it.
+- `scripts/check-macro-closures.py --mode all` stays clean after every commit
+  that touches the expander or the standard library.
+- **Verify in three sizes.** A full tier takes about two hours.
+  - *While working on a task:* run only the tests the change touches, for
+    example `cargo test --release -p staple-compiler --test compiled_engine`.
+    No `verify.sh`.
+  - *When a task that changes code is done:* `verify.sh quick --only REGEX`,
+    with `REGEX` matching the inputs the task affects. Record the results in
+    the status table.
+  - *`verify.sh full` three times:* when task 3 is done (every call goes
+    through the new matcher), when task 7 is done (the interpreter is gone),
+    and when task 8 is done. Task 8's run is the close-out run if only
+    documentation changes after it.
+  - Tasks that change only documentation or the plan run nothing.
+- Work on macOS and Linux, as Phase 5 did.
+
+## What already exists
+
+- **The expander.**
+  - `macro_expand.rs` is 17,997 lines. `MacroExpander`'s methods run from
+    `:2455` to `:10805`. The modules under `macro_expand/` add about 13,000
+    more.
+  - The parts that only evaluate are:
+    - `eval_expression` and its helpers (`:7614` to `:10116`): applying
+      values, operators, folding and `value_to_expression`;
+    - the static check (`:3582` to `:4793`): `check_compile_expression` and
+      `check_compile_item`, and their type model `CompileType` (`:221`) with
+      its coverage checker (`:12745` to `:14213`);
+    - `Value` (`:548`), `ProductValue` (`:595`) and `SequenceValue` (`:774`);
+    - `macro_expand/traits.rs` (1,054 lines), the interpreter's trait and
+      companion dispatch;
+    - most of `macro_expand/parse.rs` (2,345 lines), which runs `Parse` impls
+      with the interpreter. Its leaf parsing is in `syntax_ops.rs`, which the
+      matcher and the compiled intrinsics share.
+  - The limits that go: `MAX_EVALUATION_STEPS`, `MAX_HELPER_EVAL_DEPTH` and
+    `MAX_COMPILE_TIME_PRODUCT_ARITY` (`:42` to `:59`).
+    `MAX_EXPANSION_DEPTH` stays.
+- **Calls.** `invoke_macro` (`:7262`) and `invoke_modifier_inner` (`:6056`):
+  - match the arguments into `MacroArgument`s;
+  - convert each to a `Value` (`macro_argument_value`, `:7420`);
+  - turn the values into `ArgTree`s (`call_trees` and `argument_trees` in
+    `macro_expand/compiled_call.rs`);
+  - make the compiled call (`call_compiled`).
+
+  Without a backend, or when compiled code declines a call, they evaluate the
+  body. With a strict backend, `refuse_interpreter` (`:6042`) reports
+  "could not be run as compiled code" instead.
+- **Templates.** `instantiate_template` (`macro_expand/templates.rs:83`) binds
+  the arguments as `Value`s and evaluates the quotation with `eval_expression`.
+  That reaches only the quote branch and `fill_quote`
+  (`macro_expand/syntax_ops.rs:138`). Template detection (`template_parts`)
+  already rejects a body with a splice that isn't a parameter, so such a body
+  is compiled instead.
+- **The static check's other jobs.** `expand_program_checked` (`:1924`) runs
+  `validate_compile_time_code`:
+  - on the written syntax first (`prepare_compile_time_evaluation`, which
+    discards its diagnostics);
+  - again after expansion, where it reports errors in every macro and
+    compile-time helper that never became ready. That is how an unused macro
+    with a type error is reported today.
+
+  It also records `compile_binding_types`. The resolver uses them as the hover
+  text of bindings in compile-time code (`resolve.rs:2384`).
+- **Constants.** `evaluate_constants` (`macro_expand/constants.rs:504`) falls
+  back to the evaluator when there is no backend or no `std.syntax`. With
+  compiled code, that means only a program without the standard library.
+- **Engines.**
+  - `MacroEngine` (`macro_build.rs:24`) is set by `--macro-engine` and
+    `STAPLE_MACRO_ENGINE`.
+  - `resolve_on_thread` (`resolve.rs:2006`) starts a strict backend for the
+    compiled engine. A backend that fails to start is an error diagnostic.
+  - The CLI (`compile.rs:1038`, `package.rs:481`) and the language server
+    (`lsp/mod.rs:1626`) choose the interpreter on request.
+  - Only the comparison harness installs a non-strict backend
+    (`macro_runtime/compare.rs:236`).
+- **The language server.** `resolver()` (`lsp/mod.rs:1626`) is the
+  interpreter resolver the server falls back to when it can't set up macro
+  builds. The server's tests use it 119 times.
+- **Comparison tools.**
+  - `scripts/compare-engines.py` runs every input under both engines, and
+    compares constants by value through `macro_runtime/canonical/constants.rs`
+    (305 lines).
+  - `compare-expansion.py capture --macro-engine interp` and the interpreter's
+    baseline `target/verify/expansion-base-3534a88f`.
+  - `check-macro-closures.py`'s interpreter mode, which sets
+    `STAPLE_CHECK_MACRO_CLOSURES`.
+  - The in-process harness: `macro_runtime/compare.rs` (570 lines) and
+    `harness.rs` (2,443 lines). It runs the interpreter and records its result
+    beside each compiled call (`RecordedCall.interpreted`).
+  - `verify.sh` runs the engine comparison as two steps.
+- **Stage markers.** `std.syntax` (3,718 lines) has 106 `@interpreted_only`
+  items and 248 `@compiled_only` items.
+  - `stage_items::separate` takes both kinds out before indexing, so the
+    interpreter and the normal build see the interpreted view.
+  - Check programs add the compiled items after the build, and keep their
+    imports through `CheckSnapshot.added`.
+  - The resolver's `ordinary_syntax_types` gates (22 uses) and recursive
+    stand-ins keep the syntax types compile-time only in normal builds.
+  - `compile_time_items` (`resolve.rs:1906`) lists the `std.syntax`
+    intrinsics so that importing one isn't an error.
+- **The reference.** `Staple.md` still has the "Compile-time evaluation
+  supports …" paragraph (`:793`). It describes the step budget, and says that
+  ranges, `to_list`, and collecting into `List` or `String` are run-time
+  only.
+
+## Decisions for this phase
+
+### 1. Order: make every path compiled, then delete
+
+1. Templates stop using the evaluator, and argument matching produces
+   `ArgTree`s directly, while `compare-engines.py` can still compare.
+2. Then the static check's jobs move.
+3. Then the language server stops falling back.
+4. Then the engine switch and comparison tools go.
+5. Then the interpreter is deleted.
+
+Each step leaves every path working, and the interpreter has no caller by the
+time it is deleted.
+
+### 2. No interpreter fallback
+
+- A failure to start the macro server stays a diagnostic. With no backend,
+  nothing evaluates instead.
+- In a program without the standard library:
+  - Only built-in macros work. A macro with a body needs `std.syntax`'s types.
+  - A `const` that doesn't fold on the literal path is an error: "computing
+    constant `X` needs the standard library".
+- `refuse_interpreter`, strict mode and its flag go, since every backend is
+  strict.
+
+### 3. One argument tree for templates and compiled calls
+
+- The matcher builds the `ArgTree` (`macro_runtime/args.rs`) for each
+  parameter directly from the call's syntax.
+- `MacroArgument` stays the matcher's input, and the conversion through
+  `Value` goes.
+- Templates fill their quotation from the same trees through `fill_quote`,
+  keeping `parse_quote`'s contextual parse.
+- The matched overload is identified by its index in the macro's overload
+  set, not by its declaration. This prepares for multi-branch functions
+  (`plans/multi-branch-functions.md`), which turn overloads into branches of
+  one `macro`.
+- Template-ness, closures and entries stay per overload.
+
+### 4. Unused macros and helpers are checked as ordinary code
+
+Today the interpreter's static check reports errors in a macro or
+compile-time helper that nothing calls. Without it, such code would never be
+checked in the package that defines it.
+
+- At the end of expansion, the root package's macros and compile-time helpers
+  that no closure library or constant library checked are type-checked
+  together in one check program, with no code generated.
+- The result is cached by fingerprint like a library.
+- Dependencies need nothing new: their package libraries already build every
+  macro.
+- Messages change from the static check's wording to the type checker's.
+  Task 1 lists every diagnostic only the static check gives, and task 4 shows
+  each is still reported, or says why it no longer applies.
+- The language server runs this check in the background, like a build, and
+  reports what it finds when it finishes.
+
+### 5. Hover types in compile-time code come from the check programs
+
+- The type a hover shows for a binding in a macro body or helper comes from
+  the check program that checked it:
+  - the closure library's check;
+  - the package library's check;
+  - decision 4's check.
+- The backend keeps each check's binding types with the library's record.
+- Before the language server has a check, the hover shows the written
+  annotation, or nothing. It doesn't show an inferred type from another
+  model.
+
+### 6. The language server has no interpreter
+
+- Without a server binary, or with any other failure to set up builds, macro
+  calls stay unexpanded and carry the information diagnostic a macro being
+  compiled gets. The diagnostic says why.
+- The server's tests use a compiled resolver.
+  - Tests that need a user macro expanded use a test-only mode that builds
+    during analysis, sharing the tests' macro cache (`target/<profile>/staple-macro-cache`).
+  - All other tests run as the server does.
+- Task 5 measures the tests' time before and after.
+
+### 7. The engine switch and comparison tools are removed, not hidden
+
+- Remove `MacroEngine`, `--macro-engine`, `STAPLE_MACRO_ENGINE` and
+  `with_macro_engine`. An old `--macro-engine` is an unknown option.
+- Remove:
+  - `compare-engines.py`, its two `verify.sh` steps and
+    `canonical/constants.rs`;
+  - `compare-expansion.py`'s `--macro-engine` and the interpreter's old
+    baseline;
+  - `check-macro-closures.py`'s interpreter mode and
+    `STAPLE_CHECK_MACRO_CLOSURES`.
+- The in-process harness keeps what tests compiled code alone (wire
+  round-trips, manifests, entry decoding), and loses the interpreter side.
+  `RecordedCall.interpreted` and `elapsed` go.
+- From then on the checks are the expansion comparison against the compiled
+  baseline, the closure check and the workspace tests.
+
+### 8. The standard library has one view
+
+- Delete the `@interpreted_only` items in `std.syntax`.
+- Keep the `@compiled_only` bodies, unmarked.
+- Remove both modifiers, `stage_items.rs` and the `CheckSnapshot.added` path.
+- Remove the `ordinary_syntax_types` gates and the recursive stand-ins.
+- Replace `compile_time_items` with whatever the resolver needs once the
+  intrinsics are ordinary items.
+- Run-time code still can't use syntax values, by the same name-based rule
+  as now. Classifying by resolved type stays future work ("Syntax types by
+  resolved type" in the umbrella).
+
+### 9. The remaining expander is split by job
+
+After the deletion, `macro_expand.rs` keeps:
+
+- the driver and the walk;
+- matching and overload selection;
+- hygiene and substitution;
+- built-in macros.
+
+Move matching (`MetaType`, `match_macro_arguments` and its helpers) to
+`macro_expand/matching.rs`, and hygiene (renaming, freshening, `Marks`) to
+`macro_expand/hygiene.rs`. This happens in its own commits, with no behavior
+change, and only after the deletion, so the deletion's diff stays readable.
+
+## Tasks
+
+### 1. A clean baseline
+
+- Run `verify.sh full` at `7f47910e` and record it.
+- Capture a new compiled expansion baseline.
+- Record the line counts of `macro_expand.rs`, `macro_expand/`,
+  `macro_runtime/` and `std.syntax`.
+- Record the compiler's and the language server's test times.
+- **Static-check-only diagnostics.** Run the workspace tests, the fixtures,
+  the examples and the corpus with the static check's diagnostics dropped
+  (a temporary switch, not committed). List every test or input whose
+  diagnostics change, and each message that only the static check gives.
+  Tasks 4 and 7 work from this list.
+
+### 2. Templates without the evaluator
+
+- `instantiate_template` calls `fill_quote` with each parameter's matched
+  syntax.
+- Until task 3, the syntax comes from the current `ArgTree`s.
+- `eval_expression` no longer has a template caller.
+- Every template expands token for token the same. Check it with
+  `compare-expansion.py` and `compare-engines.py`.
+
+### 3. Argument matching produces `ArgTree`s
+
+- Decision 3. `macro_argument_value` and the `Value` path from matching go,
+  and modifier arguments take the same route.
+- The matched overload is identified by its index.
+- Every call expands the same.
+- Run `verify.sh full` at the end of this task.
+
+### 4. Unused code and hover types
+
+- Decision 4. Check that every static-check-only diagnostic from task 1 is
+  still reported, or record why it no longer applies.
+- Test:
+  - an unused macro with a type error;
+  - an unused helper;
+  - an unused `Parse` impl;
+  - a warm build that checks nothing.
+- Decision 5, with a language server hover test in a macro body.
+
+### 5. The language server without the interpreter
+
+- Decision 6. Move the 119 `resolver()` uses to the compiled resolver, adding
+  the test-only building mode where a test needs a user macro expanded.
+- Test a server that can't find a macro server binary.
+- Record the test time.
+
+### 6. Remove the engine switch and the comparison tools
+
+- Decision 7, and decision 2's diagnostics for a program without the standard
+  library.
+- After this task nothing reaches the evaluator. Confirm it with a temporary
+  panic at the top of `eval_expression` over a quick-tier run, and remove the
+  panic before committing.
+
+### 7. Delete the interpreter
+
+Delete:
+
+- `Value`, `ProductValue`, `SequenceValue` and `EnvironmentBinding`;
+- `CompileType`, `CompileBinding` and the coverage checker;
+- the static check;
+- `eval_expression` and everything only it reaches;
+- `traits.rs`;
+- the interpreter half of `parse.rs`;
+- `evaluate_constants`'s fallback and `value_to_expression`;
+- the evaluation limits;
+- the `Parse`-default stripping.
+
+Keep `type_parameter_arguments`, which the compiled intrinsic uses.
+
+Run `verify.sh full` at the end of this task. Record the line counts against
+task 1's.
+
+### 8. One view of the standard library
+
+- Decision 8.
+- `std.syntax` loses its interpreter-only items, and no input expands
+  differently.
+- Run `verify.sh full` at the end of this task.
+
+### 9. Split the expander
+
+Decision 9. Moves only, with the tests passing. Run `verify.sh quick` over
+the standard library and the examples.
+
+### 10. Language reference
+
+- Replace the "Compile-time evaluation supports …" paragraph and the list
+  after it with the compile-time phase rules:
+  - compile-time code is ordinary code;
+  - the limits are the macro server's timeout and stack, and 128 nested
+    expansions;
+  - effects follow the effect rules.
+- Remove the statements that ranges, `to_list`, and collecting into `List`
+  or `String` are run-time only. Check every example against the compiler.
+- Say that an unused macro is checked (decision 4).
+- Check that the reference no longer mentions the interpreter, the step
+  budget or `--macro-engine`.
+
+### 11. Close out
+
+- Write the umbrella's Phase 6 status paragraph.
+- Move anything left over to the umbrella's future work or open questions.
+
+## Out of scope
+
+- Classifying syntax types by resolved type.
+- User `Parse` types as macro parameters.
+- Multi-branch macros. Decision 3 only makes the overload index ready for
+  them.
+- The inline compile-time form (`comptime e`).
+- New platforms for the macro server.
+
+## Done when
+
+- The compiler has no interpreter. Nothing in `staple-compiler` or
+  `staple-cli` evaluates Staple code except compiled code on the macro server
+  and the literal path for constants.
+- No `--macro-engine`, `STAPLE_MACRO_ENGINE`, `@interpreted_only` or
+  `@compiled_only` remains.
+- Every input expands as in task 1's baseline, apart from differences listed
+  in Findings.
+- An unused macro with an error is still reported.
+- `verify.sh full` passes, and `Staple.md` describes only compiled
+  compile-time code.
+
+## Implementation status
+
+| Task | Status | Commits | Notes |
+|---|---|---|---|
+| 1. A clean baseline | not started | | |
+| 2. Templates without the evaluator | not started | | |
+| 3. Argument matching produces `ArgTree`s | not started | | |
+| 4. Unused code and hover types | not started | | |
+| 5. The language server without the interpreter | not started | | |
+| 6. Remove the engine switch and the comparison tools | not started | | |
+| 7. Delete the interpreter | not started | | |
+| 8. One view of the standard library | not started | | |
+| 9. Split the expander | not started | | |
+| 10. Language reference | not started | | |
+| 11. Close out | not started | | |
+
+## Measurements
+
+- Line counts before (task 1) and after (tasks 7 and 9).
+- Warm and cold expansion time on B1–B3 from Phase 5, before and after task
+  3, since the matcher is on every call's path.
+- Decision 4's check: its cold time on the corpus input with the most unused
+  macros, and its warm time.
+- The compiler's and the language server's test times, before and after
+  task 5.
+
+## Findings
+
+None yet.

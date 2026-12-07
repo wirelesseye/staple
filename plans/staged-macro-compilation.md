@@ -716,6 +716,8 @@ to compare against.
 
 ### Phase 6: delete the interpreter
 
+Breakdown and status: [`staged-macro-compilation-phase-6.md`](staged-macro-compilation-phase-6.md).
+
 What Phase 5 leaves for this phase:
 
 - **Where the interpreter is still reached with compiled code as the default.**
