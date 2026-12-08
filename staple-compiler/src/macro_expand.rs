@@ -12138,7 +12138,11 @@ fn structural_syntax_value(syntax: &Syntax, next_syntax_id: &mut usize) -> Optio
             kind,
             DelimitedMetaContents::Sequence(Box::new(MetaType::SyntaxNode)),
         );
-        return delimiter_argument_value(&expected, syntax, next_syntax_id);
+        // A group whose contents don't split into nodes, such as
+        // `(inner.value)` with its `.`, is still whole syntax of another kind.
+        if let Some(value) = delimiter_argument_value(&expected, syntax, next_syntax_id) {
+            return Some(value);
+        }
     }
     if let Ok(expression) = staple_syntax::parse_expression_fragment(syntax, next_syntax_id) {
         return Some(SyntaxValue::from_expression(expression));

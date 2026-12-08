@@ -696,8 +696,15 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
 - The compiled engine rejects a qualified macro call nested in another
   macro's argument, as in `inner.reveal (inner.echo 42)`: "the macro produced
   `(inner.echo 42)`, which is not `SyntaxNode` syntax". The interpreter
-  accepts it, and the unqualified form works under both. It is unrelated to
-  block modules and must be fixed before task 7.
+  accepts it, and the unqualified form works under both. It was unrelated to
+  block modules. Fixed after task 4's commit: reading `SyntaxNode` treated a
+  bracketed group only as a sequence of nodes, and `(inner.echo 42)` or
+  `(inner.value)` does not split into nodes because of its `.`. A group that
+  doesn't split is now read as a whole expression, item, type or pattern.
+  `qualified_macro_calls_nest_in_macro_arguments` covers the call and a path
+  argument. `verify.sh quick` with the fix: workspace tests 2465 passed,
+  macro-library tests 46 passed, expansion gate 231/232 (only
+  `conversions_as`).
 - The check's result is a mark file beside the libraries,
   `check-<package>-<fingerprint>.checked`, whose contents are the binding
   types. Libraries keep theirs in a `.types` sidecar, which pruning removes

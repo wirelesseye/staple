@@ -935,6 +935,13 @@ mod tests {
     }
 
     #[test]
+    fn a_group_whose_contents_are_not_nodes_reads_as_whole_syntax() {
+        assert_eq!(category(MetaType::SyntaxNode, "(echo 42)"), "parenthesized");
+        assert_eq!(category(MetaType::SyntaxNode, "(inner.echo 42)"), "expression");
+        assert_eq!(category(MetaType::SyntaxNode, "(inner.value)"), "expression");
+    }
+
+    #[test]
     fn a_result_of_another_category_is_an_error() {
         let error = read(MetaType::Item, "1 +").err().expect("`1 +` is not an item");
         assert_eq!(error, "the macro produced `1 +`, which is not `Item` syntax");

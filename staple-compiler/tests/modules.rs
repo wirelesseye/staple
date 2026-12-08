@@ -1246,6 +1246,27 @@ fn block_scoped_use_initializes_its_target_exactly_once() {
 }
 
 #[test]
+fn qualified_macro_calls_nest_in_macro_arguments() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.sta",
+        concat!(
+            "mod inner {\n",
+            "    use std.syntax.(Expr)\n",
+            "    pub macro reveal = move value: Expr => { let same = value; same }\n",
+            "    pub macro echo = move value: Expr => value\n",
+            "    pub let value: I32 = 2\n",
+            "}\n",
+            "let nested: I32 = inner.reveal (inner.echo 40)\n",
+            "let path: I32 = inner.reveal (inner.value)\n",
+        ),
+    );
+    fixture
+        .compile()
+        .expect("a qualified macro call or path in parentheses is a macro's whole result");
+}
+
+#[test]
 fn inline_glob_reexports_types_traits_and_macros() {
     let fixture = Fixture::new();
     fixture.write(
