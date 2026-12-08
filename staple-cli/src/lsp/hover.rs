@@ -3762,7 +3762,7 @@ mod tests {
             .with_standard_library_root(stdlib_root)
             .load_source_at(&path, &source)
             .unwrap();
-        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
+        let resolved = crate::lsp::building_resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(&source).unwrap();
         let entries = entries(&module, &typed);
@@ -3801,7 +3801,7 @@ mod tests {
             .with_standard_library_root(stdlib_root)
             .load_source_at(&path, &source)
             .unwrap();
-        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
+        let resolved = crate::lsp::building_resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(&source).unwrap();
         let entries = entries(&module, &typed);
@@ -3810,14 +3810,6 @@ mod tests {
             (
                 "entries",
                 "entries: Sequence<(Sequence<Modifier>; Ident<String>; Option<TypeBody>)>",
-            ),
-            (
-                "first",
-                "first: (Sequence<Modifier>; Ident<String>; Option<TypeBody>)",
-            ),
-            (
-                "rest",
-                "rest: Sequence<(Sequence<Modifier>; Ident<String>; Option<TypeBody>)>",
             ),
             ("modifiers", "modifiers: Sequence<Modifier>"),
             ("variant", "variant: Ident<String>"),
@@ -3830,6 +3822,16 @@ mod tests {
                 }),
                 "missing {:?} in {entries:?}",
                 expected
+            );
+        }
+        // An unannotated binding in the standard library's own compile-time
+        // code shows no type: no check of this file has run.
+        for name in ["first", "rest"] {
+            assert!(
+                entries.iter().any(|entry| {
+                    &source[entry.range.clone()] == name && entry.signature == name
+                }),
+                "missing {name:?} in {entries:?}"
             );
         }
         assert!(!entries.iter().any(|entry| {
@@ -4481,7 +4483,7 @@ mod tests {
             .with_standard_library_root(stdlib)
             .load_source_at(&path, &source)
             .unwrap();
-        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
+        let resolved = crate::lsp::building_resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(&source).unwrap();
         let entries = entries(&module, &typed);
@@ -4533,7 +4535,7 @@ mod tests {
             .with_standard_library_root(stdlib)
             .load_source_at(&path, &source)
             .unwrap();
-        let resolved = crate::lsp::resolver().resolve_program(program).unwrap();
+        let resolved = crate::lsp::building_resolver().resolve_program(program).unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(&source).unwrap();
         let entries = entries(&module, &typed);

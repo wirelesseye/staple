@@ -461,7 +461,7 @@ the standard library and the examples.
 | 2. Templates without the evaluator | done | | Templates fill their quotation with `fill_quote` and read the result by the declared category, as compiled calls do. `verify.sh quick --only '^fixtures/'`: workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 231/232 (the one difference is a rendering artifact), closure check clean, engines 11/11. Template-only checks were dropped in favour of the compiled rules, and five tests changed; see Findings. |
 | 3. Argument matching produces `ArgTree`s | done | | Templates, compiled calls and modifiers take `ArgTree`s built from the matched syntax (`8337f1d2`); a temporary check compared them with the old trees on every call in a `verify.sh quick` run and found no difference. A call names its overload by module, name and index (`146103f4`). `verify.sh full`: workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 231/232 (the `conversions_as` rendering artifact from task 2), closure check clean, engines 45/45 on the standard library and 2085/2132 elsewhere (the same 47 mismatches as task 1, with two fewer inputs). `macro_argument_value` stays for the interpreter; see Findings. |
 | 4. Unused code and hover types | done | | At the end of expansion, the root package's macros, compile-time helpers and `Parse` impls that no closure or constant library checked are type-checked in one check program, cached by fingerprint; analysis leaves it pending, and the language server runs it in the background. Hovers in compile-time code show the binding types the check programs found. Tests cover an unused macro, helper and `Parse` impl, a warm build that checks nothing, and a hover in a macro body. `verify.sh quick`: workspace tests 2459 passed and 3 failed, macro-library tests 43 passed and 3 failed, expansion gate 231/232 (the `conversions_as` rendering artifact), closure check clean. Five of the six failures were test sources with latent errors, or counts that included the new sidecar; fixed, they pass when rerun. The sixth, a template in a block-scoped module, showed that block-scoped modules couldn't import from `std`; the loader was fixed in a follow-up commit. See Findings. Every static-check-only test from task 1 passes; see Findings. |
-| 5. The language server without the interpreter | not started | | |
+| 5. The language server without the interpreter | done | | A server that can't set up builds leaves every call and `const` that needs a library unexpanded, with an information diagnostic that gives the reason. The server's tests resolve as its analyses do, after building the standard library's macros once; eight tests that need their own macros built use a building resolver. A test covers a server with no macro server binary. `verify.sh quick`: workspace tests 2467 passed, macro-library tests 46 passed, expansion gate 231/232 (the `conversions_as` rendering artifact), closure check clean. Test times under Measurements; see Findings. |
 | 6. Remove the engine switch and the comparison tools | not started | | |
 | 7. Delete the interpreter | not started | | |
 | 8. One view of the standard library | not started | | |
@@ -503,6 +503,12 @@ later times against a run made the same way.
 |---|---|
 | `staple-compiler` (unit and integration) | 5,559 s, of which unit 2,506 s and `compiler.rs` 1,419 s |
 | `staple-cli` (language server and CLI) | 2,744 s, of which unit 1,960 s |
+
+After task 5, from the `verify.sh quick` run, which runs the tests on their
+own rather than alongside the comparisons: the `staple-cli` unit tests took
+1,144 s. The language server's 168 tests alone, with two threads, took 146 s.
+Neither has a like-for-like time from before; the next `verify.sh full` run
+gives one.
 
 ## Findings
 
@@ -718,3 +724,32 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
 - An unknown syntax type in a macro signature is reported twice at the same
   place, by the macro's function and by its bodyless declaration. The
   compiled path did this before task 4.
+
+### Task 5: the language server without the interpreter
+
+- A server that can't set up builds analyzes with `UnavailableMacroBackend`.
+  Every call that needs a library stays unexpanded with "macro `m` is not
+  expanded: <reason>", and every `const` that needs one stays as written with
+  "constant `C` is not computed: <reason>". Both are information, like "is
+  being compiled". Built-in macros and templates still expand.
+- With no server, the standard library's macros don't expand either, so most
+  documents get these diagnostics wherever they use `if` or `when`. A call
+  of a user macro whose closure uses them names the standard library's macro,
+  not the user's.
+- The server only failed to set up when `current_exe` failed, since it is
+  its own macro server. `MacroBuilds` now also fails when the server binary
+  isn't a file, which is what the new test uses.
+- The tests' `resolver()` now resolves as a server's analysis does: with the
+  libraries the tests' macro cache has, building none. The standard library's
+  package library is built into that cache once per test process first.
+  Eight tests that define their own macros or helpers, or whose document is
+  a standard library file, use `building_resolver()`, which builds what it
+  needs. Test servers that had no builds now use the same analysis mode.
+- When the document is a standard library file, the standard library is the
+  program's own package. The unused-code check skips it, and its package
+  library isn't loaded as a dependency, so no check gives types for its own
+  compile-time code. A hover on an unannotated binding there shows no type,
+  as decision 5 allows. `displays_declared_types_for_macro_helper_parameters`
+  now expects that for `first` and `rest`. If editing the standard library
+  needs these types, the server could load the standard library's package
+  library's types for its own files.

@@ -79,6 +79,14 @@ impl MacroBuilds {
     }
 
     pub(super) fn with_load_limit(config: MacroBuildConfig, limit: usize) -> Result<Self, String> {
+        // The server starts at the first build, but without it there would
+        // be nothing to build with.
+        if !config.server.is_file() {
+            return Err(format!(
+                "could not find the macro server `{}`",
+                config.server.display()
+            ));
+        }
         let record = LibraryRecord::default();
         let mut backend = CompiledMacroBackend::for_analysis(config.clone(), record.clone())?;
         backend.set_load_limit(Some(limit));

@@ -104,11 +104,84 @@ fn pending_diagnostic(name: &str, constant: bool) -> Diagnostic {
     Diagnostic::new(Span::Compiler, format!("{kind} `{name}` is being compiled"))
 }
 
+/// The diagnostic at a call of a macro, or at a `const`, when no library can
+/// be built for it. `reason` says why.
+fn unavailable_diagnostic(name: &str, constant: bool, reason: &str) -> Diagnostic {
+    let message = match constant {
+        true => format!("constant `{name}` is not computed: {reason}"),
+        false => format!("macro `{name}` is not expanded: {reason}"),
+    };
+    Diagnostic::new(Span::Compiler, message)
+}
+
 /// Whether `diagnostic` says a macro's or a constant's library is still being
-/// built, which is information rather than an error.
+/// built, or can't be built here, which is information rather than an error.
 pub fn is_pending_library(diagnostic: &Diagnostic) -> bool {
-    (diagnostic.message.starts_with("macro `") || diagnostic.message.starts_with("constant `"))
-        && diagnostic.message.ends_with("` is being compiled")
+    pending_library_reason(diagnostic).is_some()
+}
+
+/// For a diagnostic that says a library is still being built, `Some(None)`;
+/// for one that says it can't be built here, `Some` of the reason.
+pub fn pending_library_reason(diagnostic: &Diagnostic) -> Option<Option<&str>> {
+    let message = &diagnostic.message;
+    let rest = message
+        .strip_prefix("macro `")
+        .map(|rest| (rest, "` is not expanded: "))
+        .or_else(|| {
+            message
+                .strip_prefix("constant `")
+                .map(|rest| (rest, "` is not computed: "))
+        });
+    let (rest, unavailable) = rest?;
+    if rest.ends_with("` is being compiled") {
+        return Some(None);
+    }
+    rest.split_once(unavailable).map(|(_, reason)| Some(reason))
+}
+
+/// The backend of an analysis that can't build macro libraries, such as a
+/// language server with no macro server. A call that needs a library stays
+/// unexpanded, a `const` that needs one stays as written, and each says why.
+/// Built-in macros and templates still expand.
+#[derive(Clone)]
+pub struct UnavailableMacroBackend {
+    reason: String,
+}
+
+impl UnavailableMacroBackend {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl MacroBackend for UnavailableMacroBackend {
+    fn prepare(
+        &mut self,
+        request: ClosureLibraryRequest<'_>,
+    ) -> Result<Vec<SyntaxId>, Vec<Diagnostic>> {
+        let entries = entry_meta(request.program, &request.entries);
+        Err(entries
+            .first()
+            .map(|(_, _, entry_name, name, _)| {
+                unavailable_diagnostic(name, entry_name.starts_with("const#"), &self.reason)
+            })
+            .into_iter()
+            .collect())
+    }
+
+    fn call(&mut self, _call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>> {
+        Some(Err(self.reason.clone()))
+    }
+
+    fn call_constant(&mut self, _call: &ConstantCall<'_>) -> Option<Result<(Syntax, u64), String>> {
+        Some(Err(self.reason.clone()))
+    }
+
+    fn retry(&self) -> Option<Box<dyn MacroBackend>> {
+        Some(Box::new(self.clone()))
+    }
 }
 
 /// How a backend gets a library its caches don't have.
@@ -1985,6 +2058,23 @@ fn closure_library_fingerprint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_diagnostics_say_whether_a_library_can_be_built() {
+        assert_eq!(pending_library_reason(&pending_diagnostic("m", false)), Some(None));
+        assert_eq!(pending_library_reason(&pending_diagnostic("C", true)), Some(None));
+        let reason = "could not find the macro server `a`: b";
+        assert_eq!(
+            pending_library_reason(&unavailable_diagnostic("m", false, reason)),
+            Some(Some(reason))
+        );
+        assert_eq!(
+            pending_library_reason(&unavailable_diagnostic("C", true, reason)),
+            Some(Some(reason))
+        );
+        let other = Diagnostic::new(Span::Compiler, "macro `m` is not a function");
+        assert_eq!(pending_library_reason(&other), None);
+    }
 
     #[test]
     fn each_overload_has_its_own_closure_library_name() {

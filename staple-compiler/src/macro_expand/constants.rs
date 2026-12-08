@@ -59,8 +59,8 @@ impl MacroExpander {
             .is_err()
         {
             self.constant_failures.insert(id);
-            if self.take_pending_since(reported) {
-                self.report_pending_constant(binding);
+            if let Some(reason) = self.take_pending_since(reported) {
+                self.report_pending_constant(binding, reason.as_deref());
             }
             return;
         }
@@ -149,8 +149,8 @@ impl MacroExpander {
             .is_err()
         {
             self.constant_failures.insert(id);
-            if self.take_pending_since(reported) {
-                self.report_pending_constant(binding);
+            if let Some(reason) = self.take_pending_since(reported) {
+                self.report_pending_constant(binding, reason.as_deref());
             }
             return;
         }
@@ -294,8 +294,8 @@ impl MacroExpander {
                 self.soft_stage -= 1;
                 let Ok(closure) = closure else {
                     self.constant_failures.insert(id);
-                    if self.take_pending_since(reported) {
-                        self.report_pending_constant(&pending.binding);
+                    if let Some(reason) = self.take_pending_since(reported) {
+                        self.report_pending_constant(&pending.binding, reason.as_deref());
                     }
                     continue;
                 };
@@ -344,8 +344,8 @@ impl MacroExpander {
             }
             // The standard library's macros may still be being built, which
             // holds up each constant's own library.
-            if self.take_pending_since(reported) {
-                self.report_pending_constants(&ready);
+            if let Some(reason) = self.take_pending_since(reported) {
+                self.report_pending_constants(&ready, reason.as_deref());
             }
             return;
         };
@@ -391,7 +391,8 @@ impl MacroExpander {
                 if !diagnostics.is_empty()
                     && diagnostics.iter().all(crate::macro_build::is_pending_library) =>
             {
-                self.report_pending_constants(&ready);
+                let reason = unavailable_reason(&diagnostics);
+                self.report_pending_constants(&ready, reason.as_deref());
             }
             Some(Err(_)) if ready.len() > 1 => {
                 for constant in ready {
@@ -431,37 +432,42 @@ impl MacroExpander {
     }
 
     /// Says, at each initializer of `ready`, that its library is still being
-    /// built, which leaves the initializer as written.
-    fn report_pending_constants(&mut self, ready: &[ReadyConstant]) {
+    /// built, or can't be built for `reason`, which leaves the initializer as
+    /// written.
+    fn report_pending_constants(&mut self, ready: &[ReadyConstant], reason: Option<&str>) {
         for constant in ready {
-            self.report_pending_constant(&constant.pending.binding);
+            self.report_pending_constant(&constant.pending.binding, reason);
         }
     }
 
-    fn report_pending_constant(&mut self, binding: &Binding) {
+    fn report_pending_constant(&mut self, binding: &Binding, reason: Option<&str>) {
         let mut at = binding
             .value
             .as_ref()
             .map_or_else(|| binding.syntax.span.clone(), |value| value.syntax().span.clone());
         self.locate_span(&mut at);
-        self.diagnostics.push(Diagnostic::new(
-            at,
-            format!("constant `{}` is being compiled", binding.name),
-        ));
+        let message = match reason {
+            Some(reason) => format!("constant `{}` is not computed: {reason}", binding.name),
+            None => format!("constant `{}` is being compiled", binding.name),
+        };
+        self.diagnostics.push(Diagnostic::new(at, message));
     }
 
     /// Whether every diagnostic since `reported` says a library is still
-    /// being built. They are dropped if so: what waits is the constant, which
-    /// says so itself.
-    fn take_pending_since(&mut self, reported: usize) -> bool {
+    /// being built or can't be built. They are dropped if so: what waits is
+    /// the constant, which says so itself. Returns the reason a library can't
+    /// be built, if one says so.
+    fn take_pending_since(&mut self, reported: usize) -> Option<Option<String>> {
         let pending = self.diagnostics.len() > reported
             && self.diagnostics[reported..]
                 .iter()
                 .all(crate::macro_build::is_pending_library);
-        if pending {
-            self.diagnostics.truncate(reported);
+        if !pending {
+            return None;
         }
-        pending
+        let reason = unavailable_reason(&self.diagnostics[reported..]);
+        self.diagnostics.truncate(reported);
+        Some(reason)
     }
 
     /// Runs the entry of `pending` and writes its value back.
@@ -668,4 +674,13 @@ pub(super) fn is_literal_initializer(initializer: &Expression) -> bool {
         }
         _ => false,
     }
+}
+
+/// The reason the first of `diagnostics` that says a library can't be built
+/// gives.
+fn unavailable_reason(diagnostics: &[Diagnostic]) -> Option<String> {
+    diagnostics
+        .iter()
+        .find_map(|diagnostic| crate::macro_build::pending_library_reason(diagnostic).flatten())
+        .map(str::to_owned)
 }

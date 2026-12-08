@@ -75,9 +75,37 @@ struct Server {
     documents: HashMap<Uri, Document>,
     published_by_root: HashMap<Uri, HashSet<Uri>>,
     stdlib: Option<PathBuf>,
-    /// Compiled macros' libraries and their background builds. Without it,
-    /// macros run in the interpreter.
-    macros: Option<macros::MacroBuilds>,
+    /// How macro calls expand.
+    macros: MacroSetup,
+}
+
+/// How the server expands macro calls.
+enum MacroSetup {
+    /// With compiled macros' libraries, built in the background.
+    Builds(macros::MacroBuilds),
+    /// Not at all, for the reason given: a call that needs a library stays
+    /// unexpanded and says why.
+    Unavailable(String),
+    /// With the libraries the caches have, as a server's analysis does, for
+    /// tests.
+    #[cfg(test)]
+    Analysis,
+}
+
+impl MacroSetup {
+    fn builds(&self) -> Option<&macros::MacroBuilds> {
+        match self {
+            Self::Builds(builds) => Some(builds),
+            _ => None,
+        }
+    }
+
+    fn builds_mut(&mut self) -> Option<&mut macros::MacroBuilds> {
+        match self {
+            Self::Builds(builds) => Some(builds),
+            _ => None,
+        }
+    }
 }
 
 fn package_config(path: &Path) -> Option<staple_project::PackageGraph> {
@@ -163,18 +191,21 @@ fn serve(arguments: Vec<std::ffi::OsString>) -> Result<(), String> {
         connection,
         documents: HashMap::new(),
         published_by_root: HashMap::new(),
-        macros: None,
+        macros: MacroSetup::Unavailable(String::new()),
         stdlib,
     };
-    match MacroBuildConfig::for_current_executable().and_then(|config| {
+    server.macros = match MacroBuildConfig::for_current_executable().and_then(|config| {
         macros::MacroBuilds::new(MacroBuildConfig {
             announce_standard_library: false,
             ..config
         })
     }) {
-        Ok(builds) => server.macros = Some(builds),
-        Err(message) => eprintln!("staple: macros run in the interpreter: {message}"),
-    }
+        Ok(builds) => MacroSetup::Builds(builds),
+        Err(message) => {
+            eprintln!("staple: macros are not expanded: {message}");
+            MacroSetup::Unavailable(message)
+        }
+    };
     let result = server.event_loop();
     drop(server);
     result?;
@@ -277,13 +308,13 @@ impl Server {
         let mut last_message = Instant::now();
         let mut finished = self
             .macros
-            .as_ref()
+            .builds()
             .map_or_else(crossbeam_channel::never, |macros| macros.finished.clone());
         loop {
             let analysis_due = (!pending.is_empty()).then(|| {
                 (last_message + ANALYSIS_DELAY).min(first_pending + MAX_ANALYSIS_DELAY)
             });
-            let build_due = self.macros.as_ref().and_then(macros::MacroBuilds::next_start);
+            let build_due = self.macros.builds().and_then(macros::MacroBuilds::next_start);
             let wait = analysis_due
                 .into_iter()
                 .chain(build_due)
@@ -313,7 +344,7 @@ impl Server {
                     if analysis_due.is_some_and(|due| due <= Instant::now()) {
                         self.analyze_pending(&mut pending)?;
                     }
-                    if let Some(macros) = &mut self.macros {
+                    if let Some(macros) = self.macros.builds_mut() {
                         macros.start_due();
                     }
                     continue;
@@ -336,7 +367,7 @@ impl Server {
                     if notification.method == DidChangeTextDocument::METHOD =>
                 {
                     if let Some(uri) = self.change(notification)? {
-                        if let Some(macros) = &mut self.macros {
+                        if let Some(macros) = self.macros.builds_mut() {
                             macros.edited();
                         }
                         if pending.is_empty() {
@@ -929,7 +960,7 @@ impl Server {
     }
 
     /// Resolves an analysis's program: with compiled macros, without building
-    /// any library; otherwise with the interpreter.
+    /// any library; or leaving every call that needs a library unexpanded.
     fn resolve(
         &mut self,
         program: staple_compiler::Program,
@@ -937,7 +968,7 @@ impl Server {
         text: &str,
     ) -> (Option<staple_compiler::ResolvedModule>, Vec<StapleDiagnostic>) {
         match &mut self.macros {
-            Some(macros) => {
+            MacroSetup::Builds(macros) => {
                 let source = macros::ProgramSource {
                     stdlib: self.stdlib.clone(),
                     path: path.to_path_buf(),
@@ -945,7 +976,16 @@ impl Server {
                 };
                 macros.resolve(program, &source)
             }
-            None => resolver().resolve_program_recovering(program),
+            MacroSetup::Unavailable(reason) => {
+                let backend = staple_compiler::macro_build::UnavailableMacroBackend::new(reason.clone());
+                staple_compiler::with_macro_backend(Box::new(backend), true, || {
+                    NameResolver::new()
+                        .with_macro_engine(staple_compiler::MacroEngine::Compiled)
+                        .resolve_program_recovering(program)
+                })
+            }
+            #[cfg(test)]
+            MacroSetup::Analysis => resolver().resolve_program_recovering(program),
         }
     }
 
@@ -1620,10 +1660,75 @@ fn load_program(
     }
 }
 
-/// The resolver the language server analyzes with when it has no compiled
-/// macros. It runs macros with the interpreter.
-fn resolver() -> NameResolver {
-    NameResolver::new().with_macro_engine(staple_compiler::MacroEngine::Interp)
+/// A resolver for tests that resolves as the server's analyses do: with the
+/// libraries the tests' macro cache has, building none. The standard
+/// library's is built first.
+#[cfg(test)]
+fn resolver() -> TestResolver {
+    TestResolver { building: false }
+}
+
+/// A resolver for tests that builds every macro library it needs, sharing
+/// the tests' macro cache.
+#[cfg(test)]
+fn building_resolver() -> TestResolver {
+    TestResolver { building: true }
+}
+
+#[cfg(test)]
+struct TestResolver {
+    building: bool,
+}
+
+#[cfg(test)]
+impl TestResolver {
+    fn resolve_program(
+        self,
+        program: staple_compiler::Program,
+    ) -> Result<staple_compiler::ResolvedModule, Vec<StapleDiagnostic>> {
+        self.run(|resolver| resolver.resolve_program(program))
+    }
+
+    fn resolve_program_recovering(
+        self,
+        program: staple_compiler::Program,
+    ) -> (Option<staple_compiler::ResolvedModule>, Vec<StapleDiagnostic>) {
+        self.run(|resolver| resolver.resolve_program_recovering(program))
+    }
+
+    fn run<T>(self, resolve: impl FnOnce(NameResolver) -> T) -> T {
+        let resolver = NameResolver::new().with_macro_engine(staple_compiler::MacroEngine::Compiled);
+        let config = MacroBuildConfig::for_embedding().expect("tests have a macro server");
+        if self.building {
+            return resolve(resolver.with_macro_build(config));
+        }
+        build_standard_library();
+        let backend = staple_compiler::macro_build::CompiledMacroBackend::for_analysis(
+            config,
+            staple_compiler::macro_build::LibraryRecord::default(),
+        )
+        .expect("tests have a macro server");
+        staple_compiler::with_macro_backend(Box::new(backend), true, || resolve(resolver))
+    }
+}
+
+/// Builds the standard library's macros into the tests' macro cache, once
+/// per process.
+#[cfg(test)]
+fn build_standard_library() {
+    static BUILT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| {
+        let stdlib = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("stdlib");
+        let path = std::env::temp_dir().join("staple-lsp-standard-library.sta");
+        let program = ProgramLoader::new()
+            .with_standard_library_root(stdlib)
+            .load_source_at(&path, "let value: I32 = 1\n")
+            .unwrap();
+        building_resolver().resolve_program(program).unwrap();
+    });
 }
 
 #[cfg(test)]
@@ -1991,7 +2096,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
-            macros: None,
+            macros: MacroSetup::Analysis,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2028,7 +2133,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
-            macros: None,
+            macros: MacroSetup::Analysis,
             stdlib: Some(stdlib),
         };
 
@@ -2092,7 +2197,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
-            macros: None,
+            macros: MacroSetup::Analysis,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2198,7 +2303,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
-            macros: None,
+            macros: MacroSetup::Analysis,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2258,7 +2363,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
-            macros: None,
+            macros: MacroSetup::Analysis,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2324,7 +2429,7 @@ mod tests {
                     },
                 )]),
                 published_by_root: HashMap::new(),
-                macros: None,
+                macros: MacroSetup::Analysis,
                 stdlib: Some(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .parent()
@@ -2407,7 +2512,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
-            macros: None,
+            macros: MacroSetup::Analysis,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2478,7 +2583,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
-            macros: None,
+            macros: MacroSetup::Analysis,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2528,7 +2633,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
-            macros: None,
+            macros: MacroSetup::Analysis,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -2593,7 +2698,7 @@ mod tests {
                 connection: server_connection,
                 documents: HashMap::new(),
                 published_by_root: HashMap::new(),
-                macros: None,
+                macros: MacroSetup::Analysis,
                 stdlib: Some(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .parent()
@@ -2985,7 +3090,7 @@ mod tests {
                 connection: server_connection,
                 documents: HashMap::new(),
                 published_by_root: HashMap::new(),
-                macros: None,
+                macros: MacroSetup::Analysis,
                 stdlib: Some(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .parent()
@@ -3135,7 +3240,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
-            macros: None,
+            macros: MacroSetup::Analysis,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -3251,7 +3356,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
-            macros: None,
+            macros: MacroSetup::Analysis,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -3362,7 +3467,7 @@ mod tests {
                 },
             )]),
             published_by_root: HashMap::new(),
-            macros: None,
+            macros: MacroSetup::Analysis,
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -3432,7 +3537,7 @@ mod tests {
                     },
                 )]),
                 published_by_root: HashMap::new(),
-                macros: None,
+                macros: MacroSetup::Analysis,
                 stdlib: Some(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .parent()
@@ -3504,7 +3609,7 @@ mod tests {
                     },
                 )]),
                 published_by_root: HashMap::new(),
-                macros: None,
+                macros: MacroSetup::Analysis,
                 stdlib: Some(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .parent()
@@ -3574,7 +3679,7 @@ mod tests {
             connection,
             documents: HashMap::new(),
             published_by_root: HashMap::new(),
-            macros: Some(macros),
+            macros: MacroSetup::Builds(macros),
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -3615,7 +3720,7 @@ mod tests {
 
     /// Runs the build the last analysis queued, on this thread.
     fn build_queued(server: &mut Server) -> macros::BuildOutcome {
-        let macros = server.macros.as_mut().unwrap();
+        let macros = server.macros.builds_mut().unwrap();
         let job = macros.take_queued().expect("a queued build");
         macros.run_now(&job)
     }
@@ -3669,6 +3774,58 @@ mod tests {
     }
 
     #[test]
+    fn without_a_macro_server_calls_stay_unexpanded_and_say_why() {
+        let missing = std::env::temp_dir()
+            .join(format!("staple-lsp-no-macro-server-{}", std::process::id()))
+            .join("staple-macro-server");
+        let config = MacroBuildConfig {
+            server: missing,
+            ..MacroBuildConfig::for_embedding().unwrap()
+        };
+        let Err(reason) = macros::MacroBuilds::new(config) else {
+            panic!("builds set up without a macro server");
+        };
+        assert!(reason.starts_with("could not find the macro server `"), "{reason}");
+        let (mut server, client, uri, root, name) = compiled_macro_server("no_macro_server", 64);
+        server.macros = MacroSetup::Unavailable(reason.clone());
+
+        // Nothing that needs a library expands, the standard library's
+        // macros included, and each says why as information.
+        let diagnostics = analyze_text(&mut server, &client, &uri, &macro_source(&name, "$value"));
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity == Some(DiagnosticSeverity::INFORMATION)),
+            "{diagnostics:?}"
+        );
+        // The call waits on the standard library's macros its macro uses.
+        let call = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.range.start.line == 7)
+            .unwrap_or_else(|| panic!("{diagnostics:?}"));
+        assert!(
+            call.message.ends_with(&format!("` is not expanded: {reason}")),
+            "{diagnostics:?}"
+        );
+
+        let diagnostics = analyze_text(&mut server, &client, &uri, &constant_source("7u8"));
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity == Some(DiagnosticSeverity::INFORMATION)),
+            "{diagnostics:?}"
+        );
+        let constant = diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.message == format!("constant `Area` is not computed: {reason}")
+            })
+            .unwrap_or_else(|| panic!("{diagnostics:?}"));
+        assert_eq!(constant.range.start.line, 2, "{diagnostics:?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_constant_is_left_as_written_until_its_library_is_built() {
         let (mut server, client, uri, root, _) = compiled_macro_server("pending_constant", 64);
 
@@ -3718,7 +3875,7 @@ mod tests {
         let edited = format!("def double = (x: I32) => x * 2\n\n{source}");
         let diagnostics = analyze_text(&mut server, &client, &uri, &edited);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        assert!(server.macros.as_mut().unwrap().take_queued().is_none());
+        assert!(server.macros.builds_mut().unwrap().take_queued().is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3758,7 +3915,7 @@ mod tests {
             "no hover entry for `double`"
         );
         // No further build is queued for a failure already recorded.
-        assert!(server.macros.as_mut().unwrap().take_queued().is_none());
+        assert!(server.macros.builds_mut().unwrap().take_queued().is_none());
 
         // A line added above the macro moves the error: the recorded failure
         // is reported until a build places it again.
@@ -3773,7 +3930,7 @@ mod tests {
                 .any(|diagnostic| diagnostic.range.start.line == wrong_line + 1),
             "{diagnostics:?}"
         );
-        assert!(server.macros.as_mut().unwrap().take_queued().is_none());
+        assert!(server.macros.builds_mut().unwrap().take_queued().is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3782,18 +3939,18 @@ mod tests {
         let (mut server, client, uri, root, name) = compiled_macro_server("stale_build", 64);
         let first = macro_source(&name, "$value");
         analyze_text(&mut server, &client, &uri, &first);
-        let stale = server.macros.as_mut().unwrap().take_queued().unwrap();
+        let stale = server.macros.builds_mut().unwrap().take_queued().unwrap();
 
         // The macro is edited before the first build runs.
         let edited = macro_source(&name, "$value + 1");
         analyze_text(&mut server, &client, &uri, &edited);
-        let current = server.macros.as_mut().unwrap().take_queued().unwrap();
+        let current = server.macros.builds_mut().unwrap().take_queued().unwrap();
         assert_eq!(
-            server.macros.as_ref().unwrap().run_now(&stale),
+            server.macros.builds().unwrap().run_now(&stale),
             macros::BuildOutcome::Dropped
         );
         assert_eq!(
-            server.macros.as_ref().unwrap().run_now(&current),
+            server.macros.builds().unwrap().run_now(&current),
             macros::BuildOutcome::Changed
         );
         let diagnostics = analyze_text(&mut server, &client, &uri, &edited);
@@ -3803,7 +3960,7 @@ mod tests {
         // expands with the newest library and queues its build.
         let diagnostics = analyze_text(&mut server, &client, &uri, &first);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        assert!(server.macros.as_mut().unwrap().take_queued().is_some());
+        assert!(server.macros.builds_mut().unwrap().take_queued().is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3819,10 +3976,10 @@ mod tests {
         // server, and the macro still runs.
         let diagnostics = analyze_text(&mut server, &client, &uri, &source);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        let starts = server.macros.as_ref().unwrap().server_starts();
+        let starts = server.macros.builds().unwrap().server_starts();
         let diagnostics = analyze_text(&mut server, &client, &uri, &source);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        assert!(server.macros.as_ref().unwrap().server_starts() > starts);
+        assert!(server.macros.builds().unwrap().server_starts() > starts);
         let _ = std::fs::remove_dir_all(root);
     }
 }
