@@ -1054,6 +1054,7 @@ impl MacroAnalysis {
             invocations: HashMap::new(),
             helpers: Vec::new(),
             binding_types: HashMap::new(),
+            checked_binding_types: HashMap::new(),
             compile_time_items: HashSet::new(),
             caller_location_spans: HashMap::new(),
             closures: HashMap::new(),
@@ -1111,7 +1112,13 @@ pub(crate) struct MacroAnalysis {
     pub definitions: HashMap<SyntaxId, ResolvedMacro>,
     pub invocations: HashMap<SyntaxId, ResolvedMacro>,
     pub helpers: Vec<(ModuleId, Binding)>,
+    /// The types of bindings in compile-time code that the interpreter's
+    /// static check inferred, by the binding's declaration.
     pub binding_types: HashMap<SyntaxId, String>,
+    /// The types of bindings in compile-time code that a check program
+    /// checked, by where the binding is written: its source file and byte
+    /// range.
+    pub checked_binding_types: HashMap<(String, usize, usize), String>,
     /// Functions that exist only during macro expansion (the `std.syntax`
     /// intrinsics), so importing one is not an error.
     pub compile_time_items: HashSet<(ModuleId, String)>,
@@ -1988,9 +1995,12 @@ pub(crate) fn expand_program_checked(
     if !recovering && !expander.diagnostics.is_empty() {
         // Expansion will not run, so check the definitions as written. This is
         // the same syntax-level check the successful path applies to macros
-        // that never became ready.
-        expander.validate_compile_time_code();
-        expander.check_parse_impls();
+        // that never became ready. Compiled code checks its code as ordinary
+        // code, which needs expansion.
+        if !compiled_call::strict_compiled_mode() {
+            expander.validate_compile_time_code();
+            expander.check_parse_impls();
+        }
         return Err(expander.diagnostics);
     }
     // The interpreter still reads contextual types that the static check
@@ -2074,8 +2084,13 @@ pub(crate) fn expand_program_checked(
         walked.push((module_index, parts));
     }
     // The static check runs on the syntax expansion produced: macro calls in a
-    // closure have been expanded before the macro became ready.
-    expander.validate_compile_time_code();
+    // closure have been expanded before the macro became ready. Compiled
+    // code checks what no library checked as ordinary code instead.
+    if compiled_call::strict_compiled_mode() {
+        expander.check_unchecked_code();
+    } else {
+        expander.validate_compile_time_code();
+    }
     let own_package = program.package_of(program.entry());
     let mut check = check_mode
         .map(|mode| expander.check_snapshot(mode, own_package, program.modules().len()));
@@ -2371,6 +2386,10 @@ struct MacroExpander {
     /// Macro declarations whose closure libraries have already been prepared
     /// by the active [`MacroBackend`].
     prepared_macros: HashSet<SyntaxId>,
+    /// Closure units some closure or constant library's check program held,
+    /// whether or not the library built. The code check after expansion
+    /// skips them.
+    checked_units: HashSet<closure::ItemId>,
     /// `@compiled_only` items separated before the walk, spliced into closure
     /// check programs when a [`MacroBackend`] is active.
     compiled_only_items: Vec<(ModuleId, Item)>,
@@ -3366,6 +3385,7 @@ impl MacroExpander {
             program_shell: compiled_call::compiling().then(|| Arc::new(program.clone())),
             check_before_run: false,
             prepared_macros: HashSet::new(),
+            checked_units: HashSet::new(),
             compiled_only_items: Vec::new(),
             interpreted_only_items: HashSet::new(),
             compiled_only_expanded: None,
@@ -3538,7 +3558,15 @@ impl MacroExpander {
                 .filter(|helper| binding_is_compile_time_helper(&helper.binding))
                 .map(|helper| (helper.module, (*helper.binding).clone()))
                 .collect(),
-            binding_types: self.compile_binding_types.clone(),
+            binding_types: if compiled_call::strict_compiled_mode() {
+                HashMap::new()
+            } else {
+                self.compile_binding_types.clone()
+            },
+            checked_binding_types: compiled_call::checked_binding_types()
+                .into_iter()
+                .map(|binding| ((binding.source, binding.start, binding.end), binding.ty))
+                .collect(),
             compile_time_items: self
                 .syntax_module
                 .map(|module| {
@@ -3616,8 +3644,13 @@ impl MacroExpander {
         self.static_check_failed = false;
         // `Parse` bodies run as written in the interpreter and are mutated by
         // expansion the first time a macro evaluates them, so they are checked
-        // once here, before that happens.
+        // once here, before that happens. Compiled code checks them as
+        // ordinary code.
+        let start = self.diagnostics.len();
         self.check_parse_impls();
+        if compiled_call::strict_compiled_mode() {
+            self.diagnostics.truncate(start);
+        }
     }
 
     /// Statically validates code which can run in the macro interpreter. A
@@ -3664,13 +3697,11 @@ impl MacroExpander {
         if let Some(passed) = self.macro_checks.get(&definition.key) {
             return *passed;
         }
-        // A macro with a compiled library was resolved and type-checked when
-        // the library was built, which is the real check of its code. The
-        // interpreter's static check models only what the interpreter can
-        // run, so it would reject code the library runs fine.
-        if compiled_call::strict_compiled_mode()
-            && self.prepared_macros.contains(&definition.declaration.syntax.id)
-        {
+        // Compiled code checks a macro as ordinary code: in its library, or
+        // after expansion for a template. The interpreter's static check
+        // models only what the interpreter can run, so it would reject code
+        // compiled code runs fine.
+        if compiled_call::strict_compiled_mode() {
             self.macro_checks.insert(definition.key.clone(), true);
             return true;
         }

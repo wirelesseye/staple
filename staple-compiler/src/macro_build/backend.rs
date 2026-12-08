@@ -9,8 +9,9 @@ use crate::macro_runtime::canonical::canonical_items;
 use crate::macro_runtime::manifest::{LibraryManifest, build_manifest, stable_entry_key};
 use crate::macro_runtime::quote::CallContext;
 use crate::macro_runtime::instance_symbol;
+use crate::macro_expand::check_program::{BindingType, compile_time_binding_types};
 use crate::{
-    ClosureLibraryRequest, CodeGenerator, CompiledCall, ConstantCall, EmissionUnit, EntryId, IrOptimization, LibrarySpec,
+    ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CodeGenerator, CompiledCall, ConstantCall, EmissionUnit, EntryId, IrOptimization, LibrarySpec,
     Lowerer, MacroBackend, OverloadId, MacroEffectEntry, NameResolver, PackageLibraryBuild, Program, TypeChecker,
     prepare_package_library,
 };
@@ -45,6 +46,9 @@ struct MacroStats {
     package_libraries: Vec<String>,
     closure_time: Duration,
     package_time: Duration,
+    /// Checks of compile-time code no library checked, and their total time.
+    code_checks: usize,
+    code_check_time: Duration,
     /// Calls per macro: how many, and their total time, including the wire
     /// encoding both ways.
     calls: BTreeMap<String, (u32, Duration)>,
@@ -158,6 +162,9 @@ pub struct CompiledMacroBackend {
     skipped: bool,
     /// The cache name and fingerprint of the closure library being built.
     building: Option<(String, cache::Fingerprint)>,
+    /// The binding types of each library loaded and each code check, by
+    /// cache name, so a newer library of the same name replaces them.
+    binding_types: HashMap<String, Arc<Vec<BindingType>>>,
 }
 
 impl CompiledMacroBackend {
@@ -208,6 +215,7 @@ impl CompiledMacroBackend {
             changed: false,
             skipped: false,
             building: None,
+            binding_types: HashMap::new(),
         })
     }
 
@@ -453,7 +461,28 @@ impl CompiledMacroBackend {
         for (declaration, shim) in loaded.entries {
             self.entries.insert(declaration, (handle, shim));
         }
+        self.load_binding_types(library_path);
         Ok(())
+    }
+
+    /// Notes the binding types written beside `library_path`, if any.
+    fn load_binding_types(&mut self, library_path: &Path) {
+        let types = std::fs::read_to_string(binding_types_path(library_path))
+            .map(|text| BindingType::read(&text))
+            .unwrap_or_default();
+        self.binding_types
+            .insert(cache_name_of(library_path), Arc::new(types));
+    }
+
+    /// Writes `types` beside `library_path` and notes them.
+    fn store_binding_types(&mut self, library_path: &Path, types: Vec<BindingType>) {
+        // Without the file, a later load shows no inferred types in hovers.
+        let _ = cache::replace_file(
+            &binding_types_path(library_path),
+            BindingType::write(&types).as_bytes(),
+        );
+        self.binding_types
+            .insert(cache_name_of(library_path), Arc::new(types));
     }
 
     /// The macro-mode object and package library of `package`, building and
@@ -755,6 +784,11 @@ impl CompiledMacroBackend {
             },
         )
         .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
+        // Written before the library is loaded, which reads them.
+        let _ = cache::replace_file(
+            &binding_types_path(&library_path),
+            BindingType::write(&build.binding_types).as_bytes(),
+        );
         let manifest = LibraryManifest::read_beside(&library_path)
             .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
         self.packages
@@ -994,6 +1028,13 @@ impl Drop for CompiledMacroBackend {
             for (index, name) in stats.package_libraries.iter().enumerate() {
                 eprintln!("  package #{index}: {name}");
             }
+            if stats.code_checks > 0 {
+                eprintln!(
+                    "  code checks: {} in {:.3}s",
+                    stats.code_checks,
+                    stats.code_check_time.as_secs_f64()
+                );
+            }
             let timings = self.client.timings();
             let mean = |times: &[Duration]| {
                 times.iter().sum::<Duration>().as_secs_f64() * 1e3 / times.len().max(1) as f64
@@ -1121,6 +1162,17 @@ impl MacroBackend for CompiledMacroBackend {
         Some(vec![entry.1])
     }
 
+    fn check(&mut self, request: CodeCheckRequest<'_>) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
+        Some(self.check_code(request))
+    }
+
+    fn binding_types(&self) -> Vec<BindingType> {
+        self.binding_types
+            .values()
+            .flat_map(|types| types.iter().cloned())
+            .collect()
+    }
+
     fn prepare(
         &mut self,
         request: ClosureLibraryRequest<'_>,
@@ -1135,6 +1187,168 @@ impl MacroBackend for CompiledMacroBackend {
         }
         result
     }
+}
+
+impl CompiledMacroBackend {
+    /// The packages whose fingerprints stand in for their items in a closure
+    /// library of `package`: its dependencies, and the standard library for
+    /// itself and for a program outside any package. Returns each one's name
+    /// and fingerprint, and the source roots they cover.
+    #[allow(clippy::type_complexity)]
+    fn covering_packages(
+        &mut self,
+        program: &Program,
+        package: Option<PackageId>,
+    ) -> Result<(Vec<(String, cache::Fingerprint)>, Vec<PathBuf>), Vec<Diagnostic>> {
+        let mut covered_roots = Vec::new();
+        let mut dep_fingerprints = Vec::new();
+        if let Some(graph) = program.package_graph() {
+            let standard_library = program
+                .standard_library_syntax()
+                .and_then(|module| program.package_of(module));
+            let covering = match package {
+                Some(pkg) => dependency_order(graph, Some(pkg))
+                    .into_iter()
+                    .filter(|dep| *dep != pkg || Some(pkg) == standard_library)
+                    .collect(),
+                None => standard_library.into_iter().collect::<Vec<_>>(),
+            };
+            for dep in covering {
+                dep_fingerprints.push((
+                    graph.package(dep).name.clone(),
+                    self.package_fingerprint(program, dep)?,
+                ));
+                covered_roots.push(graph.package(dep).source_root().to_path_buf());
+            }
+        }
+        Ok((dep_fingerprints, covered_roots))
+    }
+
+    /// Checks the code in `request`, or finds the mark an earlier passing
+    /// check of the same code left in the cache. A pass leaves that mark; a
+    /// failure is recorded as a failed library build is.
+    fn check_code(&mut self, request: CodeCheckRequest<'_>) -> Result<CodeCheck, Vec<Diagnostic>> {
+        let program = request.program;
+        let package = program.package_of(request.module);
+        let triple = cache::target_triple(None);
+        let (dep_fingerprints, covered_roots) = self.covering_packages(program, package)?;
+        let entry_meta = vec![(
+            request.module,
+            SyntaxId(0),
+            CODE_CHECK_ENTRY.to_owned(),
+            CODE_CHECK_ENTRY.to_owned(),
+            Span::Compiler,
+        )];
+        let fingerprint = closure_library_fingerprint(
+            program,
+            &request.check_program,
+            &entry_meta,
+            &dep_fingerprints,
+            &covered_roots,
+            &triple,
+            CODE_CHECK_ENTRY,
+            self.config.identity,
+        );
+        let name = code_check_name(program, package);
+        let placement = closure_placement(
+            program,
+            package,
+            &triple,
+            self.dependency_build,
+            self.config.cache.as_deref(),
+        );
+        let lock = super::build_lock(&format!("{name}-{fingerprint}"));
+        let _checking = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mark = format!("{name}-{fingerprint}.{CODE_CHECK_EXTENSION}");
+        if let Some(found) = placement
+            .read
+            .iter()
+            .map(|directory| directory.join(&mark))
+            .find(|path| path.is_file())
+        {
+            cache::mark_used(&found);
+            let types = std::fs::read_to_string(&found)
+                .map(|text| BindingType::read(&text))
+                .unwrap_or_default();
+            self.binding_types.insert(name, Arc::new(types));
+            return Ok(CodeCheck::Cached);
+        }
+        if matches!(self.mode, BuildMode::Analysis(_)) {
+            if let Some(diagnostics) = self.recorded_failure(program, &name, fingerprint) {
+                return Err(diagnostics);
+            }
+            self.want(&name, fingerprint);
+            return Ok(CodeCheck::Pending);
+        }
+        if self.stale(&name, fingerprint) {
+            self.skipped = true;
+            return Ok(CodeCheck::Pending);
+        }
+        let started = Instant::now();
+        let checked = NameResolver::pre_expanded(request.next_syntax_id)
+            .resolve_program(request.check_program)
+            .and_then(|resolved| TypeChecker::new().check(resolved));
+        let typed = match checked {
+            Ok(typed) => typed,
+            Err(diagnostics) => {
+                self.record_failure(program, name, fingerprint, &diagnostics);
+                return Err(diagnostics);
+            }
+        };
+        let types = compile_time_binding_types(&typed);
+        let contents = BindingType::write(&types);
+        if matches!(self.mode, BuildMode::Background { .. }) {
+            self.changed = true;
+        }
+        // A pass that can't be recorded is checked again next time.
+        let _ = cache::ensure_artifact(
+            &placement,
+            &name,
+            fingerprint,
+            CODE_CHECK_EXTENSION,
+            &mut |temporary| {
+                std::fs::write(temporary, contents.as_bytes())
+                    .map_err(|error| format!("could not write `{}`: {error}", temporary.display()))
+            },
+        );
+        self.binding_types.insert(name, Arc::new(types));
+        let mut stats = self.stats.lock().expect("macro stats");
+        stats.code_checks += 1;
+        stats.code_check_time += started.elapsed();
+        Ok(CodeCheck::Checked)
+    }
+}
+
+/// The file beside `library_path` that holds its binding types.
+fn binding_types_path(library_path: &Path) -> PathBuf {
+    library_path.with_extension(cache::BINDING_TYPES_EXTENSION)
+}
+
+/// The cache name of the library at `path`: its file name without the
+/// fingerprint and extension.
+fn cache_name_of(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match stem.rsplit_once('-') {
+        Some((name, _fingerprint)) => name.to_owned(),
+        None => stem,
+    }
+}
+
+/// The entry name and optimization label a code check is fingerprinted with.
+const CODE_CHECK_ENTRY: &str = "code-check";
+
+/// The extension of the mark a passing code check leaves.
+const CODE_CHECK_EXTENSION: &str = "checked";
+
+/// The cache name of the code check of `package`'s compile-time code.
+fn code_check_name(program: &Program, package: Option<PackageId>) -> String {
+    let package_name = package
+        .zip(program.package_graph())
+        .map_or_else(|| "program".to_owned(), |(package, graph)| graph.package(package).name.clone());
+    format!("check-{}", sanitize_artifact_component(&package_name))
 }
 
 impl CompiledMacroBackend {
@@ -1159,31 +1373,7 @@ impl CompiledMacroBackend {
         let triple = cache::target_triple(None);
         let extension = super::shared_library_extension();
         let lib_name = closure_artifact_name(request.program, &entry_meta);
-        // The packages whose fingerprints stand in for their items: a
-        // package's dependencies, and the standard library for itself and for
-        // a program outside any package.
-        let mut covered_roots = Vec::new();
-        let mut dep_fingerprints = Vec::new();
-        if let Some(graph) = request.program.package_graph() {
-            let standard_library = request
-                .program
-                .standard_library_syntax()
-                .and_then(|module| request.program.package_of(module));
-            let covering = match package {
-                Some(pkg) => dependency_order(graph, Some(pkg))
-                    .into_iter()
-                    .filter(|dep| *dep != pkg || Some(pkg) == standard_library)
-                    .collect(),
-                None => standard_library.into_iter().collect::<Vec<_>>(),
-            };
-            for dep in covering {
-                dep_fingerprints.push((
-                    graph.package(dep).name.clone(),
-                    self.package_fingerprint(request.program, dep)?,
-                ));
-                covered_roots.push(graph.package(dep).source_root().to_path_buf());
-            }
-        }
+        let (dep_fingerprints, covered_roots) = self.covering_packages(request.program, package)?;
         let fingerprint = closure_library_fingerprint(
             request.program,
             &request.check_program,
@@ -1246,6 +1436,7 @@ impl CompiledMacroBackend {
             NameResolver::pre_expanded(request.next_syntax_id).resolve_program(request.check_program)?;
         step("resolve");
         let typed = TypeChecker::new().check(resolved)?;
+        let binding_types = compile_time_binding_types(&typed);
         step("typecheck");
         // Once the packages' objects are built, the library owns only its own
         // package, or the modules outside every package, and links the rest.
@@ -1382,6 +1573,7 @@ impl CompiledMacroBackend {
         for (decl_id, shim) in loaded.entries {
             self.entries.insert(decl_id, (handle, shim));
         }
+        self.store_binding_types(&dylib_path, binding_types);
         self.note_library(&lib_name, &dylib_path);
         if let Some(inputs) = request.inputs {
             self.note_unchanged(&lib_name, inputs, &dylib_path);

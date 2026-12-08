@@ -356,6 +356,8 @@ impl MacroExpander {
         let mut added = compiled_only.items.clone();
         let mut entries = Vec::with_capacity(ready.len());
         for constant in &ready {
+            self.checked_units
+                .extend(constant.closure.items.iter().copied());
             wanted_items.extend(constant.closure.items.iter().copied());
             macros_used.extend(constant.closure.macros_used.iter().copied());
             added.push((constant.pending.module, Item::Binding(constant.entry.clone())));

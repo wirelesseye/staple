@@ -5,10 +5,14 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use staple_compiler::macro_build::MacroBuildConfig;
-use staple_compiler::{MacroEngine, NameResolver, ProgramLoader, TypeChecker};
-use staple_syntax::Diagnostic;
+use staple_compiler::macro_build::{CompiledMacroBackend, MacroBuildConfig};
+use staple_compiler::{
+    ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CompiledCall, ConstantCall, MacroBackend,
+    MacroEngine, NameResolver, OverloadId, Program, ProgramLoader, TypeChecker, with_macro_backend,
+};
+use staple_syntax::{Diagnostic, Syntax, SyntaxId};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 fn resolve(
     source: &str,
@@ -103,4 +107,114 @@ pub def main = () => compiled_engine_panics 1
         !messages.contains("could not be run as compiled code"),
         "{messages}"
     );
+}
+
+/// The messages of the diagnostics `source` gets with the compiled engine.
+fn compiled_messages(source: &str) -> Vec<String> {
+    match resolve(source, MacroEngine::Compiled) {
+        Ok(_) => Vec::new(),
+        Err(diagnostics) => diagnostics
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect(),
+    }
+}
+
+#[test]
+fn compile_time_code_nothing_uses_is_type_checked() {
+    for (what, source) in [
+        (
+            "an unused macro",
+            "use std.syntax.(Expr)\n\
+             macro unused: Expr -> Expr = value => { let count: I32 = value; value }\n\
+             let a = 0\n",
+        ),
+        (
+            "an unused helper",
+            "use std.syntax.(Expr)\n\
+             def unused_helper: Expr -> I32 = value => value\n\
+             let a = 0\n",
+        ),
+        (
+            "an unused `Parse` implementation",
+            "use std.syntax.(Ident, Parse, ParseError)\n\
+             pub type Name wrap pub Ident<String>\n\
+             impl Parse Name { parse = mut input => Ok (Name 1) }\n\
+             let a = 0\n",
+        ),
+    ] {
+        let messages = compiled_messages(source);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.starts_with("expected `") && message.contains("found `")),
+            "{what}: {messages:?}"
+        );
+    }
+}
+
+/// A backend that counts how the checks of unused compile-time code ended.
+struct CountingChecks {
+    inner: CompiledMacroBackend,
+    checks: Arc<Mutex<Vec<CodeCheck>>>,
+}
+
+impl MacroBackend for CountingChecks {
+    fn begin(&mut self, program: &Program) -> Result<(), Vec<Diagnostic>> {
+        self.inner.begin(program)
+    }
+
+    fn available(&self, overload: &OverloadId) -> bool {
+        self.inner.available(overload)
+    }
+
+    fn prepare(&mut self, request: ClosureLibraryRequest<'_>) -> Result<Vec<SyntaxId>, Vec<Diagnostic>> {
+        self.inner.prepare(request)
+    }
+
+    fn check(&mut self, request: CodeCheckRequest<'_>) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
+        let result = self.inner.check(request);
+        if let Some(Ok(outcome)) = &result {
+            self.checks.lock().unwrap().push(*outcome);
+        }
+        result
+    }
+
+    fn call(&mut self, call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>> {
+        self.inner.call(call)
+    }
+
+    fn call_constant(&mut self, call: &ConstantCall<'_>) -> Option<Result<(Syntax, u64), String>> {
+        self.inner.call_constant(call)
+    }
+}
+
+#[test]
+fn a_warm_build_does_not_check_unused_code_again() {
+    let source = "\
+use std.syntax.(Expr, parse_quote)
+
+macro warm_check_unused: Expr -> Expr = value => parse_quote { ($value) + 1 }
+
+pub def main = () => 0
+";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let checks = Arc::new(Mutex::new(Vec::new()));
+    for _ in 0..2 {
+        let program = ProgramLoader::new()
+            .with_standard_library_root(root.join("stdlib"))
+            .load_source(source, root)
+            .unwrap_or_else(|error| panic!("load: {error}"));
+        let config = MacroBuildConfig::for_embedding().expect("the macro server is found");
+        let backend = CountingChecks {
+            inner: CompiledMacroBackend::new(config).expect("a backend starts"),
+            checks: checks.clone(),
+        };
+        with_macro_backend(Box::new(backend), true, || NameResolver::new().resolve_program(program))
+            .unwrap_or_else(|errors| panic!("{errors:?}"));
+    }
+    let checks = checks.lock().unwrap();
+    assert_eq!(checks.len(), 2, "both builds ask for the check: {checks:?}");
+    assert_ne!(checks[0], CodeCheck::Pending, "{checks:?}");
+    assert_eq!(checks[1], CodeCheck::Cached, "{checks:?}");
 }

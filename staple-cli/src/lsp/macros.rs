@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use staple_compiler::macro_build::{CompiledMacroBackend, LibraryRecord, MacroBuildConfig};
 use staple_compiler::{
-    ClosureLibraryRequest, CompiledCall, ConstantCall, MacroBackend, MacroEngine, ModuleId, NameResolver,
+    BindingType, ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CompiledCall, ConstantCall, MacroBackend,
+    MacroEngine, ModuleId, NameResolver,
     OverloadId, Program, ResolvedModule,
 };
 use staple_syntax::{Diagnostic, Syntax, SyntaxId};
@@ -253,6 +254,14 @@ impl MacroBackend for SharedBackend {
         inputs: &mut dyn FnMut() -> u64,
     ) -> Option<Vec<SyntaxId>> {
         self.lock().prepare_unchanged(program, entry, inputs)
+    }
+
+    fn check(&mut self, request: CodeCheckRequest<'_>) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
+        self.lock().check(request)
+    }
+
+    fn binding_types(&self) -> Vec<BindingType> {
+        self.lock().binding_types()
     }
 
     fn call(&mut self, call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>> {

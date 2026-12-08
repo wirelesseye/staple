@@ -516,6 +516,8 @@ pub enum CompileTimeBindingKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileTimeBindingInfo {
     pub declaration: SyntaxId,
+    /// Where the binding is declared.
+    pub declaration_span: Span,
     pub name: String,
     pub type_display: Option<String>,
     pub kind: CompileTimeBindingKind,
@@ -2381,7 +2383,21 @@ impl NameResolver {
         let mut compile_time_bindings =
             analyze_compile_time_bindings(&program, &macro_analysis.helpers);
         for info in compile_time_bindings.values_mut() {
-            if let Some(inferred) = macro_analysis.binding_types.get(&info.declaration) {
+            let checked = match &info.declaration_span {
+                Span::User {
+                    source: Some(source),
+                    range,
+                    ..
+                } => macro_analysis
+                    .checked_binding_types
+                    .get(&(source.to_string(), range.start, range.end)),
+                _ => None,
+            };
+            if let Some(inferred) = macro_analysis
+                .binding_types
+                .get(&info.declaration)
+                .or(checked)
+            {
                 info.type_display = Some(inferred.clone());
             }
             if info.kind == CompileTimeBindingKind::Builtin {
@@ -8299,7 +8315,7 @@ impl CompileTimeScope {
 
     fn declare(
         &mut self,
-        syntax: SyntaxId,
+        syntax: &staple_syntax::Syntax,
         name: String,
         type_display: Option<String>,
         kind: CompileTimeBindingKind,
@@ -8307,7 +8323,8 @@ impl CompileTimeScope {
         declaration_prefix: Option<String>,
     ) {
         let info = CompileTimeBindingInfo {
-            declaration: syntax,
+            declaration: syntax.id,
+            declaration_span: syntax.span.clone(),
             name: name.clone(),
             type_display,
             kind,
@@ -8317,7 +8334,7 @@ impl CompileTimeScope {
             definition: None,
         };
         self.frames.last_mut().unwrap().insert(name, info.clone());
-        self.occurrences.insert(syntax, info);
+        self.occurrences.insert(syntax.id, info);
     }
 
     fn reference(&mut self, syntax: SyntaxId, name: &str) {
@@ -8365,6 +8382,7 @@ fn analyze_compile_time_bindings(
             helper.name.clone(),
             CompileTimeBindingInfo {
                 declaration: helper.syntax.id,
+                declaration_span: helper.syntax.span.clone(),
                 name: helper.name.clone(),
                 type_display,
                 kind: CompileTimeBindingKind::Helper,
@@ -8544,7 +8562,7 @@ fn declare_compile_pattern(
         Pattern::At(at) => {
             let ty = compile_pattern_type(pattern, fallback.clone());
             scope.declare(
-                at.binding.syntax.id,
+                &at.binding.syntax,
                 at.binding.name.clone(),
                 ty,
                 kind,
@@ -8556,7 +8574,7 @@ fn declare_compile_pattern(
         Pattern::Binding(binding) => {
             let ty = compile_pattern_type(pattern, fallback);
             scope.declare(
-                binding.syntax.id,
+                &binding.syntax,
                 binding.name.clone(),
                 ty,
                 kind,
@@ -8713,6 +8731,7 @@ fn analyze_compile_expression(
                     value.syntax.id,
                     CompileTimeBindingInfo {
                         declaration: value.syntax.id,
+                        declaration_span: Span::Compiler,
                         name: value.name.clone(),
                         type_display: compile_time_builtin_signature(&value.name)
                             .map(str::to_owned),
@@ -8807,7 +8826,7 @@ fn analyze_compile_item(
                 prefix.push_str(" mut");
             }
             scope.declare(
-                binding.syntax.id,
+                &binding.syntax,
                 binding.name.clone(),
                 ty,
                 CompileTimeBindingKind::Local,

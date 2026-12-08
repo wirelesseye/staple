@@ -2826,6 +2826,63 @@ mod tests {
     }
 
     #[test]
+    fn hovers_in_macro_bodies_show_the_types_their_checks_found() {
+        // `called` runs, so its closure library's check types its body;
+        // nothing calls `unused`, so the check of unused code types it.
+        let source = concat!(
+            "use std.syntax.(Expr, parse_quote)\n",
+            "macro called: Expr -> Expr = value => {\n",
+            "    let doubled = (40, 2)\n",
+            "    let (first, _) = doubled\n",
+            "    parse_quote { 1 }\n",
+            "}\n",
+            "macro unused: Expr -> Expr = value => {\n",
+            "    let tripled = (\"a\", 1, 2)\n",
+            "    parse_quote { 1 }\n",
+            "}\n",
+            "let result: I32 = called 1\n",
+        );
+        let path = std::env::temp_dir().join("staple-hover-checked-macro-body-types.sta");
+        let program = ProgramLoader::new()
+            .with_standard_library_root(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("stdlib"),
+            )
+            .load_source_at(&path, source)
+            .unwrap();
+        let resolved = NameResolver::new()
+            .with_macro_engine(MacroEngine::Compiled)
+            .resolve_program(program)
+            .unwrap_or_else(|errors| panic!("{errors:?}"));
+        let typed = TypeChecker::new().check(resolved).unwrap();
+        let module = parse(source).unwrap();
+        let entries = entries(&module, &typed);
+        let signature = |name: &str| {
+            entries
+                .iter()
+                .find(|entry| &source[entry.range.clone()] == name)
+                .map(|entry| entry.signature.clone())
+        };
+        assert_eq!(
+            signature("doubled").as_deref(),
+            Some("let doubled: (I32 ^ 2)"),
+            "{entries:?}"
+        );
+        assert_eq!(
+            signature("first").as_deref(),
+            Some("first: I32"),
+            "{entries:?}"
+        );
+        assert_eq!(
+            signature("tripled").as_deref(),
+            Some("let tripled: (String, I32 ^ 2)"),
+            "{entries:?}"
+        );
+    }
+
+    #[test]
     fn hover_shows_package_module_for_an_imported_name() {
         let root = std::env::temp_dir().join(format!(
             "staple-hover-defining-module-package-{}",

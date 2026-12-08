@@ -412,7 +412,7 @@ the standard library and the examples.
 | 1. A clean baseline | done | | `verify.sh full` at `74d2fd72` (only plans changed since `7f47910e`): workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 232/232, closure check clean, engines 45/45 on the standard library and 2087/2134 elsewhere. New compiled expansion baseline in `target/verify/expansion-base`; the Phase 5 one is kept as `target/verify/expansion-base-phase5`. Line counts and test times under Measurements; the static-check-only list and the memory finding under Findings. |
 | 2. Templates without the evaluator | done | | Templates fill their quotation with `fill_quote` and read the result by the declared category, as compiled calls do. `verify.sh quick --only '^fixtures/'`: workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 231/232 (the one difference is a rendering artifact), closure check clean, engines 11/11. Template-only checks were dropped in favour of the compiled rules, and five tests changed; see Findings. |
 | 3. Argument matching produces `ArgTree`s | done | | Templates, compiled calls and modifiers take `ArgTree`s built from the matched syntax (`8337f1d2`); a temporary check compared them with the old trees on every call in a `verify.sh quick` run and found no difference. A call names its overload by module, name and index (`146103f4`). `verify.sh full`: workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 231/232 (the `conversions_as` rendering artifact from task 2), closure check clean, engines 45/45 on the standard library and 2085/2132 elsewhere (the same 47 mismatches as task 1, with two fewer inputs). `macro_argument_value` stays for the interpreter; see Findings. |
-| 4. Unused code and hover types | not started | | |
+| 4. Unused code and hover types | done | | At the end of expansion, the root package's macros, compile-time helpers and `Parse` impls that no closure or constant library checked are type-checked in one check program, cached by fingerprint; analysis leaves it pending, and the language server runs it in the background. Hovers in compile-time code show the binding types the check programs found. Tests cover an unused macro, helper and `Parse` impl, a warm build that checks nothing, and a hover in a macro body. `verify.sh quick`: workspace tests 2459 passed and 3 failed, macro-library tests 43 passed and 3 failed, expansion gate 231/232 (the `conversions_as` rendering artifact), closure check clean. Five of the six failures were test sources with latent errors, or counts that included the new sidecar; fixed, they pass when rerun. The sixth, a template in a block-scoped module, is ignored until block-scoped modules work in check programs; see Findings. Every static-check-only test from task 1 passes; see Findings. |
 | 5. The language server without the interpreter | not started | | |
 | 6. Remove the engine switch and the comparison tools | not started | | |
 | 7. Delete the interpreter | not started | | |
@@ -587,3 +587,71 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
 - Under a loaded `verify.sh quick`, `stdlib/fs.sta` and `stdlib/rand.sta` hit
   the expansion comparison's 120-second limit and showed as differences. Run
   alone, both match the baseline.
+
+### Task 4: unused code and hover types
+
+- Every static-check-only test from task 1 passes in strict compiled mode,
+  either through the code check or through the closure and package libraries:
+  - same message: `an_invalid_parse_impl_stops_expansion`,
+    `an_unused_macro_with_a_bad_macro_call_is_reported`,
+    `macro_modifier_doc_comments_are_unstructured`,
+    `parse_quote_and_parse_all_need_a_type_from_their_context`,
+    `passing_an_immutable_binding_to_a_mut_parameter_is_rejected`,
+    `statically_checks_unused_macro_bodies_and_compile_time_helpers`, and the
+    other cases of `parse_diagnostics_name_the_missing_context_target_and_implementation`;
+  - the type checker's wording:
+    - `checks_inferred_and_explicit_compile_time_match_binding_types` reports
+      the mismatch the other way round ("expected `Ident<String>`, found
+      `Sequence<Modifier>`");
+    - `Unknown` without `Parse` is now "unknown type `Unknown`";
+    - the missing `Parse T` bound is "no trait implementation or matching
+      bound is available";
+    - the `parse` parameter not declared `mut` is the trait-method mismatch
+      ("the trait method declares mut ParseStream");
+  - no longer applies:
+    - `statically_checks_macro_match_coverage_before_expansion` became
+      `checks_match_coverage_in_an_unused_macro`. Checking before expansion
+      is gone: a program whose definitions are valid expands first, then the
+      unused code is checked. A program whose definitions fail validation
+      gets only those errors and runs no code check. The plain macro taking
+      `Item` was such an error ("function-style macro `invalid` cannot accept
+      `Item`"), so the test uses a modifier.
+    - `ambiguous_user_parse_impls_are_reported_at_the_use` became
+      `duplicate_user_parse_impls_are_reported`. Two `impl Parse KeyValue`
+      are a duplicate implementation, which the checker reports at the
+      impls, not at a use. The second impl had its own error
+      (`Expr "y"`) and was rewritten so the duplicate is the only one.
+- Templates are now type-checked as ordinary code, like other macros. A
+  template that returns its parameter must `move` it, `parse_quote` needs a
+  result type, and syntax types in a signature must be imported, as they
+  already had to be for compiled macros. The standard library already
+  complied, because its package library checks its templates. Six test
+  programs had latent errors and were fixed: three in `compiler.rs`,
+  `inline_glob_reexports_types_traits_and_macros` in `modules.rs`,
+  `track_caller.rs`'s `call_here`, and the unannotated `identity` in
+  `compiled_macros.rs`.
+- Macros in block-scoped modules can't be checked or compiled when they need
+  an import, and every macro with a syntax-typed parameter does. Two gaps,
+  both older than task 4:
+  - the loader rejects `use std.syntax.(Expr)` inside a block-scoped module
+    ("could not resolve root-qualified item `std.syntax`");
+  - a macro's check program doesn't see the block module's imports. Neither
+    `use super.Expr` nor a top-level `pub use` reaches it.
+
+  A compiled macro there failed the same way before. A template escaped only
+  because nothing checked it. `block_scoped_submodule_macros_are_reachable_within_their_block`
+  is ignored, with the import written as it should work. Both gaps must be
+  fixed before task 7 deletes the interpreter.
+- The check's result is a mark file beside the libraries,
+  `check-<package>-<fingerprint>.checked`, whose contents are the binding
+  types. Libraries keep theirs in a `.types` sidecar, which pruning removes
+  with the library. Two cache tests now leave the sidecar out when they count
+  libraries.
+- Hover types are keyed by the binding's declaration span. After an edit
+  outside a closure, a library reused as unchanged or as the newest one keeps
+  the old spans, so a hover can miss until the library is rebuilt.
+- `staple build --emit packages` checks the root package's macros twice: once
+  in the code check and once when `prebuild` builds the package library.
+- An unknown syntax type in a macro signature is reported twice at the same
+  place, by the macro's function and by its bodyless declaration. The
+  compiled path did this before task 4.

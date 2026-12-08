@@ -1068,7 +1068,7 @@ fn an_unannotated_macro_keeps_the_result_its_body_has_under_both_engines() {
     let source = "\
 use std.syntax.*
 
-macro identity = expr: Expr => expr
+macro identity = move expr: Expr => expr
 
 pub def main = () => {
     let _a: I32 = identity 1
@@ -1439,7 +1439,10 @@ fn bump_libraries(package: &Path) -> Vec<PathBuf> {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("closure-bump-") && !name.ends_with(".manifest") {
+            if name.starts_with("closure-bump-")
+                && !name.ends_with(".manifest")
+                && !name.ends_with(".types")
+            {
                 found.push(entry.path());
             }
         }

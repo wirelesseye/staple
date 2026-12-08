@@ -124,6 +124,31 @@ pub struct ClosureLibraryRequest<'a> {
     pub inputs: Option<u64>,
 }
 
+/// The check of a package's compile-time code that no library checked: its
+/// macros and helpers that nothing called, and its templates. It is resolved
+/// and type-checked, and no code is generated.
+pub struct CodeCheckRequest<'a> {
+    /// The expanded-so-far program.
+    pub program: &'a Program,
+    /// A module of the package being checked.
+    pub module: ModuleId,
+    /// The closure-only check program of the code being checked.
+    pub check_program: Program,
+    /// The next syntax id after `check_program` was built.
+    pub next_syntax_id: usize,
+}
+
+/// How a [`MacroBackend::check`] ended without errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeCheck {
+    /// The code was checked now.
+    Checked,
+    /// An earlier check of the same code passed.
+    Cached,
+    /// An analysis left the check to a background build.
+    Pending,
+}
+
 /// A macro of a package library, with the entry the library exposes for it.
 pub struct PackageLibraryMacro {
     pub module: ModuleId,
@@ -144,6 +169,8 @@ pub struct PackageLibraryBuild {
     pub macros: Vec<PackageLibraryMacro>,
     /// The package's quotation templates, keyed to its own modules.
     pub templates: TemplateTable,
+    /// The types of the bindings in the package's compile-time code.
+    pub binding_types: Vec<super::check_program::BindingType>,
 }
 
 /// Backend that compiles/loads macro libraries and executes compiled macro calls.
@@ -187,6 +214,19 @@ pub trait MacroBackend: Send {
         _inputs: &mut dyn FnMut() -> u64,
     ) -> Option<Vec<SyntaxId>> {
         None
+    }
+
+    /// Resolves and type-checks `request`'s program, or finds that an earlier
+    /// check of the same code passed. `None` means the backend doesn't check
+    /// code.
+    fn check(&mut self, _request: CodeCheckRequest<'_>) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
+        None
+    }
+
+    /// The types of the bindings in the compile-time code the backend's
+    /// libraries and code checks checked, as their checks found them.
+    fn binding_types(&self) -> Vec<super::check_program::BindingType> {
+        Vec::new()
     }
 
     /// Executes one macro call through compiled code. Returning `None` leaves
@@ -272,6 +312,29 @@ pub(super) fn prepare_compiled_library(
     let result = active.backend.prepare(request);
     ENGINE.with(|current| *current.borrow_mut() = Some(active));
     Some(result)
+}
+
+/// Checks compile-time code no library checked, if compiled code is making
+/// calls and its backend checks code.
+pub(super) fn check_compiled_code(
+    request: CodeCheckRequest<'_>,
+) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
+    let mut active = ENGINE.with(|engine| engine.borrow_mut().take())?;
+    let result = active.backend.check(request);
+    ENGINE.with(|current| *current.borrow_mut() = Some(active));
+    result
+}
+
+/// The types of the bindings in checked compile-time code, if compiled code
+/// is making calls.
+pub(super) fn checked_binding_types() -> Vec<super::check_program::BindingType> {
+    ENGINE.with(|engine| {
+        engine
+            .borrow()
+            .as_ref()
+            .map(|active| active.backend.binding_types())
+            .unwrap_or_default()
+    })
 }
 
 /// The message `std.number`'s operators panic with when they overflow while

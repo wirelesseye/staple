@@ -276,6 +276,7 @@ impl MacroExpander {
         let Some(shell) = self.program_shell.clone() else {
             return Ok(());
         };
+        self.checked_units.extend(closure.items.iter().copied());
         let program_started = std::time::Instant::now();
         let compiled_only = self.compiled_only(call_span)?;
         let extra_items = compiled_only.closure.clone();
@@ -470,6 +471,92 @@ impl MacroExpander {
             }
         }
         (check_program, templates)
+    }
+
+    /// Checks, as ordinary code, the compile-time code of the program's own
+    /// package that no closure or constant library held: macros nothing
+    /// called, templates, and helpers and `Parse` implementations no library
+    /// reached. They are checked together, in one program with their
+    /// closures, and nothing is built. Dependencies need nothing: their
+    /// package libraries check every macro they have.
+    pub(super) fn check_unchecked_code(&mut self) {
+        let Some(shell) = self.program_shell.clone() else {
+            return;
+        };
+        let own_package = shell.package_of(shell.entry());
+        let mut seeds = std::collections::BTreeSet::new();
+        for (id, indexed) in &self.closure.items {
+            if self.checked_units.contains(id)
+                || self.module_packages[indexed.module.0] != own_package
+                || self.in_standard_library(indexed.module)
+            {
+                continue;
+            }
+            let mut unchecked = false;
+            self.closure.for_each_in_group(*id, |item| {
+                unchecked |= self.is_checked_compile_time_code(indexed.module, item);
+            });
+            if unchecked {
+                seeds.insert(*id);
+            }
+        }
+        let Some(first) = seeds.first().copied() else {
+            return;
+        };
+        let (module, span) = {
+            let indexed = &self.closure.items[&first];
+            (indexed.module, indexed.span.clone())
+        };
+        let start = self.diagnostics.len();
+        let Ok(compiled_only) = self.compiled_only(&span) else {
+            // What stopped the `@compiled_only` items stops every library,
+            // and was reported where one needed them. The standard library's
+            // macros may also still be being built; the check waits for them.
+            self.diagnostics.truncate(start);
+            return;
+        };
+        let mut wanted_items = compiled_only.closure.clone();
+        let mut macros_used = std::collections::BTreeSet::new();
+        for seed in &seeds {
+            let closure = self.macro_closure(*seed);
+            wanted_items.extend(closure.items);
+            macros_used.extend(closure.macros_used);
+        }
+        let (check_program, _) = self.closure_check_program(
+            &shell,
+            module,
+            String::new(),
+            wanted_items,
+            macros_used,
+            compiled_only.items.clone(),
+        );
+        let request = super::compiled_call::CodeCheckRequest {
+            program: &shell,
+            module,
+            check_program,
+            next_syntax_id: self.next_syntax_id,
+        };
+        if let Some(Err(diagnostics)) = super::compiled_call::check_compiled_code(request) {
+            for mut diagnostic in diagnostics {
+                if matches!(diagnostic.span, Span::Compiler) {
+                    diagnostic.span = span.clone();
+                }
+                self.locate_span(&mut diagnostic.span);
+                self.diagnostics.push(diagnostic);
+            }
+        }
+    }
+
+    /// Whether `item` is compile-time code that is checked as ordinary code:
+    /// a macro with a body, a compile-time helper, or a `Parse`
+    /// implementation.
+    fn is_checked_compile_time_code(&self, module: ModuleId, item: &Item) -> bool {
+        match super::traits::plain_item(item) {
+            Item::MacroDeclaration(declaration) => declaration.value.is_some(),
+            Item::Binding(binding) => binding_is_compile_time_helper(binding),
+            item @ Item::TraitImplementation(_) => self.is_compile_time_parse_item(module, item),
+            _ => false,
+        }
     }
 
     /// Whether `module` belongs to the standard library's package.

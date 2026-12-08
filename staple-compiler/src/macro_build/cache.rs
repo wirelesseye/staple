@@ -124,6 +124,16 @@ fn compute_compiler_identity() -> Result<Fingerprint, String> {
     Ok(identity)
 }
 
+/// The extension of the file beside a library that holds the types of the
+/// bindings in the compile-time code its check program checked.
+pub const BINDING_TYPES_EXTENSION: &str = "types";
+
+/// Writes `contents` to `path` through a temporary file, so a reader sees the
+/// old contents or the new ones.
+pub fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    write_atomically(path, contents)
+}
+
 fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let temporary = temporary_sibling(path);
     std::fs::write(&temporary, contents)?;
@@ -564,6 +574,7 @@ fn prune_stale(directory: &Path, name: &str, keep: &str, extension: &str) {
             if file != keep {
                 let _ = std::fs::remove_file(entry.path());
                 let _ = std::fs::remove_file(entry.path().with_extension("manifest"));
+                let _ = std::fs::remove_file(entry.path().with_extension(BINDING_TYPES_EXTENSION));
             }
         } else if entry
             .path()

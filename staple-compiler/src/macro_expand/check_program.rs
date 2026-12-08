@@ -1222,6 +1222,118 @@ pub(crate) fn check_programs<'a>(
         .collect()
 }
 
+/// The type of a binding in compile-time code, by where the binding is
+/// written: its source file and byte range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BindingType {
+    pub source: String,
+    pub start: usize,
+    pub end: usize,
+    pub ty: String,
+}
+
+impl BindingType {
+    /// One line of a binding type file.
+    fn line(&self) -> String {
+        format!("{}\t{}\t{}\t{}\n", self.start, self.end, self.ty, self.source)
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let mut fields = line.splitn(4, '\t');
+        let start = fields.next()?.parse().ok()?;
+        let end = fields.next()?.parse().ok()?;
+        let ty = fields.next()?.to_owned();
+        let source = fields.next()?.to_owned();
+        Some(Self { source, start, end, ty })
+    }
+
+    /// `types` as the text of a binding type file.
+    pub(crate) fn write(types: &[BindingType]) -> String {
+        types.iter().map(BindingType::line).collect()
+    }
+
+    /// The binding types of a file [`Self::write`] wrote. A line that doesn't
+    /// read is skipped: the types only inform hovers.
+    pub(crate) fn read(text: &str) -> Vec<BindingType> {
+        text.lines().filter_map(BindingType::parse).collect()
+    }
+}
+
+/// The types of the bindings in the compile-time code of a checked program:
+/// its macros, which it holds as functions, its compile-time helpers and its
+/// `Parse` implementations.
+pub(crate) fn compile_time_binding_types(typed: &crate::TypedModule) -> Vec<BindingType> {
+    fn compile_time_spans(item: &Item, out: &mut Vec<(String, std::ops::Range<usize>)>) {
+        let compile_time = match item {
+            Item::Modified(modified) => return compile_time_spans(&modified.item, out),
+            Item::Binding(binding) => {
+                binding.name.starts_with("macro#") || super::binding_is_compile_time_helper(binding)
+            }
+            Item::TraitImplementation(implementation) => implementation.trait_name.name == "Parse",
+            _ => false,
+        };
+        if compile_time && let Span::User { source: Some(source), range, .. } = &item.syntax().span {
+            out.push((source.to_string(), range.clone()));
+        }
+    }
+    let resolved = typed.resolved();
+    let mut spans = Vec::new();
+    for module in resolved.program().modules() {
+        for item in &module.syntax.items {
+            compile_time_spans(item, &mut spans);
+        }
+    }
+    if spans.is_empty() {
+        return Vec::new();
+    }
+    let mut by_source: HashMap<&str, Vec<std::ops::Range<usize>>> = HashMap::new();
+    for (source, range) in &spans {
+        by_source.entry(source.as_str()).or_default().push(range.clone());
+    }
+    // The checker's internal names of declared types read as they are
+    // written, as a hover shows them.
+    let mut names = resolved
+        .type_declarations()
+        .iter()
+        .filter_map(|(id, declaration)| {
+            let internal = resolved.type_name(*id)?;
+            (internal != declaration.name).then(|| (internal.to_owned(), declaration.name.clone()))
+        })
+        .collect::<Vec<_>>();
+    names.sort_unstable_by_key(|(internal, _)| std::cmp::Reverse(internal.len()));
+    let mut types = Vec::new();
+    for symbol in resolved.symbols_in_id_order() {
+        if symbol.module_symbol {
+            continue;
+        }
+        let Span::User { source: Some(source), range, .. } = &symbol.span else {
+            continue;
+        };
+        let inside = by_source.get(&**source).is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item.start <= range.start && range.end <= item.end)
+        });
+        if !inside {
+            continue;
+        }
+        let Some(ty) = typed.display_type_of_symbol(symbol.id) else {
+            continue;
+        };
+        let mut ty = ty.to_string();
+        for (internal, written) in &names {
+            ty = ty.replace(internal.as_str(), written);
+        }
+        types.push(BindingType {
+            source: source.to_string(),
+            start: range.start,
+            end: range.end,
+            ty,
+        });
+    }
+    types
+}
+
 /// Expands `program` and builds the macro-mode form of `package`: every macro
 /// of the package becomes a function with an entry, its dependencies stay
 /// whole, and its compile-time items are kept, so the result can be lowered
@@ -1264,6 +1376,7 @@ pub fn prepare_package_library(
     let next_syntax_id = check.next_syntax_id();
     let resolved = NameResolver::pre_expanded(next_syntax_id).resolve_program(check)?;
     let typed = TypeChecker::new().check(resolved)?;
+    let binding_types = compile_time_binding_types(&typed);
     let lowered = Lowerer::new().lower(&typed)?;
 
     let mut found = Vec::new();
@@ -1282,6 +1395,7 @@ pub fn prepare_package_library(
         lowered,
         macros: found,
         templates,
+        binding_types,
     })
 }
 

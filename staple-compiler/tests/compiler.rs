@@ -6512,7 +6512,7 @@ fn expands_explicit_and_inferred_item_macros() {
 #[test]
 fn expands_item_modifier_macros_with_nearest_modifier_first() {
     let module = type_check(concat!(
-        "macro @identity = item: Item => item\n",
+        "macro @identity = move item: Item => item\n",
         "macro @outer: Item -> Item = _ => parse_quote { let selected: I32 = 42 }\n",
         "macro @inner: Item -> Item = _ => parse_quote { let selected: String = \"inner\" }\n",
         "@identity\n",
@@ -6531,7 +6531,7 @@ fn expands_item_modifier_macros_with_nearest_modifier_first() {
 #[test]
 fn modifier_arguments_support_expression_type_and_pattern_syntax() {
     let module = type_check(concat!(
-        "macro @value = (value: Parenthesized<Expr>; _: Item) => parse_quote { let generated: I32 = $value }\n",
+        "macro @value: (Parenthesized<Expr>; Item) -> Item = (value; _) => parse_quote { let generated: I32 = $value }\n",
         "macro @typed: (Parenthesized<Type>; Item) -> Item = (argument; _) => { let Parenthesized (ty) = Clone.clone argument; parse_quote { let typed: $ty = 1 } }\n",
         "macro @bind: (Parenthesized<Pattern>; Item) -> Item = (argument; _) => { let Parenthesized (pattern) = Clone.clone argument; parse_quote { let $pattern = (40, 2) } }\n",
         "@value(42)\n",
@@ -14302,33 +14302,28 @@ fn statically_checks_unused_macro_bodies_and_compile_time_helpers() {
 }
 
 #[test]
-fn statically_checks_macro_match_coverage_before_expansion() {
+fn checks_match_coverage_in_an_unused_macro() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let program = ProgramLoader::new()
         .with_standard_library_root(root.join("stdlib"))
         .load_source(
             &with_syntax_imports(concat!(
-                "macro invalid: Item -> Item = item => match item {\n",
+                "macro @invalid: Item -> Item = item => match item {\n",
                 "  ModifiedItem _ => item,\n",
                 "}\n",
-                "macro invoked: Expr -> Expr = _ => panic \"must not expand\"\n",
-                "let result = invoked (0)\n",
+                "let result = 0\n",
             )),
             root,
         )
         .expect("invalid compile-time source should parse");
     let diagnostics = NameResolver::new()
         .resolve_program(program)
-        .expect_err_diagnostics("definition checking should precede expansion");
+        .expect_err_diagnostics("an unused macro is checked");
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.message.contains("non-exhaustive match"))
-    );
-    assert!(
-        !diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("must not expand"))
+            .any(|diagnostic| diagnostic.message.contains("non-exhaustive match")),
+        "{diagnostics:#?}"
     );
 }
 
@@ -14450,7 +14445,7 @@ fn checks_inferred_and_explicit_compile_time_match_binding_types() {
                 "  },\n",
                 "}\n",
             ),
-            "expected `Sequence<Modifier>`, found `Ident<String>`",
+            "expected `Ident<String>`, found `Sequence<Modifier>`",
         ),
     ] {
         let program = ProgramLoader::new()
@@ -19845,7 +19840,7 @@ fn parse_diagnostics_name_the_missing_context_target_and_implementation() {
         (
             "    let parsed: Result<Unknown, ParseError> = Parse.parse_all contents\n    parse_quote { 0 }\n",
             "",
-            "`Unknown` does not implement `Parse`",
+            "unknown type `Unknown`",
         ),
         (
             "    match (Parse.parse_all.<Expr> contents) {\n        Ok value => parse_quote { 0 },\n    }\n",
@@ -19873,10 +19868,10 @@ fn parse_diagnostics_name_the_missing_context_target_and_implementation() {
 }
 
 #[test]
-fn ambiguous_user_parse_impls_are_reported_at_the_use() {
+fn duplicate_user_parse_impls_are_reported() {
     let source = format!(
         "{PARSE_IMPORTS}{KEY_VALUE_PARSE}{}{}",
-        "impl Parse KeyValue { parse = mut input => Ok (KeyValue (key: Ident \"x\", value: Expr \"y\")) }\n",
+        "impl Parse KeyValue { parse = mut input => { let value = Parse.parse.<Expr> input?; Ok (KeyValue (key: Ident \"x\", value: value)) } }\n",
         concat!(
             "macro m = body: Braced<Syntax> => {\n",
             "    let Braced (contents) = body\n",
@@ -19887,11 +19882,10 @@ fn ambiguous_user_parse_impls_are_reported_at_the_use() {
             "}\n",
         )
     );
-    let diagnostics = resolve_result(&source).expect_err_diagnostics("ambiguous impls");
+    let diagnostics = resolve_result(&source).expect_err_diagnostics("duplicate impls");
     assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic.message.contains(
-            "`KeyValue` has ambiguous `Parse` implementations: `impl Parse KeyValue` and `impl Parse KeyValue`"
-        )),
+        diagnostics.iter().any(|diagnostic| diagnostic.message
+            == "duplicate trait implementation for these arguments"),
         "{diagnostics:#?}"
     );
 }
@@ -20035,7 +20029,7 @@ fn parse_impl_members_are_checked_against_the_trait() {
     let diagnostics = resolve_result(&unbounded).expect_err_diagnostics("a missing bound");
     assert!(
         diagnostics.iter().any(|diagnostic| diagnostic.message
-            == "`T` does not implement `Parse`; add a `Parse T` bound"),
+            == "no trait implementation or matching bound is available"),
         "{diagnostics:#?}"
     );
     let immutable = format!(
@@ -20047,8 +20041,9 @@ fn parse_impl_members_are_checked_against_the_trait() {
     );
     let diagnostics = resolve_result(&immutable).expect_err_diagnostics("a copied stream");
     assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic.message
-            == "a `Parse.parse` implementation must declare its parameter `mut`"),
+        diagnostics.iter().any(|diagnostic| diagnostic.message.contains(
+            "the trait method declares mut ParseStream"
+        )),
         "{diagnostics:#?}"
     );
 }
@@ -20571,7 +20566,7 @@ fn angled_syntax_supports_nested_types_and_parse_streams() {
 fn syntax_optional_macro_parameters_backtrack_without_consuming_arguments() {
     type_check(concat!(
         "use std.syntax.*\n",
-        "macro choose: (Option<Ident<\"special\">>; Expr) -> Expr = (prefix; value) => value\n",
+        "macro choose: (Option<Ident<\"special\">>; Expr) -> Expr = (prefix; value) => parse_quote { $value }\n",
         "let present = choose special 42\n",
         "let absent = choose 42\n",
         "macro backtrack: (Option<Ident<String>>; Ident<String>) -> Expr = (prefix; name) => parse_quote { 1 }\n",
