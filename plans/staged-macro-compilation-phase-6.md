@@ -409,7 +409,7 @@ the standard library and the examples.
 
 | Task | Status | Commits | Notes |
 |---|---|---|---|
-| 1. A clean baseline | not started | | |
+| 1. A clean baseline | done | | `verify.sh full` at `74d2fd72` (only plans changed since `7f47910e`): workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 232/232, closure check clean, engines 45/45 on the standard library and 2087/2134 elsewhere. New compiled expansion baseline in `target/verify/expansion-base`; the Phase 5 one is kept as `target/verify/expansion-base-phase5`. Line counts and test times under Measurements; the static-check-only list and the memory finding under Findings. |
 | 2. Templates without the evaluator | not started | | |
 | 3. Argument matching produces `ArgTree`s | not started | | |
 | 4. Unused code and hover types | not started | | |
@@ -431,6 +431,91 @@ the standard library and the examples.
 - The compiler's and the language server's test times, before and after
   task 5.
 
+Before (task 1, at `74d2fd72`):
+
+| What | Lines |
+|---|---|
+| `macro_expand.rs` | 17,997 |
+| `macro_expand/` | 13,011 |
+| `macro_runtime/` | 12,320 |
+| `std.syntax` | 3,718 |
+
+`macro_expand/` by file: `stage_items.rs` 91, `templates.rs` 228,
+`lower_quote.rs` 336, `constants.rs` 669, `scan.rs` 711, `fast_constants.rs`
+795, `syntax_ops.rs` 880, `compiled_call.rs` 974, `traits.rs` 1,054,
+`staged.rs` 1,166, `closure.rs` 1,686, `check_program.rs` 2,076, `parse.rs`
+2,345.
+
+Test times, summed `finished in` lines from the `verify.sh full` run. That run
+starts the tests alongside the comparisons, so they ran under load; compare
+later times against a run made the same way.
+
+| Crate | Time |
+|---|---|
+| `staple-compiler` (unit and integration) | 5,559 s, of which unit 2,506 s and `compiler.rs` 1,419 s |
+| `staple-cli` (language server and CLI) | 2,744 s, of which unit 1,960 s |
+
 ## Findings
 
-None yet.
+### Task 1: diagnostics only the static check gives
+
+The static check's diagnostics were dropped with a temporary switch (not
+committed) that truncated the diagnostics added by `check_macro_definition`,
+`check_compile_helper` and `check_parse_impls`, and reset
+`static_check_failed`. `staple check` ran on 2,179 inputs with and without it:
+the standard library, examples, fixtures, corpus and 1,947 programs the tests
+check.
+
+- The standard library, examples, fixtures and corpus: no change.
+- 35 test programs change. In 14 the program is accepted once the static
+  check's diagnostics are dropped; in the rest another error remains, and only
+  extra messages go.
+- One program overflows the stack under both, unrelated to the switch.
+
+Workspace tests that fail with the switch, all in `staple-compiler/tests/compiler.rs`:
+
+| Test | What only the static check reports |
+|---|---|
+| `ambiguous_user_parse_impls_are_reported_at_the_use` | ambiguous `Parse` implementations |
+| `an_invalid_parse_impl_stops_expansion` | a `Parse` implementation's member types; without it the macro runs and panics |
+| `an_unused_macro_with_a_bad_macro_call_is_reported` | a wrong-arity macro call inside an unused macro |
+| `checks_inferred_and_explicit_compile_time_match_binding_types` | a type mismatch on an inferred `match` binding in compile-time code |
+| `macro_modifier_doc_comments_are_unstructured` | `Sequence<Modifier>` used where `Ident<String>` is expected, and the reverse |
+| `parse_diagnostics_name_the_missing_context_target_and_implementation` | `Parse.parse` without a contextual type, `T` without a `Parse` bound, `Unknown` without `Parse` |
+| `parse_impl_members_are_checked_against_the_trait` | a missing `Parse T` bound and a `parse` parameter not declared `mut` |
+| `parse_quote_and_parse_all_need_a_type_from_their_context` | `parse_quote` without a contextual syntax type |
+| `passing_an_immutable_binding_to_a_mut_parameter_is_rejected` | writing through a binding not declared `mut` in compile-time code |
+| `statically_checks_macro_match_coverage_before_expansion` | a non-exhaustive `match` in a macro body |
+| `statically_checks_unused_macro_bodies_and_compile_time_helpers` | errors in unused macros and helpers, including an unknown name (`compile-time name ... is not available`) |
+
+Messages only the static check gives, across the test programs:
+
+- `parse_quote` requires a contextual syntax type (16 programs);
+- type mismatches in compile-time code: `Sequence<Modifier>` and
+  `Ident<String>`, `Sequence<Expr>` and `Sequence<Item>`, `Visibility` and
+  `MacroCallMetadata`, `Expr -> Expr` against `Expr -> Syntax` and
+  `Expr -> Integer`, `Integer` and `String`, `ParseError` against
+  `Result Local ParseError`;
+- non-exhaustive match;
+- macro arity inside an unused macro;
+- the `Parse` checks: missing bound, `Unknown` without `Parse`, ambiguous
+  implementations, the `mut` parameter, a contextual `Result<T, ParseError>`;
+- writing through a binding not declared `mut`;
+- compile-time name not available (with the switch, two programs instead get
+  `unknown name` or `unknown type` from the ordinary checker).
+
+Most of these cover unused macros and helpers, which decision 4's check
+program replaces, and `Parse` implementations and compile-time type errors,
+which the compiled path type-checks only for code it builds. Task 4 must give
+each of the 11 tests the same diagnostic from the check programs, and task 7
+must not delete the static check until it does.
+
+### Task 1: the compiler's memory
+
+Checking `staple-compiler/examples/hello_world.sta` with the release binary
+takes about 63 s and peaks at 4.4–4.8 GB of resident memory, cold or warm
+cache, with or without the switch. A workspace test run with the default
+thread count starts one such compile per core, which on a 16 GB machine
+exhausted swap and hung the system. Run the tests with fewer threads
+(`--test-threads=2` was safe) until this is fixed. Where the time and memory
+go has not been measured; measure both again after tasks 4 and 7.
