@@ -58,8 +58,10 @@ built-in macros, templates and staging.
     the status table.
   - *`verify.sh full` three times:* when task 3 is done (every call goes
     through the new matcher), when task 7 is done (the interpreter is gone),
-    and when task 8 is done. Task 8's run is the close-out run if only
-    documentation changes after it.
+    and when task 8 is done. Task 9 changes the standard library again and
+    runs `verify.sh quick` over every input. Task 8's full run, with task 9's
+    quick run, is the close-out run if only documentation changes after
+    them.
   - Tasks that change only documentation or the plan run nothing.
 - Work on macOS and Linux, as Phase 5 did.
 
@@ -359,12 +361,56 @@ task 1's.
   differently.
 - Run `verify.sh full` at the end of this task.
 
-### 9. Split the expander
+### 9. Product impls over packs
+
+Phase 5 of the product packs plan (`plans/product-packs.md`, in the main
+checkout's `plans/` and not on this branch). It waited for staged macro
+compilation. After task 8 the product `Parse` impls are ordinary items, so
+the port touches no interpreter code.
+
+- Replace the fixed-arity product impls in `std.syntax` with rest impls that
+  the normal type checker checks:
+  - `Parse` for slotted and comma products, arities 2 through 8;
+  - `FromMatch` for slotted and comma products, arities 2 through 8.
+- Keep the empty-product impls (`impl FromMatch ()` and its `Parse`
+  counterpart). They end the recursion.
+- `FromMatch` needs a starting child index. A recursive impl hands its tail the
+  same `MatchNode`, so the tail would read from child 0 again. Add an
+  intrinsic `__match_rest: (MatchNode, USize) -> MatchNode`, a view of the node
+  from a given child onward. The impl reads its tail with
+  `FromMatch.from_match.<T> (__match_rest (node, 1))`. The trait doesn't
+  change.
+- The comma `Parse` impl consumes a trailing comma only when it is the last
+  token in the stream:
+  - `a, b,`: the innermost level consumes it, and the outer levels see an
+    empty stream.
+  - `a, b,,`: neither comma is last, so no level consumes either. The caller
+    reports the leftover syntax.
+  - A missing separator is reported as before: as the next element when the
+    stream has ended, and as a missing comma when an element follows
+    directly.
+- Test:
+  - every parse behavior the compiled-engine tests cover today, with exact
+    messages. An error for a misplaced trailing comma may move by a token.
+    Change an expected message only when the new position is at least as
+    useful, and record each change in Findings.
+  - a 9-element slotted product and a 9-element comma product, which have no
+    impl today;
+  - `a, b,,`;
+  - a macro whose parameter is a product, so that `FromMatch` over a pack runs
+    on the macro server.
+- Every input expands as before. Record each difference in Findings. Run
+  `verify.sh quick` over all inputs, with no `--only`, because every product
+  argument goes through these impls.
+- When the task is done, mark Phase 5 done in the product packs plan's status
+  table.
+
+### 10. Split the expander
 
 Decision 9. Moves only, with the tests passing. Run `verify.sh quick` over
 the standard library and the examples.
 
-### 10. Language reference
+### 11. Language reference
 
 - Replace the "Compile-time evaluation supports …" paragraph and the list
   after it with the compile-time phase rules:
@@ -378,7 +424,7 @@ the standard library and the examples.
 - Check that the reference no longer mentions the interpreter, the step
   budget or `--macro-engine`.
 
-### 11. Close out
+### 12. Close out
 
 - Write the umbrella's Phase 6 status paragraph.
 - Move anything left over to the umbrella's future work or open questions.
@@ -399,6 +445,8 @@ the standard library and the examples.
   and the literal path for constants.
 - No `--macro-engine`, `STAPLE_MACRO_ENGINE`, `@interpreted_only` or
   `@compiled_only` remains.
+- `std.syntax` has no fixed-arity product impls. A product of any length is
+  parsed and matched by one rest impl per product kind.
 - Every input expands as in task 1's baseline, apart from differences listed
   in Findings.
 - An unused macro with an error is still reported.
@@ -417,9 +465,10 @@ the standard library and the examples.
 | 6. Remove the engine switch and the comparison tools | not started | | |
 | 7. Delete the interpreter | not started | | |
 | 8. One view of the standard library | not started | | |
-| 9. Split the expander | not started | | |
-| 10. Language reference | not started | | |
-| 11. Close out | not started | | |
+| 9. Product impls over packs | not started | | |
+| 10. Split the expander | not started | | |
+| 11. Language reference | not started | | |
+| 12. Close out | not started | | |
 
 ## Measurements
 
