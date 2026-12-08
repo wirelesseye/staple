@@ -25,6 +25,8 @@ use crate::{ModuleId, Program};
 #[derive(Clone)]
 #[allow(dead_code)] // Only tests read recorded calls so far.
 pub(crate) struct RecordedCall {
+    /// The overload the call matched, which names its entry in a library.
+    pub(crate) overload: OverloadId,
     /// The overload's declaration, which names its entry function.
     pub(crate) declaration: staple_syntax::MacroDeclaration,
     /// The module that defines the macro.
@@ -58,8 +60,28 @@ fn recording() -> bool {
     RECORDED.with(|recorded| recorded.borrow().is_some())
 }
 
+/// One overload of a macro: the module that declares it, its name, and its
+/// place among the declarations of that name in the module, in the order they
+/// are written. A library's manifest names its entries the same way.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OverloadId {
+    pub module: ModuleId,
+    pub name: String,
+    pub index: usize,
+}
+
+/// What an entry of a loaded library computes: a macro overload, or the
+/// `const` binding with this id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EntryId {
+    Overload(OverloadId),
+    Constant(SyntaxId),
+}
+
 /// A call the expander asks compiled code to make.
 pub struct CompiledCall<'a> {
+    /// The overload the call matched, which names its entry.
+    pub overload: OverloadId,
     pub declaration: &'a staple_syntax::MacroDeclaration,
     pub definition_module: ModuleId,
     pub call_site: Span,
@@ -133,9 +155,9 @@ pub trait MacroBackend: Send {
         Ok(())
     }
 
-    /// Whether the loaded libraries already provide `declaration`, so the
+    /// Whether the loaded libraries already provide `overload`, so the
     /// expander needn't build a closure library for it.
-    fn available(&self, _module: ModuleId, _declaration: SyntaxId) -> bool {
+    fn available(&self, _overload: &OverloadId) -> bool {
         false
     }
 
@@ -288,13 +310,13 @@ pub(super) fn begin_compiled_libraries(program: &Program) -> Vec<Diagnostic> {
     result.err().unwrap_or_default()
 }
 
-/// Whether a loaded library already provides `declaration`.
-pub(super) fn compiled_library_available(module: ModuleId, declaration: SyntaxId) -> bool {
+/// Whether a loaded library already provides `overload`.
+pub(super) fn compiled_library_available(overload: &OverloadId) -> bool {
     ENGINE.with(|engine| {
         engine
             .borrow()
             .as_ref()
-            .is_some_and(|active| active.backend.available(module, declaration))
+            .is_some_and(|active| active.backend.available(overload))
     })
 }
 
@@ -426,6 +448,7 @@ impl MacroExpander {
         call_span: &Span,
     ) -> Option<Option<SyntaxValue>> {
         let call = CompiledCall {
+            overload: definition.overload_id(),
             declaration: &definition.declaration,
             definition_module: definition.key.module,
             call_site: call_span.clone(),
@@ -555,6 +578,7 @@ impl MacroExpander {
             let mut recorded = recorded.borrow_mut();
             let calls = recorded.as_mut()?;
             calls.push(RecordedCall {
+                overload: definition.overload_id(),
                 declaration: definition.declaration.clone(),
                 definition_module: definition.key.module,
                 call_site: call_span.clone(),

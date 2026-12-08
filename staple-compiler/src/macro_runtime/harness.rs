@@ -2388,7 +2388,10 @@ mod library_tests {
             .resolve(&program2, &lib_path)
             .expect("manifest resolves against compilation 2");
         assert_eq!(
-            loaded.entries.get(&call2.declaration.syntax.id).map(String::as_str),
+            loaded
+                .entries
+                .get(&crate::EntryId::Overload(call2.overload.clone()))
+                .map(String::as_str),
             Some("__staple_entry.0")
         );
 

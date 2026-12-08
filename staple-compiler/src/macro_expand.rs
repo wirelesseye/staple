@@ -130,6 +130,19 @@ struct MacroDefinition {
     /// Whether this overload's body only fills in a quotation or returns a
     /// parameter, so it can be instantiated without evaluating anything.
     is_template: bool,
+    /// The overload's place among the macro declarations of its name in its
+    /// module, in the order they are written.
+    overload: usize,
+}
+
+impl MacroDefinition {
+    fn overload_id(&self) -> compiled_call::OverloadId {
+        compiled_call::OverloadId {
+            module: self.key.module,
+            name: self.key.name.clone(),
+            index: self.overload,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -2538,10 +2551,13 @@ impl MacroExpander {
             .max()
             .unwrap_or(0);
         for source_module in program.modules() {
+            let mut overloads = HashMap::<&str, usize>::new();
             for item in &source_module.syntax.items {
                 let item = traits::plain_item(item);
                 match item {
                     Item::MacroDeclaration(declaration) => {
+                        let overload = overloads.entry(declaration.name.as_str()).or_insert(0);
+                        let overload = std::mem::replace(overload, *overload + 1);
                         let declaration =
                             &with_curried_macro_value(declaration, &mut next_syntax_id);
                         let key = MacroKey {
@@ -2681,6 +2697,7 @@ impl MacroExpander {
                                 result_unconstrained,
                                 kind,
                                 is_template,
+                                overload,
                             },
                         );
                         let namespace = if declaration.modifier {

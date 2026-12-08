@@ -111,10 +111,7 @@ impl MacroExpander {
         }
         // A dependency's package library already holds and checked this
         // macro, so it needs no closure of its own.
-        if compiled_call::compiled_library_available(
-            definition.key.module,
-            definition.declaration.syntax.id,
-        ) {
+        if compiled_call::compiled_library_available(&definition.overload_id()) {
             self.prepared_macros.insert(definition.declaration.syntax.id);
             self.macro_ready_order.push(key.name.clone());
             self.macros_ready.insert(key);
@@ -272,7 +269,7 @@ impl MacroExpander {
             // The standard library's macro code is checked with the library.
             return Ok(());
         }
-        if compiling && super::compiled_call::compiled_library_available(definition.key.module, start) {
+        if compiling && super::compiled_call::compiled_library_available(&definition.overload_id()) {
             self.prepared_macros.insert(start);
             return Ok(());
         }

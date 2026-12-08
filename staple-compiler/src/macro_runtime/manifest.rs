@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use staple_syntax::{Item, SyntaxId};
 
 use super::wire::{self, WIRE_VERSION};
+use crate::macro_expand::compiled_call::{EntryId, OverloadId};
 use crate::macro_expand::lower_quote::{Template, TemplateTable};
 use crate::{ModuleId, Program};
 
@@ -78,9 +79,9 @@ pub struct LibraryManifest {
 /// A manifest resolved against the current compilation's [`Program`].
 #[derive(Clone)]
 pub struct LoadedManifest {
-    /// Maps each macro declaration's `SyntaxId` in the current compilation to
-    /// its `__staple_entry.<n>` shim symbol in the library.
-    pub entries: HashMap<SyntaxId, String>,
+    /// Maps each entry, in the current compilation's numbering, to its
+    /// `__staple_entry.<n>` shim symbol in the library.
+    pub entries: HashMap<EntryId, String>,
     /// The library's quotation templates, with `ModuleId`s mapped to the
     /// current compilation.
     pub templates: TemplateTable,
@@ -609,7 +610,16 @@ impl LibraryManifest {
                     entry.key.module.display()
                 )
             })?;
-            entries.insert(declaration_id, entry.shim_symbol.clone());
+            let id = if entry.key.constant {
+                EntryId::Constant(declaration_id)
+            } else {
+                EntryId::Overload(OverloadId {
+                    module: module_id,
+                    name: entry.key.macro_name.clone(),
+                    index: entry.key.overload_index,
+                })
+            };
+            entries.insert(id, entry.shim_symbol.clone());
         }
 
         let mut templates = TemplateTable::default();
@@ -837,11 +847,15 @@ mod tests {
         )
         .expect("the manifest builds from the expanded program");
         assert_eq!(manifest.entries[0].key.overload_index, 1);
+        assert_eq!(call.overload.index, 1, "the expander numbers overloads as the manifest does");
         let loaded = manifest
             .resolve(&run.expanded, Path::new("/tmp/libpick.so"))
             .expect("the manifest resolves");
         assert_eq!(
-            loaded.entries.get(&declaration).map(String::as_str),
+            loaded
+                .entries
+                .get(&EntryId::Overload(call.overload.clone()))
+                .map(String::as_str),
             Some("__staple_entry.0")
         );
     }

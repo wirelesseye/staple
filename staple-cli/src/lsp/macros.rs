@@ -16,7 +16,7 @@ use crossbeam_channel::{Receiver, Sender};
 use staple_compiler::macro_build::{CompiledMacroBackend, LibraryRecord, MacroBuildConfig};
 use staple_compiler::{
     ClosureLibraryRequest, CompiledCall, ConstantCall, MacroBackend, MacroEngine, ModuleId, NameResolver,
-    Program, ResolvedModule,
+    OverloadId, Program, ResolvedModule,
 };
 use staple_syntax::{Diagnostic, Syntax, SyntaxId};
 
@@ -231,8 +231,8 @@ impl MacroBackend for SharedBackend {
         self.lock().begin(program)
     }
 
-    fn available(&self, module: ModuleId, declaration: SyntaxId) -> bool {
-        self.lock().available(module, declaration)
+    fn available(&self, overload: &OverloadId) -> bool {
+        self.lock().available(overload)
     }
 
     fn prebuild(&mut self, program: &Program) -> Result<(), Vec<Diagnostic>> {

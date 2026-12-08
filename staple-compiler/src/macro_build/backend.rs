@@ -10,8 +10,8 @@ use crate::macro_runtime::manifest::{LibraryManifest, build_manifest, stable_ent
 use crate::macro_runtime::quote::CallContext;
 use crate::macro_runtime::instance_symbol;
 use crate::{
-    ClosureLibraryRequest, CodeGenerator, CompiledCall, ConstantCall, EmissionUnit, IrOptimization, LibrarySpec, Lowerer,
-    MacroBackend, MacroEffectEntry, NameResolver, PackageLibraryBuild, Program, TypeChecker,
+    ClosureLibraryRequest, CodeGenerator, CompiledCall, ConstantCall, EmissionUnit, EntryId, IrOptimization, LibrarySpec,
+    Lowerer, MacroBackend, OverloadId, MacroEffectEntry, NameResolver, PackageLibraryBuild, Program, TypeChecker,
     prepare_package_library,
 };
 use staple_project::{ActiveFeatures, FeatureSelection, PackageGraph, PackageId};
@@ -129,7 +129,7 @@ enum BuildMode {
 pub struct CompiledMacroBackend {
     config: MacroBuildConfig,
     client: MacroClient,
-    entries: HashMap<SyntaxId, (LibraryHandle, String)>,
+    entries: HashMap<EntryId, (LibraryHandle, String)>,
     temp_dir: PathBuf,
     next_library_id: usize,
     stats: SharedStats,
@@ -1034,8 +1034,8 @@ impl MacroBackend for CompiledMacroBackend {
         self.prepare_dependencies(program)
     }
 
-    fn available(&self, _module: crate::ModuleId, declaration: SyntaxId) -> bool {
-        self.entries.contains_key(&declaration)
+    fn available(&self, overload: &OverloadId) -> bool {
+        self.entries.contains_key(&EntryId::Overload(overload.clone()))
     }
 
     fn prebuild(&mut self, program: &Program) -> Result<(), Vec<Diagnostic>> {
@@ -1049,7 +1049,7 @@ impl MacroBackend for CompiledMacroBackend {
     }
 
     fn call_constant(&mut self, call: &ConstantCall<'_>) -> Option<Result<(Syntax, u64), String>> {
-        let (handle, shim) = self.entries.get(&call.binding)?.clone();
+        let (handle, shim) = self.entries.get(&EntryId::Constant(call.binding))?.clone();
         let context = CallContext {
             definition_module: call.module,
             next_mark: call.next_mark,
@@ -1067,7 +1067,7 @@ impl MacroBackend for CompiledMacroBackend {
     }
 
     fn call(&mut self, call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>> {
-        let (handle, shim) = self.entries.get(&call.declaration.syntax.id)?.clone();
+        let (handle, shim) = self.entries.get(&EntryId::Overload(call.overload.clone()))?.clone();
         let context = CallContext {
             definition_module: call.definition_module,
             next_mark: call.next_mark,
