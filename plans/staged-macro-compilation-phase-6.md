@@ -411,7 +411,7 @@ the standard library and the examples.
 |---|---|---|---|
 | 1. A clean baseline | done | | `verify.sh full` at `74d2fd72` (only plans changed since `7f47910e`): workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 232/232, closure check clean, engines 45/45 on the standard library and 2087/2134 elsewhere. New compiled expansion baseline in `target/verify/expansion-base`; the Phase 5 one is kept as `target/verify/expansion-base-phase5`. Line counts and test times under Measurements; the static-check-only list and the memory finding under Findings. |
 | 2. Templates without the evaluator | done | | Templates fill their quotation with `fill_quote` and read the result by the declared category, as compiled calls do. `verify.sh quick --only '^fixtures/'`: workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 231/232 (the one difference is a rendering artifact), closure check clean, engines 11/11. Template-only checks were dropped in favour of the compiled rules, and five tests changed; see Findings. |
-| 3. Argument matching produces `ArgTree`s | not started | | |
+| 3. Argument matching produces `ArgTree`s | done | | Templates, compiled calls and modifiers take `ArgTree`s built from the matched syntax (`8337f1d2`); a temporary check compared them with the old trees on every call in a `verify.sh quick` run and found no difference. A call names its overload by module, name and index (`146103f4`). `verify.sh full`: workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 231/232 (the `conversions_as` rendering artifact from task 2), closure check clean, engines 45/45 on the standard library and 2085/2132 elsewhere (the same 47 mismatches as task 1, with two fewer inputs). `macro_argument_value` stays for the interpreter; see Findings. |
 | 4. Unused code and hover types | not started | | |
 | 5. The language server without the interpreter | not started | | |
 | 6. Remove the engine switch and the comparison tools | not started | | |
@@ -567,3 +567,23 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
     (`a_modifier_argument_is_the_whole_parenthesized_group`);
   - a visibility spliced on its own line is read with the item after it
     (`plain_splices_report_unsupported_positions`).
+
+### Task 3: argument trees from the matcher
+
+- The matcher no longer builds a `Value` for an optional argument:
+  `MacroArgument::Optional` holds the matched expression or nothing. The trees
+  for every argument kind, modifier arguments included, are built in
+  `macro_expand/arg_trees.rs`, which follows the matcher's own boundaries.
+- `macro_argument_value` and the `Value`-building half of the matcher stay
+  until task 7. The interpreter, still reachable through
+  `--macro-engine=interp` until task 6, takes its arguments as `Value`s.
+  `compiled_result` also still reads a result through
+  `match_syntax_fragment`, and leaf categories use the existing leaf readers
+  (`parse_parameter_syntax` returns a `Value::Syntax` that the tree unwraps).
+- The overload index names calls and the loaded library's entries. Building,
+  readiness, `prepare`'s ready ids and closures are still keyed by the
+  declaration. The expander numbers overloads over the unexpanded program and
+  the manifest over the expanded one; a manifest test checks that they agree.
+- Under a loaded `verify.sh quick`, `stdlib/fs.sta` and `stdlib/rand.sta` hit
+  the expansion comparison's 120-second limit and showed as differences. Run
+  alone, both match the baseline.
