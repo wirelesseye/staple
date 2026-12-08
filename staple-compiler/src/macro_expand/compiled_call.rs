@@ -1,10 +1,10 @@
 //! Macro calls as compiled macro code takes them, and its results as the
 //! expander reads them back.
 //!
-//! The expander still matches every call. Asked to, it records each call of a
-//! macro with a body as an argument tree, from the values the interpreter
-//! binds to the parameters, so the same call can be made through the macro's
-//! compiled entry function. A compiled result comes back as a syntax fragment,
+//! The expander still matches every call. Each call of a macro with a body
+//! takes its arguments as trees of the fragments matching found (see
+//! `arg_trees`), and, asked to, the expander records the call so the same
+//! call can be made through the macro's compiled entry function. A compiled result comes back as a syntax fragment,
 //! which [`compiled_result`] reads by the macro's declared result category.
 
 use std::cell::RefCell;
@@ -14,7 +14,7 @@ use staple_syntax::{Diagnostic, Item, Span, Syntax, SyntaxId, TokenKind};
 
 use super::lower_quote::TemplateTable;
 use super::{
-    DelimitedValueContents, MacroArgument, MacroDefinition, MacroExpander, MetaType, SyntaxValue,
+    MacroArgument, MacroDefinition, MacroExpander, MetaType, SyntaxValue,
     Value, match_syntax_fragment, syntax_category,
 };
 use crate::codegen::UNKNOWN_CALLER_FILE;
@@ -393,11 +393,14 @@ impl MacroExpander {
         definition: &MacroDefinition,
         arguments: &[MacroArgument],
     ) -> Option<Vec<ArgTree>> {
-        let mut trees = Vec::with_capacity(arguments.len());
-        for (expected, argument) in definition.parameters.iter().zip(arguments) {
-            trees.push(arg_tree(&self.macro_argument_value(expected, argument.clone())?)?);
-        }
-        Some(trees)
+        definition
+            .parameters
+            .iter()
+            .zip(arguments)
+            .map(|(expected, argument)| {
+                super::arg_trees::argument_tree(expected, argument, &mut self.next_syntax_id)
+            })
+            .collect()
     }
 
     /// A function-style call's argument trees, when compiled code makes calls.
@@ -412,17 +415,6 @@ impl MacroExpander {
         self.argument_trees(definition, arguments)
     }
 
-    /// A modifier call's argument trees, when compiled code makes calls.
-    pub(super) fn modifier_trees(
-        &self,
-        argument: Option<(&Value, &Syntax)>,
-        item: &Item,
-    ) -> Option<Vec<ArgTree>> {
-        if !compiling() {
-            return None;
-        }
-        modifier_arguments(argument.map(|(value, _)| value), item)
-    }
 
     /// Makes a call through compiled code, when it can take it. The outer
     /// `None` leaves the call to the interpreter; the inner one is a call that
@@ -544,15 +536,13 @@ impl MacroExpander {
     pub(super) fn record_modifier_call(
         &mut self,
         definition: &MacroDefinition,
-        argument: Option<(&Value, &Syntax)>,
-        item: &Item,
+        arguments: Option<Vec<ArgTree>>,
         call_span: &Span,
     ) -> Option<usize> {
         if !recording() {
             return None;
         }
-        let arguments = modifier_arguments(argument.map(|(value, _)| value), item)?;
-        self.record_trees(definition, arguments, call_span)
+        self.record_trees(definition, arguments?, call_span)
     }
 
     fn record_trees(
@@ -592,13 +582,16 @@ impl MacroExpander {
     }
 }
 
+/// `trees`, when compiled code makes calls.
+pub(super) fn when_compiling(trees: Option<Vec<ArgTree>>) -> Option<Vec<ArgTree>> {
+    trees.filter(|_| compiling())
+}
+
 /// A modifier call's trees: its argument, when it has one, and the item. The
 /// argument is the whole `Parenthesized<…>` group, so its tree is a group.
-pub(super) fn modifier_arguments(argument: Option<&Value>, item: &Item) -> Option<Vec<ArgTree>> {
+pub(super) fn modifier_arguments(argument: Option<ArgTree>, item: &Item) -> Option<Vec<ArgTree>> {
     let mut arguments = Vec::new();
-    if let Some(value) = argument {
-        arguments.push(arg_tree(value)?);
-    }
+    arguments.extend(argument);
     arguments.push(ArgTree::Node(trimmed(&with_docs(item, modified_syntax(item)?))));
     Some(arguments)
 }
@@ -607,7 +600,7 @@ pub(super) fn modifier_arguments(argument: Option<&Value>, item: &Item) -> Optio
 /// front. The parser reads doc comments into the item's docs and leaves them
 /// out of its tokens, so compiled code, which sees only tokens, would lose
 /// them.
-fn with_docs(item: &Item, syntax: Syntax) -> Syntax {
+pub(super) fn with_docs(item: &Item, syntax: Syntax) -> Syntax {
     let docs: &[String] = match item {
         Item::TypeDeclaration(value) => &value.docs,
         Item::MacroDeclaration(value) => &value.docs,
@@ -709,101 +702,6 @@ fn modified_syntax(item: &Item) -> Option<Syntax> {
     Some(syntax)
 }
 
-/// The tree of a value the interpreter binds to a parameter.
-///
-/// A syntax value is a fragment without the trivia around it, except a
-/// delimited one, which is a group around its contents. An option is its value or absent. Sequences, products
-/// and items are lists, and a separated list is a list of its elements, its
-/// separator and its trailing separator, absent when there is none.
-fn arg_tree(value: &Value) -> Option<ArgTree> {
-    Some(match value {
-        Value::Syntax(SyntaxValue::Delimited(delimited)) => {
-            let contents = match &delimited.contents {
-                // One slot is the contents themselves.
-                DelimitedValueContents::Slotted(values) if values.len() == 1 => {
-                    arg_tree(&values[0].1)?
-                }
-                DelimitedValueContents::Slotted(values) | DelimitedValueContents::Product(values) => {
-                    ArgTree::List(values.iter().map(|(_, value)| arg_tree(value)).collect::<Option<_>>()?)
-                }
-                DelimitedValueContents::Sequence(values) => {
-                    ArgTree::List(values.iter().map(arg_tree).collect::<Option<_>>()?)
-                }
-                DelimitedValueContents::Separated {
-                    elements,
-                    separator,
-                    trailing,
-                } => separated_tree(elements, separator, *trailing)?,
-            };
-            ArgTree::Group(trimmed(&delimited.syntax), Box::new(contents))
-        }
-        Value::Syntax(SyntaxValue::Items(items)) => ArgTree::List(
-            items
-                .iter()
-                .map(|item| {
-                    ArgTree::Node(trimmed(&with_docs(
-                        item,
-                        super::syntax_ops::item_syntax(item).clone(),
-                    )))
-                })
-                .collect(),
-        ),
-        // A doc comment is a modifier with no tokens of its own, and a
-        // visibility's syntax need not spell it, so both are written out.
-        Value::Syntax(SyntaxValue::Modifier(modifier)) if modifier.invocation.doc.is_some() => {
-            let doc = modifier.invocation.doc.as_deref().unwrap_or_default();
-            ArgTree::Node(written(&format!("///{doc}\n")))
-        }
-        Value::Syntax(SyntaxValue::Visibility(visibility)) => ArgTree::Node(written(match visibility.kind {
-            staple_syntax::VisibilityKind::Public => "pub",
-            staple_syntax::VisibilityKind::Package => "pub(package)",
-            staple_syntax::VisibilityKind::Private => "",
-        })),
-        Value::Syntax(value) => ArgTree::Node(trimmed(value.syntax()?)),
-        Value::Nominal(name, _) if name == "None" => ArgTree::Absent,
-        Value::Nominal(name, value) if name == "Some" => arg_tree(value)?,
-        Value::Nominal(name, value) if name == "AliasBody" => {
-            let Value::Syntax(ty) = value.as_ref() else {
-                return None;
-            };
-            ArgTree::Node(written(&format!("= {}", ty.syntax()?.text())))
-        }
-        Value::Nominal(name, value) if name == "WrapperBody" || name == "FromBody" => {
-            let keyword = if name == "WrapperBody" { "wrap" } else { "from" };
-            let Value::Product(fields, _) = value.as_ref() else {
-                return None;
-            };
-            let mut elements = fields.iter();
-            let (_, Value::Syntax(SyntaxValue::Visibility(vis))) = elements.next()? else {
-                return None;
-            };
-            let (_, Value::Syntax(ty)) = elements.next()? else {
-                return None;
-            };
-            let vis_text = match vis.kind {
-                staple_syntax::VisibilityKind::Public => "pub ",
-                staple_syntax::VisibilityKind::Package => "pub(package) ",
-                staple_syntax::VisibilityKind::Private => "",
-            };
-            let ty_text = ty.syntax()?.text();
-            ArgTree::Node(written(&format!("{keyword} {vis_text}{ty_text}")))
-        }
-        Value::Nominal(name, _) if name == "OpaqueBody" => ArgTree::Node(written("opaque")),
-        Value::Sequence(values) => {
-            ArgTree::List(values.iter().map(arg_tree).collect::<Option<_>>()?)
-        }
-        Value::Product(values, _) => {
-            ArgTree::List(values.iter().map(|(_, value)| arg_tree(value)).collect::<Option<_>>()?)
-        }
-        Value::Separated {
-            elements,
-            separator,
-            trailing,
-        } => separated_tree(elements, separator, *trailing)?,
-        _ => return None,
-    })
-}
-
 /// The marks of the quotations one call made, from the result's tokens.
 ///
 /// A quotation stamps every token it writes, and the identifiers and
@@ -849,13 +747,13 @@ pub(super) fn quotation_marks(value: &SyntaxValue, marks: std::ops::Range<u64>) 
 }
 
 /// A fragment of new tokens, for a value no source spells.
-fn written(text: &str) -> Syntax {
+pub(super) fn written(text: &str) -> Syntax {
     super::syntax_ops::syntax_from_text(text, &mut 0)
 }
 
 /// A fragment without the trivia around it, which separates an argument from
 /// what is next to it rather than belonging to it.
-fn trimmed(syntax: &Syntax) -> Syntax {
+pub(super) fn trimmed(syntax: &Syntax) -> Syntax {
     let tokens = syntax.tokens();
     let Some(first) = tokens.iter().position(|token| !token.kind.is_trivia()) else {
         return syntax.clone();
@@ -873,20 +771,6 @@ fn trimmed(syntax: &Syntax) -> Syntax {
         return syntax.clone();
     }
     super::syntax_ops::syntax_slice(syntax, first, last + 1)
-}
-
-fn separated_tree(elements: &[Value], separator: &Value, trailing: bool) -> Option<ArgTree> {
-    let separator = arg_tree(separator)?;
-    let trailing = if trailing {
-        separator.clone()
-    } else {
-        ArgTree::Absent
-    };
-    Some(ArgTree::List(vec![
-        ArgTree::List(elements.iter().map(arg_tree).collect::<Option<_>>()?),
-        separator,
-        trailing,
-    ]))
 }
 
 /// Reads a compiled macro's result by its declared category, with fresh ids.
@@ -971,4 +855,5 @@ mod tests {
         assert!(read(MetaType::Sequence(Box::new(MetaType::Item)), "type =").is_err());
     }
 }
+
 

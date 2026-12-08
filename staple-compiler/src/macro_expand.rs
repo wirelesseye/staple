@@ -6,6 +6,8 @@ use std::{
 };
 
 pub(crate) mod check_program;
+use crate::macro_runtime::args::ArgTree;
+mod arg_trees;
 mod closure;
 pub(crate) mod compiled_call;
 mod constants;
@@ -132,11 +134,20 @@ struct MacroDefinition {
 
 #[derive(Clone)]
 enum MacroArgument {
-    Parsed(Value),
+    /// An optional parameter's argument, or `None` when it matched nothing.
+    Optional(Option<Expression>),
     Expression(Expression),
     Visibility(VisibilitySyntax),
     Metadata(MacroCallMetadata),
     Sequence(Vec<Expression>),
+}
+
+/// A modifier's explicit argument: the value the interpreter binds, and the
+/// tree templates and compiled code take, when one could be built.
+#[derive(Clone)]
+struct MatchedModifierArgument {
+    value: Value,
+    tree: Option<ArgTree>,
 }
 
 #[derive(Clone)]
@@ -5799,7 +5810,6 @@ impl MacroExpander {
             module,
             &definition,
             argument,
-            invocation.argument.as_ref().map(|argument| &argument.syntax),
             current,
             invocation.syntax.span.clone(),
         );
@@ -5883,7 +5893,7 @@ impl MacroExpander {
         &mut self,
         module: ModuleId,
         invocation: &ModifierInvocation,
-    ) -> Option<(MacroDefinition, Option<Value>)> {
+    ) -> Option<(MacroDefinition, Option<MatchedModifierArgument>)> {
         let Some(keys) = self.resolve_modifier(module, invocation) else {
             let context = invocation
                 .syntax
@@ -5972,12 +5982,10 @@ impl MacroExpander {
             (Some(argument), [leading, MetaType::Item]) => {
                 let expected = modifier_argument_meta_type(leading)
                     .expect("selected modifier signature must match its invocation");
+                let tree = arg_trees::modifier_argument_tree(expected, argument);
                 let contents = self.modifier_argument_value(expected, argument)?;
-                Some(modifier_argument_group(
-                    contents,
-                    argument,
-                    &mut self.next_syntax_id,
-                ))
+                let value = modifier_argument_group(contents, argument, &mut self.next_syntax_id);
+                Some(MatchedModifierArgument { value, tree })
             }
             (None, [MetaType::Item]) => None,
             _ => unreachable!("selected modifier signature must match its invocation"),
@@ -5997,8 +6005,7 @@ impl MacroExpander {
         &mut self,
         module: ModuleId,
         definition: &MacroDefinition,
-        argument: Option<Value>,
-        argument_syntax: Option<&Syntax>,
+        argument: Option<MatchedModifierArgument>,
         item: Item,
         call_span: Span,
     ) -> Option<Vec<Item>> {
@@ -6012,23 +6019,26 @@ impl MacroExpander {
         if !self.check_before_running(definition) {
             return None;
         }
-        let recorded = self.record_modifier_call(
-            definition,
-            argument.as_ref().zip(argument_syntax),
-            &item,
-            &call_span,
-        );
+        let trees = match &argument {
+            Some(MatchedModifierArgument { tree: None, .. }) => None,
+            argument => compiled_call::modifier_arguments(
+                argument.as_ref().and_then(|argument| argument.tree.clone()),
+                &item,
+            ),
+        };
+        let argument = argument.map(|argument| argument.value);
+        let recorded = self.record_modifier_call(definition, trees.clone(), &call_span);
         self.invocation_spans.push(call_span.clone());
         self.running_macros.push(definition.declaration.syntax.id);
         let compiled = if definition.is_template && compiled_call::strict_compiled_mode() {
             None
         } else {
-            self.modifier_trees(argument.as_ref().zip(argument_syntax), &item)
+            compiled_call::when_compiling(trees.clone())
                 .and_then(|arguments| self.call_compiled(definition, arguments, &call_span))
         };
         let result = match compiled {
             Some(value) => value.and_then(|value| self.modifier_items(module, definition, Value::Syntax(value))),
-            None => self.invoke_modifier_inner(module, definition, argument, item, call_span),
+            None => self.invoke_modifier_inner(module, definition, argument, trees, item, call_span),
         };
         self.running_macros.pop();
         self.invocation_spans.pop();
@@ -6058,6 +6068,7 @@ impl MacroExpander {
         module: ModuleId,
         definition: &MacroDefinition,
         argument: Option<Value>,
+        trees: Option<Vec<ArgTree>>,
         item: Item,
         call_span: Span,
     ) -> Option<Vec<Item>> {
@@ -6065,7 +6076,7 @@ impl MacroExpander {
             unreachable!("compiler-provided macros cannot be modifiers")
         };
         let evaluated = if definition.is_template {
-            compiled_call::modifier_arguments(argument.as_ref(), &item).and_then(|trees| {
+            trees.and_then(|trees| {
                 self.instantiate_template(definition, &definition.parameters, trees, Some(&item))
                     .map(|value| value.map(Value::Syntax))
             })
@@ -7422,7 +7433,17 @@ impl MacroExpander {
         argument: MacroArgument,
     ) -> Option<Value> {
         match argument {
-            MacroArgument::Parsed(argument) => Some(argument),
+            MacroArgument::Optional(None) => Some(Value::Nominal(
+                "None".into(),
+                Box::new(Value::Product(vec![].into(), false)),
+            )),
+            MacroArgument::Optional(Some(argument)) => {
+                let MetaType::Optional(element) = expected else {
+                    return None;
+                };
+                let value = match_syntax_fragment(element, argument.syntax(), &mut 0)?;
+                Some(Value::Nominal("Some".into(), Box::new(value)))
+            }
             // A product parameter receives a parenthesized, comma-separated
             // argument as a product of syntax.
             MacroArgument::Expression(argument) if matches!(expected, MetaType::Product(_)) => {
@@ -11339,28 +11360,10 @@ fn delimiter_argument_value(
     let tokens = syntax.tokens();
     let first = tokens.iter().position(|token| !token.kind.is_trivia())?;
     let last = tokens.iter().rposition(|token| !token.kind.is_trivia())?;
-    let kind = if *expected_kind == DelimiterKind::Angled {
-        if tokens[first].text != "<" || matching_angle_close(tokens, first) != Some(last) {
-            return None;
-        }
-        DelimiterKind::Angled
-    } else {
-        match (tokens[first].kind, tokens[last].kind) {
-            (staple_syntax::TokenKind::LParen, staple_syntax::TokenKind::RParen) => {
-                DelimiterKind::Parenthesized
-            }
-            (staple_syntax::TokenKind::LBracket, staple_syntax::TokenKind::RBracket) => {
-                DelimiterKind::Bracketed
-            }
-            (staple_syntax::TokenKind::LBrace, staple_syntax::TokenKind::RBrace) => {
-                DelimiterKind::Braced
-            }
-            _ => return None,
-        }
-    };
-    if kind != *expected_kind {
+    if !delimiter_kind_matches(*expected_kind, tokens, first, last) {
         return None;
     }
+    let kind = *expected_kind;
     let contents = match expected_contents {
         DelimitedMetaContents::Slotted(elements) if elements.as_slice() == [MetaType::Syntax] => {
             Some(DelimitedValueContents::Slotted(vec![(
@@ -11401,6 +11404,32 @@ fn delimiter_argument_value(
         generated: Vec::new(),
         expression,
     }))
+}
+
+/// Whether the tokens `first` and `last` delimit a group of the kind
+/// `expected`.
+fn delimiter_kind_matches(
+    expected: DelimiterKind,
+    tokens: &[staple_syntax::SyntaxToken],
+    first: usize,
+    last: usize,
+) -> bool {
+    if expected == DelimiterKind::Angled {
+        return tokens[first].text == "<" && matching_angle_close(tokens, first) == Some(last);
+    }
+    let kind = match (tokens[first].kind, tokens[last].kind) {
+        (staple_syntax::TokenKind::LParen, staple_syntax::TokenKind::RParen) => {
+            DelimiterKind::Parenthesized
+        }
+        (staple_syntax::TokenKind::LBracket, staple_syntax::TokenKind::RBracket) => {
+            DelimiterKind::Bracketed
+        }
+        (staple_syntax::TokenKind::LBrace, staple_syntax::TokenKind::RBrace) => {
+            DelimiterKind::Braced
+        }
+        _ => return false,
+    };
+    kind == expected
 }
 
 fn match_separated_contents(
@@ -11788,17 +11817,27 @@ fn match_syntax_fragment(
             let body = staple_syntax::parse_type_body_fragment(syntax, next_syntax_id).ok()?;
             return Some(type_body_value(&body));
         }
+        MetaType::Delimited(_, _) => {
+            return delimiter_argument_value(expected, syntax, next_syntax_id).map(Value::Syntax);
+        }
         _ => {}
     }
+    match_syntax_leaf(expected, syntax, next_syntax_id).map(Value::Syntax)
+}
+
+/// Matches `syntax` against a category that is one fragment, not a product,
+/// sequence, option or delimited group.
+fn match_syntax_leaf(
+    expected: &MetaType,
+    syntax: &Syntax,
+    next_syntax_id: &mut usize,
+) -> Option<SyntaxValue> {
     let expression = || {
         let mut ids = *next_syntax_id;
         let value = staple_syntax::parse_expression_fragment(syntax, &mut ids).ok()?;
         Some((value, ids))
     };
     let syntax_value = match expected {
-        MetaType::Delimited(_, _) => {
-            return delimiter_argument_value(expected, syntax, next_syntax_id).map(Value::Syntax);
-        }
         MetaType::Ident(spelling) => {
             let mut tokens = syntax
                 .tokens()
@@ -11916,7 +11955,8 @@ fn match_syntax_fragment(
         | MetaType::Product(_)
         | MetaType::Optional(_)
         | MetaType::Nominal(_, _)
-        | MetaType::Sequence(_) => unreachable!(),
+        | MetaType::Sequence(_)
+        | MetaType::Delimited(_, _) => unreachable!("structured syntax is matched as a whole"),
         MetaType::TypeBody | MetaType::TypeParameter | MetaType::TypeParameters => {
             unreachable!("declaration syntax is matched before expression parsing")
         }
@@ -11925,7 +11965,7 @@ fn match_syntax_fragment(
         // they have no syntax to parse.
         MetaType::ResourceDependency | MetaType::ProductTypeField => return None,
     };
-    Some(Value::Syntax(syntax_value))
+    Some(syntax_value)
 }
 
 /// Whether a parsed type belongs to the `Type` subcategory `expected`.
@@ -12121,12 +12161,8 @@ fn match_macro_parameter_suffix(
             let checkpoint = matched.len();
             let effective_checkpoint = effective.len();
             if let Some(argument) = arguments.get(argument_index) {
-                let mut ids = 0;
-                if let Some(value) = match_syntax_fragment(element, argument.syntax(), &mut ids) {
-                    matched.push(MacroArgument::Parsed(Value::Nominal(
-                        "Some".into(),
-                        Box::new(value),
-                    )));
+                if match_syntax_fragment(element, argument.syntax(), &mut 0).is_some() {
+                    matched.push(MacroArgument::Optional(Some((*argument).clone())));
                     effective.push(((**element).clone(), false));
                     if let Some(consumed) = match_macro_parameter_suffix(
                         rest,
@@ -12141,10 +12177,7 @@ fn match_macro_parameter_suffix(
                     effective.truncate(effective_checkpoint);
                 }
             }
-            matched.push(MacroArgument::Parsed(Value::Nominal(
-                "None".into(),
-                Box::new(Value::Product(vec![].into(), false)),
-            )));
+            matched.push(MacroArgument::Optional(None));
             let result =
                 match_macro_parameter_suffix(rest, arguments, argument_index, matched, effective);
             if result.is_none() {
