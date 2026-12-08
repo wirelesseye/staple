@@ -412,7 +412,7 @@ the standard library and the examples.
 | 1. A clean baseline | done | | `verify.sh full` at `74d2fd72` (only plans changed since `7f47910e`): workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 232/232, closure check clean, engines 45/45 on the standard library and 2087/2134 elsewhere. New compiled expansion baseline in `target/verify/expansion-base`; the Phase 5 one is kept as `target/verify/expansion-base-phase5`. Line counts and test times under Measurements; the static-check-only list and the memory finding under Findings. |
 | 2. Templates without the evaluator | done | | Templates fill their quotation with `fill_quote` and read the result by the declared category, as compiled calls do. `verify.sh quick --only '^fixtures/'`: workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 231/232 (the one difference is a rendering artifact), closure check clean, engines 11/11. Template-only checks were dropped in favour of the compiled rules, and five tests changed; see Findings. |
 | 3. Argument matching produces `ArgTree`s | done | | Templates, compiled calls and modifiers take `ArgTree`s built from the matched syntax (`8337f1d2`); a temporary check compared them with the old trees on every call in a `verify.sh quick` run and found no difference. A call names its overload by module, name and index (`146103f4`). `verify.sh full`: workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 231/232 (the `conversions_as` rendering artifact from task 2), closure check clean, engines 45/45 on the standard library and 2085/2132 elsewhere (the same 47 mismatches as task 1, with two fewer inputs). `macro_argument_value` stays for the interpreter; see Findings. |
-| 4. Unused code and hover types | done | | At the end of expansion, the root package's macros, compile-time helpers and `Parse` impls that no closure or constant library checked are type-checked in one check program, cached by fingerprint; analysis leaves it pending, and the language server runs it in the background. Hovers in compile-time code show the binding types the check programs found. Tests cover an unused macro, helper and `Parse` impl, a warm build that checks nothing, and a hover in a macro body. `verify.sh quick`: workspace tests 2459 passed and 3 failed, macro-library tests 43 passed and 3 failed, expansion gate 231/232 (the `conversions_as` rendering artifact), closure check clean. Five of the six failures were test sources with latent errors, or counts that included the new sidecar; fixed, they pass when rerun. The sixth, a template in a block-scoped module, is ignored until block-scoped modules work in check programs; see Findings. Every static-check-only test from task 1 passes; see Findings. |
+| 4. Unused code and hover types | done | | At the end of expansion, the root package's macros, compile-time helpers and `Parse` impls that no closure or constant library checked are type-checked in one check program, cached by fingerprint; analysis leaves it pending, and the language server runs it in the background. Hovers in compile-time code show the binding types the check programs found. Tests cover an unused macro, helper and `Parse` impl, a warm build that checks nothing, and a hover in a macro body. `verify.sh quick`: workspace tests 2459 passed and 3 failed, macro-library tests 43 passed and 3 failed, expansion gate 231/232 (the `conversions_as` rendering artifact), closure check clean. Five of the six failures were test sources with latent errors, or counts that included the new sidecar; fixed, they pass when rerun. The sixth, a template in a block-scoped module, showed that block-scoped modules couldn't import from `std`; the loader was fixed in a follow-up commit. See Findings. Every static-check-only test from task 1 passes; see Findings. |
 | 5. The language server without the interpreter | not started | | |
 | 6. Remove the engine switch and the comparison tools | not started | | |
 | 7. Delete the interpreter | not started | | |
@@ -630,18 +630,25 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
   `inline_glob_reexports_types_traits_and_macros` in `modules.rs`,
   `track_caller.rs`'s `call_here`, and the unannotated `identity` in
   `compiled_macros.rs`.
-- Macros in block-scoped modules can't be checked or compiled when they need
-  an import, and every macro with a syntax-typed parameter does. Two gaps,
-  both older than task 4:
-  - the loader rejects `use std.syntax.(Expr)` inside a block-scoped module
-    ("could not resolve root-qualified item `std.syntax`");
-  - a macro's check program doesn't see the block module's imports. Neither
-    `use super.Expr` nor a top-level `pub use` reaches it.
-
-  A compiled macro there failed the same way before. A template escaped only
-  because nothing checked it. `block_scoped_submodule_macros_are_reachable_within_their_block`
-  is ignored, with the import written as it should work. Both gaps must be
-  fixed before task 7 deletes the interpreter.
+- A block-scoped module couldn't import from `std`. The loader never visited
+  block modules' imports, and the parent's scan for root-qualified names read
+  the module's `use std.…` as a reference and failed ("could not resolve
+  root-qualified item `std.syntax`"). Every macro with a syntax-typed
+  parameter needs such an import, so macros in block-scoped modules couldn't
+  be compiled; a template escaped only because nothing checked it. Fixed
+  after task 4's commit: `load_imports` visits every child module, and the
+  root scan skips `use` declarations and modules nested in blocks, as it does
+  top-level ones. `block_scoped_submodule_macros_are_reachable_within_their_block`
+  is no longer ignored, and covers a compiled macro as well as a template.
+  `verify.sh quick` with the fix: workspace tests 2463 passed, macro-library
+  tests 46 passed, expansion gate 229/232; `stdlib/fs.sta` and
+  `stdlib/rand.sta` timed out under load, and a capture run alone gives
+  231/232 (only `conversions_as`).
+- The compiled engine rejects a qualified macro call nested in another
+  macro's argument, as in `inner.reveal (inner.echo 42)`: "the macro produced
+  `(inner.echo 42)`, which is not `SyntaxNode` syntax". The interpreter
+  accepts it, and the unqualified form works under both. It is unrelated to
+  block modules and must be fixed before task 7.
 - The check's result is a mark file beside the libraries,
   `check-<package>-<fingerprint>.checked`, whose contents are the binding
   types. Libraries keep theirs in a `.types` sidecar, which pruning removes

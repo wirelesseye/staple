@@ -660,7 +660,27 @@ fn block_scoped_submodules_are_reachable_within_their_block() {
 }
 
 #[test]
-#[ignore = "a block-scoped module cannot import from `std`, and a macro's check program does not see a block-scoped module's imports"]
+fn block_scoped_submodules_import_from_the_standard_library() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.sta",
+        concat!(
+            "let result = {\n",
+            "    mod inner {\n",
+            "        use std.option.(Option)\n",
+            "        pub def wrap = (value: I32) => Option<I32> :: Some value\n",
+            "    }\n",
+            "    inner.wrap 42\n",
+            "}\n",
+        ),
+    );
+
+    fixture
+        .compile()
+        .expect("a block-scoped submodule should import from the standard library");
+}
+
+#[test]
 fn block_scoped_submodule_macros_are_reachable_within_their_block() {
     let fixture = Fixture::new();
     fixture.write(
@@ -670,8 +690,9 @@ fn block_scoped_submodule_macros_are_reachable_within_their_block() {
             "    mod inner {\n",
             "        use std.syntax.(Expr)\n",
             "        pub macro reveal = move value: Expr => value\n",
+            "        pub macro computed = move value: Expr => { let same = value; same }\n",
             "    }\n",
-            "    inner.reveal 42\n",
+            "    inner.reveal 40 + inner.computed 2\n",
             "}\n",
         ),
     );

@@ -1949,11 +1949,12 @@ impl ProgramLoader {
             .values()
             .copied()
             .collect::<Vec<_>>();
-        // Companion blocks are not reachable by name.
+        // Companion blocks and modules declared in a block are not reachable
+        // by name.
         children.extend(
             self.modules
                 .iter()
-                .filter(|child| child.companion && child.parent == Some(module))
+                .filter(|child| child.parent == Some(module))
                 .map(|child| child.id)
                 .filter(|child| !self.children[module.0].values().any(|named| named == child)),
         );
@@ -2016,6 +2017,14 @@ impl ProgramLoader {
         for item in &self.modules[module.0].syntax.items {
             root_scan_ignored_ranges(item, &mut ignored);
         }
+        // Imports in a block are resolved as imports, and a module declared
+        // in a block is scanned as a module of its own.
+        let mut block_uses = Vec::new();
+        find_block_use_declarations(&self.modules[module.0].syntax.items, &mut block_uses);
+        ignored.extend(block_uses.iter().map(|declaration| declaration.syntax.span.to_range()));
+        let mut block_modules = Vec::new();
+        find_block_submodules(&self.modules[module.0].syntax.items, &mut block_modules);
+        ignored.extend(block_modules.iter().map(|declaration| declaration.syntax.span.to_range()));
         let tokens = self.modules[module.0]
             .syntax
             .syntax
