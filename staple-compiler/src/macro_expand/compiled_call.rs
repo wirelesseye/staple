@@ -316,7 +316,7 @@ pub fn prebuild_package_library(program: &Program) -> Result<(), Vec<Diagnostic>
 
 /// What a macro produced, as the expander places it.
 #[derive(Clone)]
-pub(crate) struct ExpandedSyntax(SyntaxValue);
+pub(crate) struct ExpandedSyntax(pub(super) SyntaxValue);
 
 impl ExpandedSyntax {
     /// The kind of syntax, as diagnostics name it.
@@ -388,7 +388,7 @@ impl MacroExpander {
         self.record_trees(definition, arguments, call_span)
     }
 
-    fn argument_trees(
+    pub(super) fn argument_trees(
         &mut self,
         definition: &MacroDefinition,
         arguments: &[MacroArgument],
@@ -421,7 +421,7 @@ impl MacroExpander {
         if !compiling() {
             return None;
         }
-        modifier_arguments(argument, item)
+        modifier_arguments(argument.map(|(value, _)| value), item)
     }
 
     /// Makes a call through compiled code, when it can take it. The outer
@@ -551,7 +551,7 @@ impl MacroExpander {
         if !recording() {
             return None;
         }
-        let arguments = modifier_arguments(argument, item)?;
+        let arguments = modifier_arguments(argument.map(|(value, _)| value), item)?;
         self.record_trees(definition, arguments, call_span)
     }
 
@@ -594,9 +594,9 @@ impl MacroExpander {
 
 /// A modifier call's trees: its argument, when it has one, and the item. The
 /// argument is the whole `Parenthesized<…>` group, so its tree is a group.
-fn modifier_arguments(argument: Option<(&Value, &Syntax)>, item: &Item) -> Option<Vec<ArgTree>> {
+pub(super) fn modifier_arguments(argument: Option<&Value>, item: &Item) -> Option<Vec<ArgTree>> {
     let mut arguments = Vec::new();
-    if let Some((value, _)) = argument {
+    if let Some(value) = argument {
         arguments.push(arg_tree(value)?);
     }
     arguments.push(ArgTree::Node(trimmed(&with_docs(item, modified_syntax(item)?))));
@@ -811,7 +811,7 @@ fn arg_tree(value: &Value) -> Option<ArgTree> {
 /// quotation writes keywords and punctuation, so a mark one of those carries
 /// is a quotation's. The interpreter splices a constructed identifier without
 /// renaming it.
-fn quotation_marks(value: &SyntaxValue, marks: std::ops::Range<u64>) -> HashSet<u64> {
+pub(super) fn quotation_marks(value: &SyntaxValue, marks: std::ops::Range<u64>) -> HashSet<u64> {
     let mut quoted = HashSet::new();
     let mut add = |syntax: &Syntax| {
         quoted.extend(

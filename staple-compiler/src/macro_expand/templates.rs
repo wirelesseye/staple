@@ -1,6 +1,8 @@
 //! Template macros: overloads whose body only fills in a quotation or returns
 //! a parameter, so they can be instantiated without evaluating anything else.
 use super::*;
+use crate::macro_runtime::args::ArgTree;
+use compiled_call::ExpandedSyntax;
 
 /// The parts of a template overload's curried body.
 pub(super) struct TemplateParts<'a> {
@@ -76,25 +78,38 @@ fn collect_parameter_names(pattern: &Pattern, names: &mut HashSet<String>) -> bo
 }
 
 impl MacroExpander {
-    /// Instantiates a template overload for `arguments` (already converted to
-    /// values, one per curried parameter) by evaluating only its quotation in
-    /// an environment of the bound parameters. `None` means the overload is
-    /// not applicable to this call shape and the general path must run.
+    /// Instantiates a template overload for `arguments`, one matched tree per
+    /// curried parameter, by filling its quotation with their syntax. The
+    /// result is read by the macro's declared category, as a compiled call's
+    /// is. `None` means the overload is not applicable to this call shape and
+    /// the general path must run.
+    ///
+    /// A modifier passes the `item` it modifies. A template that returns that
+    /// item gives it back as it is, with what earlier modifiers recorded on it.
     pub(super) fn instantiate_template(
         &mut self,
         definition: &MacroDefinition,
-        arguments: Vec<Value>,
-    ) -> Option<Option<Value>> {
+        parameters: &[MetaType],
+        arguments: Vec<ArgTree>,
+        item: Option<&Item>,
+    ) -> Option<Option<SyntaxValue>> {
         let MacroKind::User(value) = &definition.kind else {
             return None;
         };
         let parts = template_parts(value)?;
-        if parts.parameters.len() != arguments.len() {
+        if parts.parameters.len() != arguments.len() || parameters.len() != arguments.len() {
             return None;
         }
-        let mut environment = Environment::new();
-        for (pattern, argument) in parts.parameters.iter().zip(arguments) {
-            if !bind_pattern(pattern, argument, &mut environment) {
+        if let Some(item) = item
+            && let Some(Pattern::Binding(last)) = parts.parameters.last()
+            && let Expression::Name(name) = parts.body
+            && name.name == last.name
+        {
+            return Some(Some(SyntaxValue::Item(Box::new(item.clone()))));
+        }
+        let mut bound = HashMap::new();
+        for ((pattern, expected), argument) in parts.parameters.iter().zip(parameters).zip(&arguments) {
+            if !bind_tree(pattern, expected, argument, &mut bound) {
                 self.diagnostics.push(Diagnostic::new(
                     definition.declaration.syntax.span.clone(),
                     "compile-time function argument does not match its parameter",
@@ -102,15 +117,202 @@ impl MacroExpander {
                 return Some(None);
             }
         }
-        let previous_context = if quote_result_type(&definition.result) {
-            self.quote_context.replace(definition.result.clone())
-        } else {
-            self.quote_context.take()
+        let first_mark = self.next_mark;
+        let Some(syntax) = self.fill_template_body(definition, parts.body, &bound) else {
+            return Some(None);
         };
-        let result = self.eval_expression(definition.key.module, parts.body, &mut environment);
-        self.quote_context = previous_context;
-        Some(result)
+        let mut value = match compiled_call::compiled_result(&definition.result, syntax, &mut self.next_syntax_id) {
+            Ok(ExpandedSyntax(value)) => value,
+            Err(message) => {
+                self.diagnostics
+                    .push(Diagnostic::new(parts.body.syntax().span.clone(), message));
+                return Some(None);
+            }
+        };
+        // The names the quotation binds take its mark, and each node resolves
+        // where its tokens were written, as a compiled call's result does.
+        let marks = Marks::Quoted(compiled_call::quotation_marks(&value, first_mark..self.next_mark));
+        let mark = self.next_mark;
+        alpha_rename_value(&mut value, &marks);
+        self.freshen_by_tokens(&mut value, definition.key.module, mark);
+        Some(Some(value))
     }
+
+    /// The tokens of a template's body: its quotation filled with the bound
+    /// parameters, or the one parameter it returns.
+    fn fill_template_body(
+        &mut self,
+        definition: &MacroDefinition,
+        body: &Expression,
+        bound: &HashMap<String, Vec<Syntax>>,
+    ) -> Option<Syntax> {
+        let module = definition.key.module;
+        let mut context = None;
+        let mut tail = body;
+        while let Expression::TypeAscription(ascription) = tail {
+            if let Expression::Quote(quote) = ascription.value.as_ref()
+                && quote.kind == staple_syntax::QuoteKind::ParseQuote
+            {
+                context = Some(ascription.ty.clone());
+            }
+            tail = &ascription.value;
+        }
+        let quote = match tail {
+            Expression::Quote(quote) => quote,
+            Expression::Name(name) => {
+                let Some(fragments) = bound.get(&name.name) else {
+                    self.diagnostics.push(Diagnostic::new(
+                        name.syntax.span.clone(),
+                        format!("`{}` does not contain syntax", name.name),
+                    ));
+                    return None;
+                };
+                return Some(joined_syntax(fragments, &name.syntax));
+            }
+            _ => unreachable!("a template's body is a quotation or a parameter"),
+        };
+        let expected = match quote.kind {
+            staple_syntax::QuoteKind::Quote => MetaType::Syntax,
+            staple_syntax::QuoteKind::ParseQuote => match context {
+                Some(ty) => {
+                    let expected = meta_type(&ty)?;
+                    if !quote_result_type(&expected) {
+                        self.diagnostics.push(Diagnostic::new(
+                            ty.syntax().span.clone(),
+                            format!(
+                                "{} is not a supported `parse_quote` context",
+                                format_meta_type(&expected)
+                            ),
+                        ));
+                        return None;
+                    }
+                    expected
+                }
+                None if quote_result_type(&definition.result) => definition.result.clone(),
+                None => {
+                    self.diagnostics
+                        .push(Diagnostic::new(quote.syntax.span.clone(), NO_PARSE_QUOTE_CONTEXT));
+                    return None;
+                }
+            },
+        };
+        self.resolve_quote_macro(module, quote)?;
+        let mark = self.next_mark;
+        self.next_mark += 1;
+        let id = self.fresh_id();
+        let diagnostics = &mut self.diagnostics;
+        let filled = fill_quote(&quote.contents, module.0, mark, id, |name, output| {
+            let Some(fragments) = bound.get(name) else {
+                diagnostics.push(Diagnostic::new(
+                    quote.contents.span.clone(),
+                    format!("unknown syntax splice `${name}`"),
+                ));
+                return Err(());
+            };
+            for fragment in fragments {
+                append_syntax_tokens(output, fragment, root_hygiene(fragment));
+            }
+            Ok(())
+        })
+        .ok()?;
+        // `parse_quote` reads its tokens as the category its context names.
+        if expected != MetaType::Syntax
+            && expected != definition.result
+            && compiled_call::compiled_result(&expected, filled.clone(), &mut self.next_syntax_id).is_err()
+        {
+            self.diagnostics.push(Diagnostic::new(
+                quote.contents.span.clone(),
+                format!("quotation cannot be interpreted as {}", format_meta_type(&expected)),
+            ));
+            return None;
+        }
+        Some(filled)
+    }
+}
+
+/// Binds the names `pattern` introduces to the fragments `argument` splices.
+/// A sequence splices its elements side by side, and a delimited group its
+/// whole source.
+fn bind_tree(
+    pattern: &Pattern,
+    expected: &MetaType,
+    argument: &ArgTree,
+    bound: &mut HashMap<String, Vec<Syntax>>,
+) -> bool {
+    match pattern {
+        Pattern::Binding(binding) => match splice_fragments(argument) {
+            Some(fragments) => {
+                bound.insert(binding.name.clone(), fragments);
+                true
+            }
+            // A value that splices nothing, such as an absent option, can
+            // still be bound; splicing it is reported.
+            None => true,
+        },
+        Pattern::Wildcard(_) => true,
+        Pattern::Product(product) => {
+            let fields = match argument {
+                ArgTree::List(fields) => fields,
+                ArgTree::Group(_, contents) => match contents.as_ref() {
+                    ArgTree::List(fields) => fields,
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            let types = match expected {
+                MetaType::Product(types) | MetaType::SlottedProduct(types) => types.clone(),
+                MetaType::Delimited(_, _) => vec![MetaType::Syntax; fields.len()],
+                _ => return false,
+            };
+            product.elements.len() == fields.len()
+                && types.len() == fields.len()
+                && product
+                    .elements
+                    .iter()
+                    .zip(&types)
+                    .zip(fields)
+                    .all(|((element, expected), field)| bind_tree(element, expected, field, bound))
+        }
+        _ => false,
+    }
+}
+
+/// The fragments splicing `argument` appends, in order.
+fn splice_fragments(argument: &ArgTree) -> Option<Vec<Syntax>> {
+    match argument {
+        ArgTree::Node(syntax) | ArgTree::Group(syntax, _) => Some(vec![syntax.clone()]),
+        ArgTree::List(elements) => {
+            let mut fragments = Vec::new();
+            for element in elements {
+                fragments.extend(splice_fragments(element)?);
+            }
+            Some(fragments)
+        }
+        ArgTree::Absent => None,
+    }
+}
+
+/// The syntax of a parameter a template returns as it is: its one fragment,
+/// or its fragments side by side.
+fn joined_syntax(fragments: &[Syntax], like: &Syntax) -> Syntax {
+    if let [fragment] = fragments {
+        return fragment.clone();
+    }
+    let mut tokens = Vec::new();
+    for fragment in fragments {
+        append_syntax_tokens(&mut tokens, fragment, root_hygiene(fragment));
+    }
+    let length = syntax_ops::number_stream(&mut tokens);
+    let source: Arc<str> = Arc::from(tokens.iter().map(|token| token.text.as_str()).collect::<String>());
+    let mut syntax = fragments.first().unwrap_or(like).clone();
+    syntax.tokens = Arc::from(tokens);
+    syntax.token_range = 0..syntax.tokens.len();
+    syntax.span = Span::User {
+        source: Some(source),
+        range: 0..length,
+        location: None,
+    };
+    syntax
 }
 
 #[cfg(test)]

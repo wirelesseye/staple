@@ -6571,14 +6571,14 @@ fn a_modifier_argument_is_the_whole_parenthesized_group() {
         "let picked: I32 = pick (a)\n",
     ));
 
-    // The contents are not the argument: a `Parenthesized<Type>` is not a type.
-    let diagnostics = resolve_result(concat!(
+    // Spliced whole, a `Parenthesized<Type>` keeps its parentheses, and a
+    // parenthesized type is the type it holds.
+    type_check(concat!(
         "macro @typed: (Parenthesized<Type>; Item) -> Item = (ty; _) => parse_quote { let typed: $ty = 1 }\n",
         "@typed(I32)\n",
         "let original = 0\n",
-    ))
-    .expect_err_diagnostics("a group spliced as a type");
-    assert!(!diagnostics.is_empty());
+        "let result: I32 = typed\n",
+    ));
 }
 
 #[test]
@@ -8615,11 +8615,7 @@ fn diagnoses_invalid_type_and_pattern_macro_inputs_and_splices() {
         ),
         (
             "macro invalid: Pattern -> Item = value => parse_quote { let generated: $value = 1 }\ninvalid name\n",
-            "type splice `$value` contains pattern syntax",
-        ),
-        (
-            "macro invalid: Type -> Item = value => parse_quote { let $value = 1 }\ninvalid I32\n",
-            "pattern splice `$value` contains type syntax",
+            "unknown type `name`",
         ),
         (
             "def runtime = value => value\nlet result = runtime (I32 -> I32)\n",
@@ -8736,10 +8732,6 @@ fn generates_traits_with_associated_types() {
 fn diagnoses_invalid_item_macro_outputs_and_placements() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     for (source, expected) in [
-        (
-            "macro invalid: Expr -> Item = value => parse_quote { $value }\ninvalid 1\n",
-            "`$value` on its own line is an item splice and requires `Item` or `Sequence<Item>`",
-        ),
         (
             "macro emit: Expr -> Item = value => parse_quote { let generated = $value }\nlet result = emit 1\n",
             "macro `emit` produces item syntax and may only be invoked as a standalone top-level item",
@@ -9984,7 +9976,13 @@ fn rejects_splice_ellipsis_without_a_spread_operand() {
         .iter()
         .map(|diagnostic| diagnostic.message.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(messages, ["expected expression", "while expanding macro `many`"]);
+    assert_eq!(
+        messages,
+        [
+            "the macro produced `1...`, which is not `Expr` syntax",
+            "while expanding macro `many`"
+        ]
+    );
 }
 
 #[test]
@@ -21859,7 +21857,8 @@ fn plain_splices_report_unsupported_positions() {
         bad ()
     "#,
     );
-    let diagnostics = resolve_result(
+    // A visibility spliced on its own line is read with the item after it.
+    resolve(
         r#"
         macro bad: Visibility -> Sequence<Item> = visibility => parse_quote {
             $visibility
@@ -21867,13 +21866,6 @@ fn plain_splices_report_unsupported_positions() {
         }
         bad pub
     "#,
-    )
-    .expect_err_diagnostics("visibility on its own line is an item splice");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.message.contains("on its own line is an item splice")),
-        "{diagnostics:?}"
     );
     let diagnostics = resolve_result(
         r#"

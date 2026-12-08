@@ -410,7 +410,7 @@ the standard library and the examples.
 | Task | Status | Commits | Notes |
 |---|---|---|---|
 | 1. A clean baseline | done | | `verify.sh full` at `74d2fd72` (only plans changed since `7f47910e`): workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 232/232, closure check clean, engines 45/45 on the standard library and 2087/2134 elsewhere. New compiled expansion baseline in `target/verify/expansion-base`; the Phase 5 one is kept as `target/verify/expansion-base-phase5`. Line counts and test times under Measurements; the static-check-only list and the memory finding under Findings. |
-| 2. Templates without the evaluator | not started | | |
+| 2. Templates without the evaluator | done | | Templates fill their quotation with `fill_quote` and read the result by the declared category, as compiled calls do. `verify.sh quick --only '^fixtures/'`: workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 231/232 (the one difference is a rendering artifact), closure check clean, engines 11/11. Template-only checks were dropped in favour of the compiled rules, and five tests changed; see Findings. |
 | 3. Argument matching produces `ArgTree`s | not started | | |
 | 4. Unused code and hover types | not started | | |
 | 5. The language server without the interpreter | not started | | |
@@ -512,10 +512,58 @@ must not delete the static check until it does.
 
 ### Task 1: the compiler's memory
 
-Checking `staple-compiler/examples/hello_world.sta` with the release binary
-takes about 63 s and peaks at 4.4–4.8 GB of resident memory, cold or warm
-cache, with or without the switch. A workspace test run with the default
-thread count starts one such compile per core, which on a 16 GB machine
-exhausted swap and hung the system. Run the tests with fewer threads
-(`--test-threads=2` was safe) until this is fixed. Where the time and memory
-go has not been measured; measure both again after tasks 4 and 7.
+Corrected in task 2: the first measurement's "warm" run used a cache another
+binary had filled, and the CLI keys its macro cache on the executable's hash.
+
+- With a cold macro cache, checking `staple-compiler/examples/hello_world.sta`
+  builds the standard library's compiled macros: 13 closure libraries in 40 s
+  (five of them for `if`, one per overload that isn't a template, and
+  `typegroup` the slowest), then the package library, 60 s in all. Resident
+  memory reaches 1.7 GB after loading the standard library, 3.2 GB during the
+  `typegroup` library and 4.7 GB at the end of the package library; none of it
+  is returned between libraries. A CPU sample puts 17.6 s in type checking,
+  16.7 s in lowering, 6.4 s in LLVM and 2 s in expansion.
+- With a warm cache the same check takes 1.2 s and 650 MB.
+- The compiler's test executables share `target/<profile>/staple-macro-cache`,
+  keyed on the sources. After a source change the first tests to start all
+  build the same library at once, one per test thread. With eight threads on a
+  16 GB machine that exhausted swap and hung the system. Until the build is
+  shared or smaller, run ad-hoc test runs with `--test-threads=2`, and
+  `verify.sh` with `RUST_TEST_THREADS=4`.
+
+### Task 2: templates follow the compiled rules
+
+- A template no longer goes through `eval_expression`. Its parameters are
+  bound from the `ArgTree`s, `fill_quote` splices them as raw tokens, and the
+  result is read by the declared category (or the ascription around a
+  `parse_quote`), then marked and freshened as a compiled call's result is.
+- A modifier template whose body is its item parameter returns the item
+  unchanged. Reading it back from tokens lost the item's own attributes, which
+  broke `@sized_opaque`, a `pub mod` header modifier and repeated modifier
+  prefixes.
+- The evaluator is still reached when building the `ArgTree`s fails or the
+  body isn't a template shape; under `--macro-engine=compiled` that call is
+  refused. Task 3 builds the trees directly and task 7 removes the fallback.
+- **Expansion.** 231 of 232 inputs match. In `fixtures/conversions_as.sta`,
+  `require (small as I64 == 42)` renders as `require (widen small == 42)`:
+  `staple expand` rebuilds only generated nodes, and a node whose first token
+  came from the caller isn't marked generated. A compiled macro of the same
+  shape renders the same way, so the expansion itself is unchanged.
+- **Checks only the template path had**, now gone because splices are
+  tokens, not structured values. The tests in `tests/compiler.rs` changed to
+  the compiled behaviour:
+  - "`$value` on its own line is an item splice and requires `Item` or
+    `Sequence<Item>`": an expression spliced alone is now read as an item
+    (`diagnoses_invalid_item_macro_outputs_and_placements`);
+  - "type splice `$value` contains pattern syntax" is now the checker's
+    `unknown type`, and "pattern splice `$value` contains type syntax" is
+    accepted, `let I32 = 1` binding a name
+    (`diagnoses_invalid_type_and_pattern_macro_inputs_and_splices`);
+  - a `...` splice without a spread operand reports that the macro produced
+    `1...`, which is not `Expr` syntax
+    (`rejects_splice_ellipsis_without_a_spread_operand`);
+  - a parenthesized modifier argument spliced as a type is accepted, since
+    `(I32)` is a parenthesized type
+    (`a_modifier_argument_is_the_whole_parenthesized_group`);
+  - a visibility spliced on its own line is read with the item after it
+    (`plain_splices_report_unsupported_positions`).

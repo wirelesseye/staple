@@ -6065,9 +6065,10 @@ impl MacroExpander {
             unreachable!("compiler-provided macros cannot be modifiers")
         };
         let evaluated = if definition.is_template {
-            let mut values: Vec<Value> = argument.iter().cloned().collect();
-            values.push(Value::Syntax(SyntaxValue::Item(Box::new(item.clone()))));
-            self.instantiate_template(definition, values)
+            compiled_call::modifier_arguments(argument.as_ref(), &item).and_then(|trees| {
+                self.instantiate_template(definition, &definition.parameters, trees, Some(&item))
+                    .map(|value| value.map(Value::Syntax))
+            })
         } else {
             None
         };
@@ -7357,14 +7358,12 @@ impl MacroExpander {
                 None
             }
             MacroKind::User(body) => {
-                if definition.is_template {
-                    let mut values = Vec::with_capacity(arguments.len());
-                    for (expected, argument) in definition.parameters.iter().zip(arguments.iter()) {
-                        values.push(self.macro_argument_value(expected, argument.clone())?);
-                    }
-                    if let Some(instantiated) = self.instantiate_template(definition, values) {
-                        return self.macro_result_value(definition, instantiated?);
-                    }
+                if definition.is_template
+                    && let Some(trees) = self.argument_trees(definition, &arguments)
+                    && let Some(instantiated) =
+                        self.instantiate_template(definition, &definition.parameters, trees, None)
+                {
+                    return instantiated;
                 }
                 if self.refuse_interpreter(definition, &call_span) {
                     return None;
@@ -10175,13 +10174,14 @@ impl MacroExpander {
         }
     }
 
-    fn instantiate_contextual_quote(
+    /// Resolves the `quote` or `parse_quote` macro a quotation names, and
+    /// records the quotation as an invocation of it. `None` means the name
+    /// doesn't reach the right `std.syntax` macro, and is reported.
+    pub(super) fn resolve_quote_macro(
         &mut self,
         module: ModuleId,
         quote: &staple_syntax::QuoteExpression,
-        environment: &Environment,
-        expected: &MetaType,
-    ) -> Option<Value> {
+    ) -> Option<()> {
         let definitions = if quote.path.len() == 1 {
             let mut cursor = module;
             loop {
@@ -10249,6 +10249,17 @@ impl MacroExpander {
         }
         let definition = self.definitions[matching[0]].clone();
         self.record_invocation(quote.syntax.id, &definition);
+        Some(())
+    }
+
+    fn instantiate_contextual_quote(
+        &mut self,
+        module: ModuleId,
+        quote: &staple_syntax::QuoteExpression,
+        environment: &Environment,
+        expected: &MetaType,
+    ) -> Option<Value> {
+        self.resolve_quote_macro(module, quote)?;
         if *expected == MetaType::Syntax {
             let syntax = self.substitute_raw_quote(module, &quote.contents, environment)?;
             return Some(Value::Syntax(SyntaxValue::Raw(syntax)));
