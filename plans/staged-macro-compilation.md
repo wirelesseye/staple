@@ -805,8 +805,9 @@ What Phase 4 leaves for this phase:
   branches; with an index, that changes the syntax and the data model, not the
   matcher or the compiled entries. Keep template-ness, closures and compiled
   entries per overload for the same reason.
-- Remove the closure check's `ordinary_syntax_types` gates and recursive
+- Keep the closure check's `ordinary_syntax_types` gates and recursive
   stand-ins, which keep the syntax types compile-time only in normal builds.
+  They go with "Syntax types as ordinary data types" (Future work).
 - Spec: replace the "Compile-time evaluation supports ..." paragraph and the
   remaining-limitations list in `Staple.md` with the phase rules. Remove the
   statements about ranges, `to_list` and `List`/`String` collection being
@@ -891,6 +892,53 @@ declared.
   arguments, as the name check is now.
 - Helpers and impls change together, and the user `Parse` types above would
   reuse the same notion of a syntax type.
+
+### Syntax types as ordinary data types
+
+The syntax data types are recursive by direct containment: `CallExpr` holds
+two `Expr` values, `Expr` includes `CallExpr`, and `Sequence<T>` holds a
+`Sequence<T>`. `@syntax_node` makes each one a box the compiler allocates,
+with a hidden origin slot that keeps spans and hygiene, and turns on the
+recursive-constructor flag. The type checker can't see those boxes, so it
+needs its own rules for these types: stand-ins for a type that mentions
+itself while it is resolved, unfolding of the stand-ins for coverage, and
+narrowing through them in patterns such as `Sequence (first, rest)`. A program
+has one flag, `ordinary_syntax_types`, that turns these on. It is set for
+check programs, where macro code takes syntax apart, and off in normal builds,
+where the syntax types are builtin handles. Some of the rules apply to any
+type, such as the stand-in for a recursive alias, so they can't simply be
+turned on everywhere.
+
+**Proposal: explicit boxes.** Declare the syntax types as ordinary data types
+that recurse through `Unique`, as user types do, for example
+`callee: Unique<Expr>`. The checker then needs nothing special for them.
+
+- Removed: `@syntax_node`, `@recursive_constructor` and the recursive
+  construction in the resolver, the stand-in, unfolding and narrowing rules,
+  and the syntax-type half of `ordinary_syntax_types`.
+- The other half of the flag stays: a check program holds part of the
+  standard library, so the completeness checks ("standard library does not
+  declare intrinsic ...") are skipped for it. Once the syntax-type half is
+  gone, give it a name that says that.
+- The handle types (`Syntax` and the `Unstructured*` types) stay opaque.
+
+Open questions:
+
+- **Where the origin goes.** Spans and hygiene live in the hidden slot today.
+  They need an explicit home: a field, a wrapper around the node, or a handle.
+  Code that builds a node then supplies an origin or gets a default.
+- **Patterns.** Macro code matches `Sequence (first, rest)` and
+  `CallExpr (callee, argument)`. With `Unique` fields, a pattern has to see
+  through the box, or every such match gets longer.
+- **Copies.** `Unique` isn't `Copy`, and macro code copies syntax freely
+  through the check's copy exception. A Phase 3 probe that removed the
+  exception found at least 33 errors in the standard library's macros, nearly
+  all moves out of borrowed parameters. Each needs a clone or a borrow, or the
+  rules for parameters change.
+- **Run-time use.** As ordinary data types, syntax values could exist at run
+  time. Whether they may is a decision, not a side effect. It meets "Syntax
+  types by resolved type" above: with ordinary declarations, classifying by
+  resolved type follows the fields like any other type.
 
 ### The cold macro build
 

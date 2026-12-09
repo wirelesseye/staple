@@ -256,7 +256,11 @@ checked in the package that defines it.
 - Delete the `@interpreted_only` items in `std.syntax`.
 - Keep the `@compiled_only` bodies, unmarked.
 - Remove both modifiers, `stage_items.rs` and the `CheckSnapshot.added` path.
-- Remove the `ordinary_syntax_types` gates and the recursive stand-ins.
+- Keep the `ordinary_syntax_types` gates and the recursive stand-ins. They go
+  when the syntax types become ordinary data types ("Syntax types as ordinary
+  data types" in the umbrella), which is a change to the data model, not
+  cleanup. Removing them sooner would turn the stand-in rules on for user
+  programs too.
 - Replace `compile_time_items` with whatever the resolver needs once the
   intrinsics are ordinary items.
 - Run-time code still can't use syntax values, by the same name-based rule
@@ -933,4 +937,6 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
   that a closure check program, which holds part of the library, can't pass.
   None of them are needed for one view: normal builds drop `std.syntax`'s
   compile-time items and register the syntax types as builtins, and the
-  name-based rule still keeps run-time code from syntax values.
+  name-based rule still keeps run-time code from syntax values. Decision 8
+  now keeps them, and the umbrella's "Syntax types as ordinary data types"
+  describes the work that removes them.
