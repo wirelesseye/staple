@@ -228,6 +228,60 @@ main ()
     assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
 }
 
+/// Product parameters are decoded on the macro server by the `FromMatch`
+/// implementations over packs, including products longer than eight.
+#[test]
+#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
+fn product_parameters_decode_on_the_server() {
+    let temp = TempDir::new("product-parameters");
+    let pkg = temp.0.join("pkg");
+    let cache = temp.0.join("cache");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("staple.kdl"),
+        "package \"product_parameters\" {\n    entry \"src/main.sta\"\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/main.sta"),
+        "\
+use std.syntax.*
+use std.io.println
+
+macro pair: Parenthesized<(Expr, Expr)> -> Expr = value => match value {
+    Parenthesized ((left, right)) => parse_quote { $left + $right },
+}
+macro nine: Parenthesized<(Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr)> -> Expr =
+    value => match value {
+        Parenthesized ((first, _, _, _, _, _, _, _, last)) => parse_quote { $first * $last },
+    }
+macro slotted = (
+    a: Expr; b: Expr; c: Expr; d: Expr; e: Expr; f: Expr; g: Expr; h: Expr; i: Expr
+) => Expr :: parse_quote { $a - $i }
+
+println (ToString.to_string (pair (1, 2)))
+println (ToString.to_string (pair (1, 2,)))
+println (ToString.to_string (nine (2, 0, 0, 0, 0, 0, 0, 0, 9)))
+println (ToString.to_string (slotted 1 2 3 4 5 6 7 8 9))
+",
+    )
+    .unwrap();
+
+    let stdlib = repo_root().join("stdlib");
+    let run = staple_cmd(&pkg, &cache)
+        .args(["run", "--stdlib"])
+        .arg(&stdlib)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "3\n3\n18\n-8\n");
+}
+
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
 fn user_package_macro_closure_uses_earlier_macro() {

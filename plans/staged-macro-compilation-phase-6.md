@@ -469,7 +469,7 @@ the standard library and the examples.
 | 6. Remove the engine switch and the comparison tools | done | | The engine switch, strict mode, the engine comparison, the tree dump, the test-source dump and the closure-check environment variable are gone. An expansion with no backend starts one. Check programs expand helper and macro bodies in every mode. A temporary panic in `eval_expression` never fired over a `verify.sh quick` run. `verify.sh quick`: workspace tests 2467 passed, macro-library tests 42 passed (four fewer, because the comparison tests were deleted), expansion gate 229/232, closure check clean. Two of the three differences, `stdlib/fs.sta` and `stdlib/rand.sta`, were timeouts under the gate's parallel load. Each expands in about a second alone and matches the baseline. The third is the `conversions_as` rendering artifact. After the run, a change kept package-library checks building libraries as before; the check-mode and macro-library tests pass with it. See Findings. |
 | 7. Delete the interpreter | done | | The evaluator, the static check, `CompileType`, `CompileBinding`, the coverage checker, the evaluation limits, `value_to_expression` and the `Parse` impl registry are gone, with every helper only they reached. `Value` is now `MatchedValue`, the matcher's record of a matched fragment. `traits.rs` keeps the trait declarations and `parse.rs` keeps the compile-time item checks; the `Parse`-default stripping stays, because the expanded program needs it. `verify.sh full`: workspace tests 2467 passed, macro-library tests 42 passed, expansion gate 229/232, closure check clean. Of the three differences, `stdlib/fs.sta` and `stdlib/rand.sta` were timeouts under the gate's parallel load; each expands in about a second alone and matches the baseline. The third is the `conversions_as` rendering artifact. Line counts and test times under Measurements; see Findings. |
 | 8. One view of the standard library | done | | `std.syntax` has no stage markers: the interpreter-only items are gone, the compiled ones are unmarked, and `stage_items.rs` is deleted. The expanded program drops `std.syntax`'s bindings, implementations and intrinsics; every closure library carries the part of them the compiler and its traits need. The `ordinary_syntax_types` gates stay; see Findings. `verify.sh full`: workspace tests 2466 passed (one test of the stage modifiers was deleted), closure check clean. The macro-library tests failed in the run because their debug server binary was stale; `test-macro-libraries.sh` now builds it, and all 42 pass. The gate run showed four differences; after a fix that keeps the negative implementations, a rerun gives 230/232: the `conversions_as` rendering artifact, and `stdlib/syntax.sta`, whose expansion now also shows `MatchNode` and `FromMatch`. Line counts and test times under Measurements; see Findings. |
-| 9. Product impls over packs | not started | | |
+| 9. Product impls over packs | done | | `std.syntax` parses and decodes products of any length with four rest impls in place of the 28 fixed-arity ones; `__match_rest` gives a product's tail. Every parse probe gives the message the fixed-arity impls gave, except `a, b,,`, which now reports the leftover at the first trailing comma. A CLI test decodes 9-element products on the macro server. `verify.sh quick`: workspace tests 2466 passed, macro-library tests 43 passed, expansion gate 228/232, closure check skipped (no change since `HEAD`). Of the four differences, `stdlib/fs.sta` and `stdlib/rand.sta` were timeouts under the gate's parallel load; each expands in about 4 seconds alone and matches the baseline. `stdlib/syntax.sta` shows `MatchNode` and `FromMatch`, as after task 8; the `HEAD` copy expands to the same output. The fourth is the `conversions_as` rendering artifact. See Findings. |
 | 10. Split the expander | not started | | |
 | 11. Language reference | not started | | |
 | 12. Close out | not started | | |
@@ -940,3 +940,36 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
   name-based rule still keeps run-time code from syntax values. Decision 8
   now keeps them, and the umbrella's "Syntax types as ordinary data types"
   describes the work that removes them.
+
+### Task 9: product impls over packs
+
+- `std.syntax` replaces its 28 fixed-arity product impls (`Parse` and
+  `FromMatch`, slotted and comma, arities 2 through 8) with four rest impls,
+  and products of any length parse. The file is 450 lines shorter (3,108 to 2,658).
+- `__match_rest (node, start)` gives a list of a node's children from `start`
+  on. With one child left it returns that child, not a one-element list,
+  because a one-element tail is its element: the tail's own `FromMatch` impl
+  expects the child's node. A list node it makes stays in the arena with the
+  call's other nodes.
+- `Ok (head; ...tail)` doesn't compile: the spread counts as argument slots
+  of the call ("call argument has 2 slots for 1 parameter slots"). The impls
+  bind the product with its type first.
+- The comma impl requires a comma after the tail whenever the stream hasn't
+  ended, as the fixed-arity impls did, and consumes it only when it's the last
+  token. `a, b c` still reports "expected Comma" at `c`.
+- One message moved: `a, b,,` reports "unexpected syntax" at the first
+  trailing comma (column 5) instead of the second (column 6). The innermost
+  level can't consume a comma that isn't last, or the outer levels would
+  accept a second one, so the leftover starts at the first comma. The new
+  position marks where the accepted input ends, which is at least as useful.
+- The parse probes now cover every comma and slotted case compared against the
+  fixed-arity impls, including the error messages and 9-element products. A
+  CLI test decodes a 9-element comma product and a 9-slot parameter list on the
+  macro server.
+- Macro parameters are matched by the compiler, not by these `Parse` impls.
+  The impls serve `Parse.parse` calls in macro code and the contents of
+  delimited groups, and `FromMatch` decodes what the compiler matched.
+- A generic helper whose type parameter appears only in a bound, such as
+  `<T where Parse T> (text: String; expected: String) => I32`, type-checks but
+  doesn't lower ("cannot resolve type parameter `T` for this instance"). The
+  probes are written out instead.

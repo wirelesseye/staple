@@ -81,6 +81,21 @@ pub(crate) extern "C" fn match_count(node: u64) -> usize {
     match_node(node, |_, _, children| children.len())
 }
 
+/// A list of a node's children from `start` on, for the tail of a product.
+/// One child left is that child itself, as a one-element tail is its element.
+pub(crate) extern "C" fn match_rest(node: u64, start: usize) -> u64 {
+    let rest = match_node(node, |_, _, children| {
+        children
+            .get(start..)
+            .unwrap_or_else(|| panic!("match node {node:#x} has no child {start}"))
+            .to_vec()
+    });
+    match rest.as_slice() {
+        [only] => *only,
+        _ => with_arena(|arena| arena.insert_match(1, 0, rest)).into(),
+    }
+}
+
 /// One child of a node.
 pub(crate) extern "C" fn match_child(node: u64, index: usize) -> u64 {
     match_node(node, |_, _, children| {

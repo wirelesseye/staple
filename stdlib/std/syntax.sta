@@ -1690,372 +1690,46 @@ impl<T where Parse T> Parse Option<T> {
     }
 }
 
-// Slotted products parse bare, juxtaposed contents one element at a time.
-
-impl<A, B where Parse A, Parse B> Parse (A; B) {
+// Slotted products parse bare, juxtaposed contents one element at a time. The
+// last element uses its own implementation, which ends the recursion.
+impl<H, T where Parse H, Parse T> Parse (H; ...T) {
     parse = mut input => {
-        let a = Parse.parse.<A> input?
-        let b = Parse.parse.<B> input?
-        Ok (a; b)
-    }
-}
-
-impl<A, B, C where Parse A, Parse B, Parse C> Parse (A; B; C) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
-        let b = Parse.parse.<B> input?
-        let c = Parse.parse.<C> input?
-        Ok (a; b; c)
-    }
-}
-
-impl<A, B, C, D where Parse A, Parse B, Parse C, Parse D> Parse (A; B; C; D) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
-        let b = Parse.parse.<B> input?
-        let c = Parse.parse.<C> input?
-        let d = Parse.parse.<D> input?
-        Ok (a; b; c; d)
-    }
-}
-
-impl<A, B, C, D, E where Parse A, Parse B, Parse C, Parse D, Parse E> Parse (A; B; C; D; E) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
-        let b = Parse.parse.<B> input?
-        let c = Parse.parse.<C> input?
-        let d = Parse.parse.<D> input?
-        let e = Parse.parse.<E> input?
-        Ok (a; b; c; d; e)
-    }
-}
-
-impl<A, B, C, D, E, F where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F> Parse (A; B; C; D; E; F) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
-        let b = Parse.parse.<B> input?
-        let c = Parse.parse.<C> input?
-        let d = Parse.parse.<D> input?
-        let e = Parse.parse.<E> input?
-        let f = Parse.parse.<F> input?
-        Ok (a; b; c; d; e; f)
-    }
-}
-
-impl<A, B, C, D, E, F, G where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F, Parse G> Parse (A; B; C; D; E; F; G) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
-        let b = Parse.parse.<B> input?
-        let c = Parse.parse.<C> input?
-        let d = Parse.parse.<D> input?
-        let e = Parse.parse.<E> input?
-        let f = Parse.parse.<F> input?
-        let g = Parse.parse.<G> input?
-        Ok (a; b; c; d; e; f; g)
-    }
-}
-
-impl<A, B, C, D, E, F, G, H where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F, Parse G, Parse H> Parse (A; B; C; D; E; F; G; H) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
-        let b = Parse.parse.<B> input?
-        let c = Parse.parse.<C> input?
-        let d = Parse.parse.<D> input?
-        let e = Parse.parse.<E> input?
-        let f = Parse.parse.<F> input?
-        let g = Parse.parse.<G> input?
-        let h = Parse.parse.<H> input?
-        Ok (a; b; c; d; e; f; g; h)
+        let head = Parse.parse.<H> input?
+        let tail = Parse.parse.<T> input?
+        let value: (H; ...T) = (head; ...tail)
+        Ok value
     }
 }
 
 // Comma products parse bare contents separated by commas, with one optional
-// trailing comma.
-
-impl<A, B where Parse A, Parse B> Parse (A, B) {
+// trailing comma. A comma is required after each element unless the stream
+// has ended; when it has, the next element reports what is missing. The
+// trailing comma is consumed only as the last token in the stream: the
+// innermost level consumes it, and the outer levels then see an empty
+// stream.
+impl<H, T where Parse H, Parse T> Parse (H, ...T) {
     parse = mut input => {
-        let a = Parse.parse.<A> input?
+        let head = Parse.parse.<H> input?
         match (is_empty input) {
             True => { },
             False => {
                 let _ = Parse.parse.<Comma> input?
             },
         }
-        let b = Parse.parse.<B> input?
-        match (is_empty input) {
-            True => Ok (a, b),
-            False => {
-                let _ = Parse.parse.<Comma> input?
-                Ok (a, b)
-            },
-        }
-    }
-}
-
-impl<A, B, C where Parse A, Parse B, Parse C> Parse (A, B, C) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
+        let tail = Parse.parse.<T> input?
         match (is_empty input) {
             True => { },
             False => {
-                let _ = Parse.parse.<Comma> input?
+                let mut fork = input
+                let _ = Parse.parse.<Comma> fork?
+                match (is_empty fork) {
+                    True => { input = fork },
+                    False => { },
+                }
             },
         }
-        let b = Parse.parse.<B> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let c = Parse.parse.<C> input?
-        match (is_empty input) {
-            True => Ok (a, b, c),
-            False => {
-                let _ = Parse.parse.<Comma> input?
-                Ok (a, b, c)
-            },
-        }
-    }
-}
-
-impl<A, B, C, D where Parse A, Parse B, Parse C, Parse D> Parse (A, B, C, D) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let b = Parse.parse.<B> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let c = Parse.parse.<C> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let d = Parse.parse.<D> input?
-        match (is_empty input) {
-            True => Ok (a, b, c, d),
-            False => {
-                let _ = Parse.parse.<Comma> input?
-                Ok (a, b, c, d)
-            },
-        }
-    }
-}
-
-impl<A, B, C, D, E where Parse A, Parse B, Parse C, Parse D, Parse E> Parse (A, B, C, D, E) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let b = Parse.parse.<B> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let c = Parse.parse.<C> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let d = Parse.parse.<D> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let e = Parse.parse.<E> input?
-        match (is_empty input) {
-            True => Ok (a, b, c, d, e),
-            False => {
-                let _ = Parse.parse.<Comma> input?
-                Ok (a, b, c, d, e)
-            },
-        }
-    }
-}
-
-impl<A, B, C, D, E, F where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F> Parse (A, B, C, D, E, F) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let b = Parse.parse.<B> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let c = Parse.parse.<C> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let d = Parse.parse.<D> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let e = Parse.parse.<E> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let f = Parse.parse.<F> input?
-        match (is_empty input) {
-            True => Ok (a, b, c, d, e, f),
-            False => {
-                let _ = Parse.parse.<Comma> input?
-                Ok (a, b, c, d, e, f)
-            },
-        }
-    }
-}
-
-impl<A, B, C, D, E, F, G where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F, Parse G> Parse (A, B, C, D, E, F, G) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let b = Parse.parse.<B> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let c = Parse.parse.<C> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let d = Parse.parse.<D> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let e = Parse.parse.<E> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let f = Parse.parse.<F> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let g = Parse.parse.<G> input?
-        match (is_empty input) {
-            True => Ok (a, b, c, d, e, f, g),
-            False => {
-                let _ = Parse.parse.<Comma> input?
-                Ok (a, b, c, d, e, f, g)
-            },
-        }
-    }
-}
-
-impl<A, B, C, D, E, F, G, H where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F, Parse G, Parse H> Parse (A, B, C, D, E, F, G, H) {
-    parse = mut input => {
-        let a = Parse.parse.<A> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let b = Parse.parse.<B> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let c = Parse.parse.<C> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let d = Parse.parse.<D> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let e = Parse.parse.<E> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let f = Parse.parse.<F> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let g = Parse.parse.<G> input?
-        match (is_empty input) {
-            True => { },
-            False => {
-                let _ = Parse.parse.<Comma> input?
-            },
-        }
-        let h = Parse.parse.<H> input?
-        match (is_empty input) {
-            True => Ok (a, b, c, d, e, f, g, h),
-            False => {
-                let _ = Parse.parse.<Comma> input?
-                Ok (a, b, c, d, e, f, g, h)
-            },
-        }
+        let value: (H, ...T) = (head, ...tail)
+        Ok value
     }
 }
 // Macro arguments. The compiler matches a call against the macro's signature
@@ -2075,6 +1749,8 @@ extern "staple-intrinsic" {
     /// How many children a list has. A group has one, its contents.
     __match_count: MatchNode -> USize
     __match_child: (MatchNode, USize) -> MatchNode
+    /// A list's children from the given one on. One child left is that child.
+    __match_rest: (MatchNode, USize) -> MatchNode
 }
 
 /// Syntax that can be decoded from a matched macro argument.
@@ -2215,145 +1891,19 @@ impl<C where FromMatch C> FromMatch Braced<C> {
     from_match = node => __with_origin (Braced (FromMatch.from_match.<C> (__match_child (node, 0))), __match_syntax node)
 }
 
-// Products are lists with one child per element.
-
-impl<A, B where FromMatch A, FromMatch B> FromMatch (A; B) {
+// Products are lists with one child per element. The tail is the same list
+// from the second child on.
+impl<H, T where FromMatch H, FromMatch T> FromMatch (H; ...T) {
     from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0));
-        FromMatch.from_match.<B> (__match_child (node, 1))
+        FromMatch.from_match.<H> (__match_child (node, 0));
+        ...FromMatch.from_match.<T> (__match_rest (node, 1))
     )
 }
 
-impl<A, B, C where FromMatch A, FromMatch B, FromMatch C> FromMatch (A; B; C) {
+impl<H, T where FromMatch H, FromMatch T> FromMatch (H, ...T) {
     from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0));
-        FromMatch.from_match.<B> (__match_child (node, 1));
-        FromMatch.from_match.<C> (__match_child (node, 2))
-    )
-}
-
-impl<A, B, C, D where FromMatch A, FromMatch B, FromMatch C, FromMatch D> FromMatch (A; B; C; D) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0));
-        FromMatch.from_match.<B> (__match_child (node, 1));
-        FromMatch.from_match.<C> (__match_child (node, 2));
-        FromMatch.from_match.<D> (__match_child (node, 3))
-    )
-}
-
-impl<A, B, C, D, E where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E> FromMatch (A; B; C; D; E) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0));
-        FromMatch.from_match.<B> (__match_child (node, 1));
-        FromMatch.from_match.<C> (__match_child (node, 2));
-        FromMatch.from_match.<D> (__match_child (node, 3));
-        FromMatch.from_match.<E> (__match_child (node, 4))
-    )
-}
-
-impl<A, B, C, D, E, F where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F> FromMatch (A; B; C; D; E; F) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0));
-        FromMatch.from_match.<B> (__match_child (node, 1));
-        FromMatch.from_match.<C> (__match_child (node, 2));
-        FromMatch.from_match.<D> (__match_child (node, 3));
-        FromMatch.from_match.<E> (__match_child (node, 4));
-        FromMatch.from_match.<F> (__match_child (node, 5))
-    )
-}
-
-impl<A, B, C, D, E, F, G where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F, FromMatch G> FromMatch (A; B; C; D; E; F; G) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0));
-        FromMatch.from_match.<B> (__match_child (node, 1));
-        FromMatch.from_match.<C> (__match_child (node, 2));
-        FromMatch.from_match.<D> (__match_child (node, 3));
-        FromMatch.from_match.<E> (__match_child (node, 4));
-        FromMatch.from_match.<F> (__match_child (node, 5));
-        FromMatch.from_match.<G> (__match_child (node, 6))
-    )
-}
-
-impl<A, B, C, D, E, F, G, H where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F, FromMatch G, FromMatch H> FromMatch (A; B; C; D; E; F; G; H) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0));
-        FromMatch.from_match.<B> (__match_child (node, 1));
-        FromMatch.from_match.<C> (__match_child (node, 2));
-        FromMatch.from_match.<D> (__match_child (node, 3));
-        FromMatch.from_match.<E> (__match_child (node, 4));
-        FromMatch.from_match.<F> (__match_child (node, 5));
-        FromMatch.from_match.<G> (__match_child (node, 6));
-        FromMatch.from_match.<H> (__match_child (node, 7))
-    )
-}
-
-impl<A, B where FromMatch A, FromMatch B> FromMatch (A, B) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0)),
-        FromMatch.from_match.<B> (__match_child (node, 1)),
-    )
-}
-
-impl<A, B, C where FromMatch A, FromMatch B, FromMatch C> FromMatch (A, B, C) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0)),
-        FromMatch.from_match.<B> (__match_child (node, 1)),
-        FromMatch.from_match.<C> (__match_child (node, 2)),
-    )
-}
-
-impl<A, B, C, D where FromMatch A, FromMatch B, FromMatch C, FromMatch D> FromMatch (A, B, C, D) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0)),
-        FromMatch.from_match.<B> (__match_child (node, 1)),
-        FromMatch.from_match.<C> (__match_child (node, 2)),
-        FromMatch.from_match.<D> (__match_child (node, 3)),
-    )
-}
-
-impl<A, B, C, D, E where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E> FromMatch (A, B, C, D, E) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0)),
-        FromMatch.from_match.<B> (__match_child (node, 1)),
-        FromMatch.from_match.<C> (__match_child (node, 2)),
-        FromMatch.from_match.<D> (__match_child (node, 3)),
-        FromMatch.from_match.<E> (__match_child (node, 4)),
-    )
-}
-
-impl<A, B, C, D, E, F where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F> FromMatch (A, B, C, D, E, F) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0)),
-        FromMatch.from_match.<B> (__match_child (node, 1)),
-        FromMatch.from_match.<C> (__match_child (node, 2)),
-        FromMatch.from_match.<D> (__match_child (node, 3)),
-        FromMatch.from_match.<E> (__match_child (node, 4)),
-        FromMatch.from_match.<F> (__match_child (node, 5)),
-    )
-}
-
-impl<A, B, C, D, E, F, G where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F, FromMatch G> FromMatch (A, B, C, D, E, F, G) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0)),
-        FromMatch.from_match.<B> (__match_child (node, 1)),
-        FromMatch.from_match.<C> (__match_child (node, 2)),
-        FromMatch.from_match.<D> (__match_child (node, 3)),
-        FromMatch.from_match.<E> (__match_child (node, 4)),
-        FromMatch.from_match.<F> (__match_child (node, 5)),
-        FromMatch.from_match.<G> (__match_child (node, 6)),
-    )
-}
-
-impl<A, B, C, D, E, F, G, H where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F, FromMatch G, FromMatch H> FromMatch (A, B, C, D, E, F, G, H) {
-    from_match = node => (
-        FromMatch.from_match.<A> (__match_child (node, 0)),
-        FromMatch.from_match.<B> (__match_child (node, 1)),
-        FromMatch.from_match.<C> (__match_child (node, 2)),
-        FromMatch.from_match.<D> (__match_child (node, 3)),
-        FromMatch.from_match.<E> (__match_child (node, 4)),
-        FromMatch.from_match.<F> (__match_child (node, 5)),
-        FromMatch.from_match.<G> (__match_child (node, 6)),
-        FromMatch.from_match.<H> (__match_child (node, 7)),
+        FromMatch.from_match.<H> (__match_child (node, 0)),
+        ...FromMatch.from_match.<T> (__match_rest (node, 1)),
     )
 }
 

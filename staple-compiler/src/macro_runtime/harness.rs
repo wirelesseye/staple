@@ -626,6 +626,75 @@ def parse_errors_name_the_position: () -> I32 = () => {
         },
     }
 }
+type I = Ident<String>
+def outcome_is: (String; String) -> I32 = (outcome; expected) => match (outcome == expected) {
+    True => 1,
+    False => 0,
+}
+def pair_parses: () -> I32 = () => match (Parse.parse_all.<(Ident<String>, Ident<String>)> (syntax_from_string "a, b")) {
+    Ok _ => outcome_is "ok" "ok",
+    ParseError (message) => outcome_is message "ok",
+}
+def pair_takes_one_trailing_comma: () -> I32 = () => match (Parse.parse_all.<(Ident<String>, Ident<String>)> (syntax_from_string "a, b,")) {
+    Ok _ => outcome_is "ok" "ok",
+    ParseError (message) => outcome_is message "ok",
+}
+def pair_leaves_a_second_trailing_comma: () -> I32 = () => match (Parse.parse_all.<(Ident<String>, Ident<String>)> (syntax_from_string "a, b,,")) {
+    Ok _ => outcome_is "ok" "unexpected syntax at line 1, column 5",
+    ParseError (message) => outcome_is message "unexpected syntax at line 1, column 5",
+}
+def pair_needs_a_comma_between: () -> I32 = () => match (Parse.parse_all.<(Ident<String>, Ident<String>)> (syntax_from_string "a b")) {
+    Ok _ => outcome_is "ok" "expected Comma at line 1, column 3",
+    ParseError (message) => outcome_is message "expected Comma at line 1, column 3",
+}
+def pair_needs_a_comma_after: () -> I32 = () => match (Parse.parse_all.<(Ident<String>, Ident<String>)> (syntax_from_string "a, b c")) {
+    Ok _ => outcome_is "ok" "expected Comma at line 1, column 6",
+    ParseError (message) => outcome_is message "expected Comma at line 1, column 6",
+}
+def pair_reports_a_missing_element: () -> I32 = () => match (Parse.parse_all.<(Ident<String>, Ident<String>)> (syntax_from_string "a,")) {
+    Ok _ => outcome_is "ok" "expected Ident<String> at end of input",
+    ParseError (message) => outcome_is message "expected Ident<String> at end of input",
+}
+def pair_reports_a_missing_second: () -> I32 = () => match (Parse.parse_all.<(Ident<String>, Ident<String>)> (syntax_from_string "a")) {
+    Ok _ => outcome_is "ok" "expected Ident<String> at end of input",
+    ParseError (message) => outcome_is message "expected Ident<String> at end of input",
+}
+def pair_reports_a_leading_comma: () -> I32 = () => match (Parse.parse_all.<(Ident<String>, Ident<String>)> (syntax_from_string ", a, b")) {
+    Ok _ => outcome_is "ok" "expected Ident<String> at line 1, column 1",
+    ParseError (message) => outcome_is message "expected Ident<String> at line 1, column 1",
+}
+def triple_rejects_an_empty_element: () -> I32 = () => match (Parse.parse_all.<(Ident<String>, Ident<String>, Ident<String>)> (syntax_from_string "a, b,, c")) {
+    Ok _ => outcome_is "ok" "expected Ident<String> at line 1, column 6",
+    ParseError (message) => outcome_is message "expected Ident<String> at line 1, column 6",
+}
+def triple_reports_a_missing_third: () -> I32 = () => match (Parse.parse_all.<(Ident<String>, Ident<String>, Ident<String>)> (syntax_from_string "a, b")) {
+    Ok _ => outcome_is "ok" "expected Ident<String> at end of input",
+    ParseError (message) => outcome_is message "expected Ident<String> at end of input",
+}
+def triple_takes_one_trailing_comma: () -> I32 = () => match (Parse.parse_all.<(Ident<String>, Ident<String>, Ident<String>)> (syntax_from_string "a, b, c,")) {
+    Ok _ => outcome_is "ok" "ok",
+    ParseError (message) => outcome_is message "ok",
+}
+def slotted_pair_parses: () -> I32 = () => match (Parse.parse_all.<(Ident<String>; Ident<String>)> (syntax_from_string "a b")) {
+    Ok _ => outcome_is "ok" "ok",
+    ParseError (message) => outcome_is message "ok",
+}
+def slotted_pair_reports_a_missing_second: () -> I32 = () => match (Parse.parse_all.<(Ident<String>; Ident<String>)> (syntax_from_string "a")) {
+    Ok _ => outcome_is "ok" "expected Ident<String> at end of input",
+    ParseError (message) => outcome_is message "expected Ident<String> at end of input",
+}
+def slotted_pair_leaves_the_rest: () -> I32 = () => match (Parse.parse_all.<(Ident<String>; Ident<String>)> (syntax_from_string "a b c")) {
+    Ok _ => outcome_is "ok" "unexpected syntax at line 1, column 5",
+    ParseError (message) => outcome_is message "unexpected syntax at line 1, column 5",
+}
+def nine_commas_parse: () -> I32 = () => match (Parse.parse_all.<(I, I, I, I, I, I, I, I, I)> (syntax_from_string "a, b, c, d, e, f, g, h, i")) {
+    Ok _ => outcome_is "ok" "ok",
+    ParseError (message) => outcome_is message "ok",
+}
+def nine_slots_parse: () -> I32 = () => match (Parse.parse_all.<(I; I; I; I; I; I; I; I; I)> (syntax_from_string "a b c d e f g h i")) {
+    Ok _ => outcome_is "ok" "ok",
+    ParseError (message) => outcome_is message "ok",
+}
 "#,
             &[
                 ("expr_is_greedy", 1),
@@ -649,6 +718,22 @@ def parse_errors_name_the_position: () -> I32 = () => {
                 ("identifier_spelling_is_checked", 1),
                 ("identifier_spelling_accepts_its_name", 1),
                 ("parse_errors_name_the_position", 1),
+                ("pair_parses", 1),
+                ("pair_takes_one_trailing_comma", 1),
+                ("pair_leaves_a_second_trailing_comma", 1),
+                ("pair_needs_a_comma_between", 1),
+                ("pair_needs_a_comma_after", 1),
+                ("pair_reports_a_missing_element", 1),
+                ("pair_reports_a_missing_second", 1),
+                ("pair_reports_a_leading_comma", 1),
+                ("triple_rejects_an_empty_element", 1),
+                ("triple_reports_a_missing_third", 1),
+                ("triple_takes_one_trailing_comma", 1),
+                ("slotted_pair_parses", 1),
+                ("slotted_pair_reports_a_missing_second", 1),
+                ("slotted_pair_leaves_the_rest", 1),
+                ("nine_commas_parse", 1),
+                ("nine_slots_parse", 1),
             ],
         );
     }
