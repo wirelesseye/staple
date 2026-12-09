@@ -470,7 +470,7 @@ the standard library and the examples.
 | 7. Delete the interpreter | done | | The evaluator, the static check, `CompileType`, `CompileBinding`, the coverage checker, the evaluation limits, `value_to_expression` and the `Parse` impl registry are gone, with every helper only they reached. `Value` is now `MatchedValue`, the matcher's record of a matched fragment. `traits.rs` keeps the trait declarations and `parse.rs` keeps the compile-time item checks; the `Parse`-default stripping stays, because the expanded program needs it. `verify.sh full`: workspace tests 2467 passed, macro-library tests 42 passed, expansion gate 229/232, closure check clean. Of the three differences, `stdlib/fs.sta` and `stdlib/rand.sta` were timeouts under the gate's parallel load; each expands in about a second alone and matches the baseline. The third is the `conversions_as` rendering artifact. Line counts and test times under Measurements; see Findings. |
 | 8. One view of the standard library | done | | `std.syntax` has no stage markers: the interpreter-only items are gone, the compiled ones are unmarked, and `stage_items.rs` is deleted. The expanded program drops `std.syntax`'s bindings, implementations and intrinsics; every closure library carries the part of them the compiler and its traits need. The `ordinary_syntax_types` gates stay; see Findings. `verify.sh full`: workspace tests 2466 passed (one test of the stage modifiers was deleted), closure check clean. The macro-library tests failed in the run because their debug server binary was stale; `test-macro-libraries.sh` now builds it, and all 42 pass. The gate run showed four differences; after a fix that keeps the negative implementations, a rerun gives 230/232: the `conversions_as` rendering artifact, and `stdlib/syntax.sta`, whose expansion now also shows `MatchNode` and `FromMatch`. Line counts and test times under Measurements; see Findings. |
 | 9. Product impls over packs | done | | `std.syntax` parses and decodes products of any length with four rest impls in place of the 28 fixed-arity ones; `__match_rest` gives a product's tail. Every parse probe gives the message the fixed-arity impls gave, except `a, b,,`, which now reports the leftover at the first trailing comma. A CLI test decodes 9-element products on the macro server. `verify.sh quick`: workspace tests 2466 passed, macro-library tests 43 passed, expansion gate 228/232, closure check skipped (no change since `HEAD`). Of the four differences, `stdlib/fs.sta` and `stdlib/rand.sta` were timeouts under the gate's parallel load; each expands in about 4 seconds alone and matches the baseline. `stdlib/syntax.sta` shows `MatchNode` and `FromMatch`, as after task 8; the `HEAD` copy expands to the same output. The fourth is the `conversions_as` rendering artifact. See Findings. |
-| 10. Split the expander | not started | | |
+| 10. Split the expander | done | | Matching moved to `macro_expand/matching.rs` (1,681 lines) and hygiene to `macro_expand/hygiene.rs` (1,094 lines); `macro_expand.rs` is 6,888 lines, down from 9,647. Moves only, with visibility narrowed to what other modules use. `verify.sh quick`: workspace tests 2466 passed, macro-library tests 43 passed, expansion gate 230/232 (the `conversions_as` rendering artifact, and `stdlib/syntax.sta` showing `MatchNode` and `FromMatch` as after task 8), closure check clean over 232 inputs. See Findings. |
 | 11. Language reference | not started | | |
 | 12. Close out | not started | | |
 
@@ -973,3 +973,30 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
   `<T where Parse T> (text: String; expected: String) => I32`, type-checks but
   doesn't lower ("cannot resolve type parameter `T` for this instance"). The
   probes are written out instead.
+
+### Task 10: split the expander
+
+- `macro_expand/matching.rs` holds `MetaType` and its delimiter types,
+  `MatchedValue`, reading a declared type as a `MetaType` (`meta_type`,
+  `vocabulary_argument_meta` and their helpers), argument and modifier
+  matching (`match_macro_arguments`, `match_syntax_fragment`,
+  `match_syntax_leaf` and the contents matchers), and the signature
+  comparisons and formatting that overload selection and its diagnostics use.
+  `MetaType`, `DelimiterKind`, `DelimitedMetaContents` and `format_meta_type`
+  are re-exported from `macro_expand` for the rest of the crate.
+- Overload selection itself (`select_macro`, `select_modifier`) stays in
+  `macro_expand.rs` with the walk; only the pure comparisons of signatures
+  moved. Reading a macro's whole signature (`macro_signature`,
+  `inferred_macro_signature`, `pattern_meta_type`) stays with the
+  definitions.
+- `macro_expand/hygiene.rs` holds `Marks`, the alpha-renaming of generated
+  bindings, and freshening: the free `freshen_*` functions and the
+  expander's `freshen_syntax`, `freshen_by_tokens` and `freshen_expression`,
+  in their own `impl MacroExpander` block. `fresh_id` and the desugaring's
+  `freshened_syntax` stay where they are used.
+- Items no other module uses are private to their new module: 18 in
+  `matching.rs` and 16 in `hygiene.rs`. No behavior changed; the warnings in
+  the expander are the same two as before.
+- The worktree's disk filled during the task (`target/debug/deps` had grown
+  to 112 GB of stale test binaries), which made a test link fail. Clearing
+  `target/debug/incremental` freed enough to finish.
