@@ -26,11 +26,10 @@ struct ReadyConstant {
 }
 
 impl MacroExpander {
-    /// Whether `binding` gets its value here rather than from the evaluator:
-    /// under the compiled engine, a top-level `const`.
+    /// Whether `binding` is a top-level `const`, which is collected with the
+    /// other `const`s of its module into one library.
     pub(super) fn computes_constant(&self, binding: &Binding) -> bool {
-        compiled_call::compiling()
-            && binding.kind == BindingKind::Const
+        binding.kind == BindingKind::Const
             && self.closure.items.contains_key(&binding.syntax.id)
             && binding.value.is_some()
     }
@@ -249,7 +248,7 @@ impl MacroExpander {
     /// value, then the next library for the rest.
     fn build_constants(&mut self, batch: Vec<PendingConstant>, span: &Span) {
         let Some(syntax_module) = self.syntax_module else {
-            return self.evaluate_constants(batch);
+            return self.refuse_constants(batch);
         };
         let mut remaining = batch;
         while !remaining.is_empty() {
@@ -334,7 +333,7 @@ impl MacroExpander {
             return;
         };
         let Some(shell) = self.program_shell.clone() else {
-            return self.evaluate_constants(ready.into_iter().map(|ready| ready.pending).collect());
+            return self.refuse_constants(ready.into_iter().map(|ready| ready.pending).collect());
         };
         let program_started = std::time::Instant::now();
         let reported = self.diagnostics.len();
@@ -379,7 +378,7 @@ impl MacroExpander {
             inputs: None,
         };
         match compiled_call::prepare_compiled_library(request) {
-            None => self.evaluate_constants(ready.into_iter().map(|ready| ready.pending).collect()),
+            None => self.refuse_constants(ready.into_iter().map(|ready| ready.pending).collect()),
             Some(Ok(_)) => {
                 for constant in ready {
                     self.run_constant(constant.pending);
@@ -479,7 +478,7 @@ impl MacroExpander {
         };
         let span = value.syntax().span.clone();
         match self.run_constant_entry(module, &binding, &span) {
-            None => self.evaluate_constants(vec![PendingConstant { module, binding }]),
+            None => self.refuse_constants(vec![PendingConstant { module, binding }]),
             Some(Ok(lifted)) => {
                 let value = self.ascribe_constant(&binding, lifted);
                 self.write_back_constant(&binding, value);
@@ -507,17 +506,25 @@ impl MacroExpander {
         }))
     }
 
-    /// Folds each of `constants` with the evaluator, for a backend that has no
-    /// compiled entries, and writes the values back.
-    fn evaluate_constants(&mut self, constants: Vec<PendingConstant>) {
-        for PendingConstant { module, mut binding } in constants {
-            let written = binding.value.clone();
-            self.evaluate_constant(module, &mut binding);
-            if let Some(value) = binding.value.clone()
-                && Some(&value) != written.as_ref()
-            {
-                self.write_back_constant(&binding, value);
-            }
+    /// Reports, at each of `constants`, that no compiled code can compute it:
+    /// computing a `const` the compiler doesn't fold needs the standard
+    /// library, and a backend to run it.
+    fn refuse_constants(&mut self, constants: Vec<PendingConstant>) {
+        for PendingConstant { binding, .. } in constants {
+            self.constant_failures.insert(binding.syntax.id);
+            let mut at = binding
+                .value
+                .as_ref()
+                .map_or_else(|| binding.syntax.span.clone(), |value| value.syntax().span.clone());
+            self.locate_span(&mut at);
+            let message = match self.syntax_module {
+                None => format!("computing constant `{}` needs the standard library", binding.name),
+                Some(_) => format!(
+                    "internal error: constant `{}` could not be computed as compiled code",
+                    binding.name
+                ),
+            };
+            self.diagnostics.push(Diagnostic::new(at, message));
         }
     }
 

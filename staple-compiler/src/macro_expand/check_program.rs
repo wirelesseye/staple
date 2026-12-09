@@ -28,26 +28,8 @@ pub(crate) enum CheckMode {
     All,
     /// Every macro declared in the program, with the helper and macro bodies
     /// expanded because the program becomes a package library's macro-mode
-    /// object. Not selected by the environment variable.
+    /// object.
     PackageLibrary,
-}
-
-/// Reads `STAPLE_CHECK_MACRO_CLOSURES`: `1` checks the closures of invoked
-/// macros, `all` those of every macro. It is not a public flag.
-pub(crate) fn check_mode() -> Option<CheckMode> {
-    match std::env::var("STAPLE_CHECK_MACRO_CLOSURES").ok()?.as_str() {
-        "all" => Some(CheckMode::All),
-        "" | "0" => None,
-        _ => Some(CheckMode::Invoked),
-    }
-}
-
-/// Whether a macro's closure is checked before the macro first runs when no
-/// compiled engine is making the calls. On unless `STAPLE_CHECK_MACRO_CLOSURES`
-/// is set: to `0` it turns the check off, and to anything else it selects the
-/// check after expansion instead.
-pub(crate) fn check_before_run_enabled() -> bool {
-    std::env::var_os("STAPLE_CHECK_MACRO_CLOSURES").is_none()
 }
 
 /// A macro whose closure is checked.
@@ -203,7 +185,11 @@ impl MacroExpander {
             let soft = usize::from(!wanted(definition));
             self.soft_stage += soft;
             let span = definition.declaration.syntax.span.clone();
+            // A check of every or of the invoked macros checks the macro
+            // itself, so no library is built for a macro only it makes ready.
+            self.readying_for_check = mode != CheckMode::PackageLibrary;
             let _ = self.ensure_ready(definition, &span);
+            self.readying_for_check = false;
             self.soft_stage -= soft;
         }
         let mut macros = Vec::new();
@@ -1602,7 +1588,8 @@ mod tests {
             "macro again = value: Expr => helper value\n",
             "def main = () => 0\n",
         );
-        assert!(check_with(source, CheckMode::Invoked).is_empty());
+        let invoked = check_with(source, CheckMode::Invoked);
+        assert!(invoked.is_empty(), "{invoked:?}");
         assert!(
             check_with(source, CheckMode::All)
                 .iter()

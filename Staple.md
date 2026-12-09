@@ -983,17 +983,15 @@ it. Being a template changes how fast the macro expands and what its closure
 holds, never what the macro means. Each overload is classified on its own, so
 a macro can mix template and non-template overloads.
 
-Macro code can be checked as ordinary code. With the hidden environment
-variable `STAPLE_CHECK_MACRO_CLOSURES` set to `1`, `staple check`, `compile`,
-`run` and `expand` also resolve and type-check the closure of every macro that
-was invoked, and with `all` the closure of every macro. The check builds a
-program from every dependency package as expanded, including its compile-time
-items, and from the package being expanded only the items in the closures. Each
-macro overload with a body is checked as a private function, and each
-diagnostic names the macro whose closure held the code it is in. A dependency
-package is checked whole once one of its macros is, so with `1` an invoked
-macro of a dependency checks all of that package's macros. In that program a
-quotation is a call:
+Macro code is checked as ordinary code. Building a macro's library resolves
+and type-checks the macro's closure, and at the end of expansion the
+compile-time code of the package that no library checked is checked the same
+way. The check builds a program from every dependency package as expanded,
+including its compile-time items, and from the package being expanded only the
+items in the closures. Each macro overload with a body is checked as a private
+function, and each diagnostic names the macro whose closure held the code it
+is in. A dependency's macros are checked when its package library is built. In
+that program a quotation is a call:
 
 - `quote { … }` is `__quote (id, splices)`, which returns `Syntax`.
 - `parse_quote { … }` is `Parse.parse_quote (id, splices)`, which parses the

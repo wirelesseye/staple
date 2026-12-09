@@ -108,7 +108,7 @@ fn ensure_shared_stdlib() {
         let output = Command::new(env!("CARGO_BIN_EXE_staple"))
             .current_dir(&temp.0)
             .env("XDG_CACHE_HOME", shared_cache())
-            .args(["check", "--macro-engine=compiled", "--stdlib"])
+            .args(["check", "--stdlib"])
             .arg(repo_root().join("stdlib"))
             .output()
             .unwrap();
@@ -174,7 +174,7 @@ main ()
     let stdlib = repo_root().join("stdlib");
 
     let check = staple_cmd(&pkg, &cache)
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -191,7 +191,7 @@ main ()
     );
 
     let expand = staple_cmd(&pkg, &cache)
-        .args(["expand", "src/main.sta", "--macro-engine=compiled", "--stdlib"])
+        .args(["expand", "src/main.sta", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -203,7 +203,7 @@ main ()
     );
 
     let build = staple_cmd(&pkg, &cache)
-        .args(["build", "--macro-engine=compiled", "--stdlib"])
+        .args(["build", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -215,7 +215,7 @@ main ()
     );
 
     let run = staple_cmd(&pkg, &cache)
-        .args(["run", "--macro-engine=compiled", "--stdlib"])
+        .args(["run", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -267,7 +267,7 @@ main ()
     let stdlib = repo_root().join("stdlib");
 
     let run = staple_cmd(&pkg, &cache)
-        .args(["run", "--macro-engine=compiled", "--stdlib"])
+        .args(["run", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -294,7 +294,7 @@ main ()
     let compile = staple_cmd(&pkg, &cache)
         .args(["compile", "src/main.sta", "-o"])
         .arg(&compile_out)
-        .args(["--macro-engine=compiled", "--stdlib"])
+        .args(["--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -311,14 +311,14 @@ main ()
 
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn stdlib_builds_with_compiled_engine() {
+fn stdlib_builds_with_compiled_macros() {
     let temp = TempDir::new("stdlib-build");
     let stdlib_copy = temp.0.join("stdlib");
     let cache = temp.0.join("cache");
     copy_dir_all(&repo_root().join("stdlib"), &stdlib_copy);
 
     let build = staple_cmd(&stdlib_copy, &cache)
-        .args(["build", "--macro-engine=compiled", "--stdlib"])
+        .args(["build", "--stdlib"])
         .arg(&stdlib_copy)
         .output()
         .unwrap();
@@ -375,7 +375,7 @@ pub def main = () => {
 ",
     );
     let check = staple_cmd(&pkg, &temp.0.join("cache"))
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -388,7 +388,7 @@ pub def main = () => {
         ),
         "{stderr}"
     );
-    // The interpreter's own check doesn't report the macro a second time.
+    // The macro is reported once.
     assert!(!stderr.contains("compile-time name `getpid`"), "{stderr}");
 }
 
@@ -424,7 +424,7 @@ pub def main = () => {
 ",
     );
     let check = staple_cmd(&pkg, &temp.0.join("cache"))
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -490,7 +490,7 @@ fn dependents_share_a_package_library() {
     write_dependent_packages(&temp.0);
     let app = temp.0.join("app");
     let check = staple_cmd(&app, &temp.0.join("cache"))
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -522,7 +522,7 @@ fn a_changed_dependency_rebuilds_its_package_library_once() {
     let app = temp.0.join("app");
     let check = || {
         staple_cmd(&app, &temp.0.join("cache"))
-            .args(["check", "--macro-engine=compiled", "--stdlib"])
+            .args(["check", "--stdlib"])
             .arg(repo_root().join("stdlib"))
             .output()
             .unwrap()
@@ -562,7 +562,7 @@ fn a_prebuilt_standard_library_macro_library_is_used_without_a_build() {
     copy_dir_all(&repo_root().join("stdlib"), &stdlib);
 
     let install = staple_cmd(&stdlib, &temp.0.join("install-cache"))
-        .args(["build", "--macro-engine=compiled", "--stdlib"])
+        .args(["build", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -613,7 +613,7 @@ pub def main = () => {
         .current_dir(&pkg)
         .env("XDG_CACHE_HOME", &fresh)
         .env("STAPLE_MACRO_STATS", "1")
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -666,7 +666,7 @@ pub def main = () => {
     );
 
     let first = staple_cmd(&pkg, &cache)
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -684,7 +684,7 @@ pub def main = () => {
 
     // Second build with identical sources loads every library from the cache.
     let second = staple_cmd(&pkg, &cache)
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -729,7 +729,7 @@ pub def main = () => {
     )
     .unwrap();
     let third = staple_cmd(&pkg, &cache)
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -751,7 +751,7 @@ pub def main = () => {
     );
     fs::write(pkg.join("src/main.sta"), source).unwrap();
     let fourth = staple_cmd(&pkg, &cache)
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -791,7 +791,7 @@ pub def main = () => {
     );
 
     let first = staple_cmd(&pkg, &cache)
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -823,7 +823,7 @@ pub def main = () => {
     assert_eq!(corrupted, 1, "expected 1 keep_cached manifest to corrupt");
 
     let second = staple_cmd(&pkg, &cache)
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(&stdlib)
         .output()
         .unwrap();
@@ -836,11 +836,10 @@ pub def main = () => {
     );
 }
 
-/// `staple expand` on a single file makes its calls through the server, and
-/// `--tree-dump` gives the same tree with either engine.
+/// `staple expand` on a single file makes its calls through the server.
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn a_single_file_expands_the_same_with_either_engine() {
+fn a_single_file_expands_with_compiled_macros() {
     let temp = TempDir::new("single-file");
     let source = temp.0.join("main.sta");
     fs::write(
@@ -859,43 +858,37 @@ let b: I32 = when { a > 1 => 3, True => keep 4 }
 ",
     )
     .unwrap();
-    let expand = |engine: &str| {
-        let output = staple_cmd(&temp.0, &temp.0.join("cache"))
-            .args(["expand", "--tree-dump", &format!("--macro-engine={engine}"), "--stdlib"])
-            .arg(repo_root().join("stdlib"))
-            .arg(&source)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        assert!(output.status.success(), "{engine} expand failed: {stderr}");
-        (String::from_utf8_lossy(&output.stdout).into_owned(), stderr)
-    };
-    let (interpreted, _) = expand("interp");
-    let (compiled, stats) = expand("compiled");
+    let output = staple_cmd(&temp.0, &temp.0.join("cache"))
+        .args(["expand", "--stdlib"])
+        .arg(repo_root().join("stdlib"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    let stats = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "expand failed: {stats}");
+    let expanded = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(stats.contains("calls: keep 2 in"), "{stats}");
     // `if` is a template, which the compiler fills without a call.
     assert!(!stats.contains("calls: if "), "{stats}");
     assert!(stats.contains("calls: when "), "{stats}");
-    assert!(compiled.contains("Match"), "{compiled}");
-    assert_eq!(interpreted, compiled);
+    assert!(expanded.contains("match"), "{expanded}");
 }
 
-/// Differences task 12's engine comparison found, each fixed in the compiled
-/// engine: an item sequence after a bodyless type, an `@compiled_only` name
-/// imported by a closure, iteration (an import from a companion, and a blanket
+/// Programs compiled code once expanded differently from the interpreter:
+/// an item sequence after a bodyless type, an `@compiled_only` name imported
+/// by a closure, iteration (an import from a companion, and a blanket
 /// companion method), a generic `typegroup`, and the position of an error in
 /// syntax a macro produced inside another macro's code.
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn compiled_expansion_matches_the_interpreter_on_task_12_differences() {
+fn compiled_expansion_handles_programs_that_once_differed() {
     let temp = TempDir::new("task-12");
     let cache = temp.0.join("cache");
-    let run = |name: &str, engine: &str, command: &[&str], source: &str| {
+    let run = |name: &str, command: &[&str], source: &str| {
         let path = temp.0.join(name);
         fs::write(&path, source).unwrap();
         let output = staple_cmd(&temp.0, &cache)
             .args(command)
-            .arg(format!("--macro-engine={engine}"))
             .arg("--stdlib")
             .arg(repo_root().join("stdlib"))
             .arg(&path)
@@ -960,17 +953,13 @@ let value: Bounded = Bounded.Value 42
         ),
     ];
     for (name, source) in sources {
-        let (ok, interpreted, stderr) = run(name, "interp", &["expand", "--tree-dump"], source);
-        assert!(ok, "{name}: interpreter failed: {stderr}");
-        let (ok, compiled, stderr) = run(name, "compiled", &["expand", "--tree-dump"], source);
-        assert!(ok, "{name}: compiled engine failed: {stderr}");
-        assert_eq!(interpreted, compiled, "{name}");
-        let (ok, _, stderr) = run(name, "compiled", &["check"], source);
-        assert!(ok, "{name}: compiled check failed: {stderr}");
+        let (ok, _, stderr) = run(name, &["expand"], source);
+        assert!(ok, "{name}: expand failed: {stderr}");
+        let (ok, _, stderr) = run(name, &["check"], source);
+        assert!(ok, "{name}: check failed: {stderr}");
     }
     let (ok, _, stderr) = run(
         "located.sta",
-        "compiled",
         &["check"],
         "\
 use std.syntax.*
@@ -985,13 +974,13 @@ let c: I32 = m 2
     assert_eq!(stderr.matches("unknown name `nope`").count(), 1, "{stderr}");
 }
 
-/// Runs `check` on a one-file package with `engine`, returning whether it
-/// passed and its standard error.
-fn check_with_engine(label: &str, source: &str, engine: &str) -> (bool, String) {
+/// Runs `check` on a one-file package, returning whether it passed and its
+/// standard error.
+fn check_source(label: &str, source: &str) -> (bool, String) {
     let temp = TempDir::new(label);
     let pkg = write_package(&temp.0, label, source);
     let check = staple_cmd(&pkg, &temp.0.join("cache"))
-        .args(["check", &format!("--macro-engine={engine}"), "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -1022,7 +1011,7 @@ pub def main = () => {
     let _sum = a + b
 }
 ";
-    let (passed, stderr) = check_with_engine("typed-parameters", source, "compiled");
+    let (passed, stderr) = check_source("typed-parameters", source);
     assert!(passed, "check failed: {stderr}");
     assert!(stderr.contains(": annotated"), "{stderr}");
     assert!(stderr.contains(": typed"), "{stderr}");
@@ -1031,7 +1020,7 @@ pub def main = () => {
 
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn a_macro_parameter_without_a_type_is_rejected_by_both_engines() {
+fn a_macro_parameter_without_a_type_is_rejected() {
     let source = "\
 use std.syntax.*
 
@@ -1043,28 +1032,23 @@ pub def main = () => {
     let _b: I32 = mixed 1 2
 }
 ";
-    let messages = [("interp", "untyped-interp"), ("compiled", "untyped-compiled")].map(
-        |(engine, label)| {
-            let (passed, stderr) = check_with_engine(label, source, engine);
-            assert!(!passed, "{engine} accepted an untyped parameter: {stderr}");
-            stderr
-                .lines()
-                .filter(|line| line.contains("has no type"))
-                .map(|line| line[line.find("parameter `").unwrap()..].to_owned())
-                .collect::<Vec<_>>()
-        },
-    );
-    assert_eq!(messages[0].len(), 2, "{messages:?}");
-    assert!(messages[0][0].contains("parameter `expr` of macro `bare`"), "{messages:?}");
-    assert!(messages[0][0].contains("annotate the macro"), "{messages:?}");
-    assert!(messages[0][0].contains("give the parameter a type"), "{messages:?}");
-    assert!(messages[0][1].contains("parameter `untyped` of macro `mixed`"), "{messages:?}");
-    assert_eq!(messages[0], messages[1], "the engines word it differently");
+    let (passed, stderr) = check_source("untyped", source);
+    assert!(!passed, "an untyped parameter was accepted: {stderr}");
+    let messages = stderr
+        .lines()
+        .filter(|line| line.contains("has no type"))
+        .map(|line| line[line.find("parameter `").unwrap()..].to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages[0].contains("parameter `expr` of macro `bare`"), "{messages:?}");
+    assert!(messages[0].contains("annotate the macro"), "{messages:?}");
+    assert!(messages[0].contains("give the parameter a type"), "{messages:?}");
+    assert!(messages[1].contains("parameter `untyped` of macro `mixed`"), "{messages:?}");
 }
 
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn an_unannotated_macro_keeps_the_result_its_body_has_under_both_engines() {
+fn an_unannotated_macro_keeps_the_result_its_body_has() {
     let source = "\
 use std.syntax.*
 
@@ -1074,10 +1058,8 @@ pub def main = () => {
     let _a: I32 = identity 1
 }
 ";
-    for (engine, label) in [("interp", "result-interp"), ("compiled", "result-compiled")] {
-        let (passed, stderr) = check_with_engine(label, source, engine);
-        assert!(passed, "{engine} rejected the macro: {stderr}");
-    }
+    let (passed, stderr) = check_source("result", source);
+    assert!(passed, "the macro was rejected: {stderr}");
 }
 
 /// The lines of `stderr` that carry a diagnostic containing `marker`, without
@@ -1091,7 +1073,7 @@ fn diagnostics_containing(stderr: &str, marker: &str) -> Vec<String> {
 
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn parse_quote_and_parse_all_without_a_type_are_rejected_by_both_engines() {
+fn parse_quote_and_parse_all_without_a_type_are_rejected() {
     let main = "\npub def main = () => {\n    let _a: I32 = bad 1\n}\n";
     let sources = [
         (
@@ -1122,24 +1104,21 @@ fn parse_quote_and_parse_all_without_a_type_are_rejected_by_both_engines() {
     ];
     for (name, macro_source, marker) in sources {
         let source = format!("{macro_source}{main}");
-        let messages = ["interp", "compiled"].map(|engine| {
-            let (passed, stderr) = check_with_engine(&format!("{name}-{engine}"), &source, engine);
-            assert!(!passed, "{engine} accepted `{name}`: {stderr}");
-            diagnostics_containing(&stderr, marker)
-        });
-        assert_eq!(messages[0].len(), 1, "{name}: {messages:?}");
-        assert_eq!(messages[0], messages[1], "{name}: the engines word it differently");
+        let (passed, stderr) = check_source(name, &source);
+        assert!(!passed, "`{name}` was accepted: {stderr}");
+        let messages = diagnostics_containing(&stderr, marker);
+        assert_eq!(messages.len(), 1, "{name}: {messages:?}");
         if marker.contains("parse_quote") {
-            assert!(messages[0][0].contains("annotate the binding"), "{name}: {messages:?}");
-            assert!(messages[0][0].contains("use `T :: expression`"), "{name}: {messages:?}");
-            assert!(messages[0][0].contains("declare the macro's result type"), "{name}: {messages:?}");
+            assert!(messages[0].contains("annotate the binding"), "{name}: {messages:?}");
+            assert!(messages[0].contains("use `T :: expression`"), "{name}: {messages:?}");
+            assert!(messages[0].contains("declare the macro's result type"), "{name}: {messages:?}");
         }
     }
 }
 
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn each_fix_the_parse_quote_diagnostic_names_is_accepted_by_both_engines() {
+fn each_fix_the_parse_quote_diagnostic_names_is_accepted() {
     for (name, macro_source) in [
         (
             "binding",
@@ -1157,127 +1136,14 @@ fn each_fix_the_parse_quote_diagnostic_names_is_accepted_by_both_engines() {
         let source = format!(
             "use std.syntax.*\n\n{macro_source}\npub def main = () => {{\n    let _a: I32 = good 1\n}}\n"
         );
-        for engine in ["interp", "compiled"] {
-            let (passed, stderr) = check_with_engine(&format!("fix-{name}-{engine}"), &source, engine);
-            assert!(passed, "{engine} rejected the `{name}` fix: {stderr}");
-        }
+        let (passed, stderr) = check_source(&format!("fix-{name}"), &source);
+        assert!(passed, "the `{name}` fix was rejected: {stderr}");
     }
 }
 
-fn expand_tree_dump_with_engine(label: &str, source: &str, engine: &str) -> String {
-    let temp = TempDir::new(label);
-    let pkg = write_package(&temp.0, label, source);
-    let expand = staple_cmd(&pkg, &temp.0.join("cache"))
-        .args(["expand", "--tree-dump", &format!("--macro-engine={engine}"), "--stdlib"])
-        .arg(repo_root().join("stdlib"))
-        .arg("src/main.sta")
-        .output()
-        .unwrap();
-    assert!(
-        expand.status.success(),
-        "{engine} expand failed: {}",
-        String::from_utf8_lossy(&expand.stderr)
-    );
-    String::from_utf8_lossy(&expand.stdout).into_owned()
-}
-
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn documented_declarations_rebuilt_with_clone_or_typegroup_keep_docs_under_both_engines() {
-    let clone_source = "\
-use std.syntax.*
-
-macro @clone_item: Item -> Item = item => Clone.clone item
-
-/// A documented type.
-@clone_item
-type Documented = I32
-";
-    let interp_clone = expand_tree_dump_with_engine("docs-clone-interp", clone_source, "interp");
-    let compiled_clone = expand_tree_dump_with_engine("docs-clone-compiled", clone_source, "compiled");
-    assert!(
-        compiled_clone.contains("\" A documented type.\""),
-        "compiled Clone.clone dropped docs:\n{compiled_clone}"
-    );
-    assert_eq!(interp_clone, compiled_clone);
-
-    let typegroup_source = "\
-use std.syntax.*
-
-def add_doc = (syntax: Syntax, move item: Item) => Item :: match Parse.parse_all.<Modifier> syntax {
-    Ok modifier => ModifiedItem (modifiers: Sequence (first: modifier, rest: Sequence ()), item: item),
-    _ => panic \"expected doc modifier\",
-}
-
-macro @a: move Item -> Item = move item => add_doc (quote { @doc(\"a\") }, item)
-macro @b: move Item -> Item = move item => add_doc (quote { @doc(\"b\") }, item)
-macro @c: move Item -> Item = move item => add_doc (quote { @doc(\"c\") }, item)
-
-@all(@a) @variants(@c) @doc(\"group\")
-typegroup Switch { @b Enabled, Disabled }
-";
-    let interp_tg = expand_tree_dump_with_engine("docs-tg-interp", typegroup_source, "interp");
-    let compiled_tg = expand_tree_dump_with_engine("docs-tg-compiled", typegroup_source, "compiled");
-    assert_eq!(interp_tg, compiled_tg);
-}
-
-#[test]
-#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn items_rebuilt_with_clone_keep_their_docs_once_under_both_engines() {
-    // A member's docs must not be taken for the group's own, and docs after
-    // the modifiers must not be added again.
-    let source = "\
-use std.syntax.*
-
-macro @clone_item: Item -> Item = item => Clone.clone item
-macro @clone_again: Item -> Item = item => Clone.clone item
-
-/// Outer docs.
-@clone_item
-typegroup Switch {
-    /// Enabled docs.
-    Enabled,
-    Disabled,
-}
-
-@clone_item @clone_again
-/// Docs after the modifiers.
-type After
-";
-    let interp = expand_tree_dump_with_engine("docs-typegroup-interp", source, "interp");
-    let compiled = expand_tree_dump_with_engine("docs-typegroup-compiled", source, "compiled");
-    for docs in ["\" Outer docs.\"", "\" Docs after the modifiers.\""] {
-        assert_eq!(
-            compiled.matches(docs).count(),
-            1,
-            "compiled Clone.clone lost or repeated {docs}:\n{compiled}"
-        );
-    }
-    assert_eq!(interp, compiled);
-}
-
-#[test]
-#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn a_modifier_written_twice_applies_twice_under_both_engines() {
-    // Compiled code's result is parsed again with new syntax IDs, so the second
-    // `@clone_item` must still be recognized as the one written in the source.
-    let source = "\
-use std.syntax.*
-
-macro @clone_item: Item -> Item = item => Clone.clone item
-
-@clone_item @clone_item
-type Twice = I32
-";
-    let interp = expand_tree_dump_with_engine("modifier-twice-interp", source, "interp");
-    let compiled = expand_tree_dump_with_engine("modifier-twice-compiled", source, "compiled");
-    assert!(compiled.contains("Twice"), "{compiled}");
-    assert_eq!(interp, compiled);
-}
-
-#[test]
-#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn a_modifier_that_emits_itself_is_recursion_under_both_engines() {
+fn a_modifier_that_emits_itself_is_recursion() {
     let source = "\
 use std.syntax.*
 
@@ -1289,43 +1155,15 @@ macro @again: Item -> Item = item => {
 @again
 type Looping = I32
 ";
-    let messages = ["interp", "compiled"].map(|engine| {
-        let (passed, stderr) = check_with_engine(&format!("modifier-again-{engine}"), source, engine);
-        assert!(!passed, "{engine} accepted a modifier that emits itself: {stderr}");
-        let lines = diagnostics_containing(&stderr, "recursive modifier macro expansion of `@again`");
-        assert_eq!(lines.len(), 1, "{engine}: {stderr}");
-        lines[0].clone()
-    });
-    assert_eq!(messages[0], messages[1]);
+    let (passed, stderr) = check_source("modifier-again", source);
+    assert!(!passed, "a modifier that emits itself was accepted: {stderr}");
+    let lines = diagnostics_containing(&stderr, "recursive modifier macro expansion of `@again`");
+    assert_eq!(lines.len(), 1, "{stderr}");
 }
 
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn docs_moved_behind_a_modifier_keep_dollar_quote_and_backslash_under_both_engines() {
-    let source = "\
-use std.syntax.*
-
-macro @identity: move Item -> Item = move item => item
-macro @apply: (Parenthesized<Separated<Modifier, Comma>>; Item) -> Item = (argument; item) => match Clone.clone argument {
-    Parenthesized (Separated (_, modifiers, _)) => ModifiedItem (modifiers: modifiers, item: Clone.clone item),
-}
-
-@apply(@identity,)
-/// Costs $price, or \"quoted\" \\ text.
-let documented = 42
-";
-    let interp = expand_tree_dump_with_engine("docs-escape-interp", source, "interp");
-    let compiled = expand_tree_dump_with_engine("docs-escape-compiled", source, "compiled");
-    assert!(
-        compiled.contains("Costs $price"),
-        "compiled engine dropped the doc:\n{compiled}"
-    );
-    assert_eq!(interp, compiled);
-}
-
-#[test]
-#[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn invalid_ident_spelling_reports_the_same_diagnostic_under_both_engines() {
+fn invalid_ident_spelling_is_reported() {
     let source = "\
 use std.syntax.*
 
@@ -1335,23 +1173,15 @@ pub def main = () => {
     let _x = invalid 1
 }
 ";
-    let messages = ["interp", "compiled"].map(|engine| {
-        let (passed, stderr) = check_with_engine(&format!("invalid-ident-{engine}"), source, engine);
-        assert!(!passed, "{engine} accepted invalid Ident spelling: {stderr}");
-        let lines = diagnostics_containing(&stderr, "`not an identifier` is not a valid identifier spelling");
-        assert_eq!(lines.len(), 1, "{engine}: {stderr}");
-        lines[0]
-            .split(" at line ")
-            .next()
-            .unwrap()
-            .to_owned()
-    });
-    assert_eq!(messages[0], messages[1]);
+    let (passed, stderr) = check_source("invalid-ident", source);
+    assert!(!passed, "invalid Ident spelling was accepted: {stderr}");
+    let lines = diagnostics_containing(&stderr, "`not an identifier` is not a valid identifier spelling");
+    assert_eq!(lines.len(), 1, "{stderr}");
 }
 
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn macro_whose_body_is_compile_error_reports_its_message_under_both_engines() {
+fn macro_whose_body_is_compile_error_reports_its_message() {
     let source = "\
 use std.syntax.*
 
@@ -1361,18 +1191,15 @@ pub def main = () => {
     let _x = refuse 1
 }
 ";
-    let messages = ["interp", "compiled"].map(|engine| {
-        let (passed, stderr) = check_with_engine(&format!("compile-error-{engine}"), source, engine);
-        assert!(!passed, "{engine} accepted compile_error macro: {stderr}");
-        diagnostics_containing(&stderr, "macro `refuse` panicked: refused")
-    });
-    assert_eq!(messages[0].len(), 1, "{messages:?}");
-    assert_eq!(messages[0], messages[1]);
+    let (passed, stderr) = check_source("compile-error", source);
+    assert!(!passed, "a compile_error macro was accepted: {stderr}");
+    let messages = diagnostics_containing(&stderr, "macro `refuse` panicked: refused");
+    assert_eq!(messages.len(), 1, "{messages:?}");
 }
 
 #[test]
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
-fn splicing_type_parameters_before_wrap_keeps_wrap_under_both_engines() {
+fn splicing_type_parameters_before_wrap_keeps_wrap() {
     let source = "\
 use std.syntax.*
 
@@ -1396,10 +1223,8 @@ pub def main = () => {
     let _copy: Number = number
 }
 ";
-    for engine in ["interp", "compiled"] {
-        let (passed, stderr) = check_with_engine(&format!("typeparams-wrap-{engine}"), source, engine);
-        assert!(passed, "{engine} rejected TypeParameters before wrap: {stderr}");
-    }
+    let (passed, stderr) = check_source("typeparams-wrap", source);
+    assert!(passed, "TypeParameters before wrap was rejected: {stderr}");
 }
 
 /// A package with one macro, `bump`, whose code holds `version`. The quote's
@@ -1463,7 +1288,7 @@ fn age(path: &Path) {
 
 fn check_package(package: &Path, cache: &Path) -> String {
     let output = staple_cmd(package, cache)
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -1481,7 +1306,7 @@ fn two_processes_build_and_load_the_same_package_at_once() {
     // Both processes start before either has a library to load.
     let spawn = || {
         staple_cmd(&package, &cache)
-            .args(["check", "--macro-engine=compiled", "--stdlib"])
+            .args(["check", "--stdlib"])
             .arg(repo_root().join("stdlib"))
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -1571,11 +1396,11 @@ match Sum {
 }
 ";
 
-/// Runs the package at `pkg` with the compiled engine, returning what it
+/// Runs the package at `pkg`, returning what it
 /// printed and the macro stats it reported.
 fn run_constants(pkg: &Path, cache: &Path) -> (String, String) {
     let run = staple_cmd(pkg, cache)
-        .args(["run", "--macro-engine=compiled", "--stdlib"])
+        .args(["run", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -1771,7 +1596,7 @@ fn constants_folded_by_the_compiler_have_the_values_their_build_gives() {
     );
     let built = staple_cmd(&pkg, &temp.0.join("built-cache"))
         .env("STAPLE_CONSTANT_FAST_PATH", "off")
-        .args(["run", "--macro-engine=compiled", "--stdlib"])
+        .args(["run", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -1792,7 +1617,7 @@ fn the_standard_library_builds_no_constant_library() {
         .current_dir(&pkg)
         .env("XDG_CACHE_HOME", temp.0.join("cache"))
         .env("STAPLE_MACRO_STATS", "1")
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -1860,7 +1685,7 @@ println \"${Endless}\"
     );
     let output = staple_cmd(&pkg, &cache)
         .env("STAPLE_MACRO_TIMEOUT", "1s")
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -1938,7 +1763,7 @@ println \"${Bumped} ${Lowest}\"
 ",
     );
     let output = staple_cmd(&pkg, &cache)
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -2048,7 +1873,7 @@ def via_value = (n: U8) => U8 :: {{
         &source("const Big: U8 = via_value 200u8\n\nprintln \"${Big}\"\n"),
     );
     let output = staple_cmd(&pkg, &cache)
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -2167,7 +1992,7 @@ let _ = Word
 ",
     );
     let output = staple_cmd(&pkg, &cache)
-        .args(["check", "--macro-engine=compiled", "--stdlib"])
+        .args(["check", "--stdlib"])
         .arg(repo_root().join("stdlib"))
         .output()
         .unwrap();
@@ -2205,7 +2030,7 @@ let total = Big + small
     let compile = |target: Option<&str>| {
         let mut command = staple_cmd(&pkg, &cache);
         command
-            .args(["compile", "--macro-engine=compiled", "--emit", "llvm", "--stdlib"])
+            .args(["compile", "--emit", "llvm", "--stdlib"])
             .arg(repo_root().join("stdlib"));
         if let Some(target) = target {
             command.args(["--target", target]);

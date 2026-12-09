@@ -729,7 +729,7 @@ impl CompiledMacroBackend {
         let nested = self
             .for_dependency()
             .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
-        crate::with_macro_backend(Box::new(nested), true, || {
+        crate::with_macro_backend(Box::new(nested), || {
             prepare_package_library(dependency_program, dependency_package)
         })
     }

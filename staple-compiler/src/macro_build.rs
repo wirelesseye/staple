@@ -4,8 +4,7 @@
 //! a closure library for each macro of the program being expanded, caches
 //! them ([`cache`]), links them with the host's C compiler and runs calls in a
 //! `__macro-server` child process. A [`NameResolver`](crate::NameResolver)
-//! whose engine is [`MacroEngine::Compiled`] installs one for its own
-//! expansion; a caller that runs several phases under one backend, as the
+//! with no backend installed starts one for its own expansion; a caller that runs several phases under one backend, as the
 //! command-line compiler does, installs it with
 //! [`with_macro_backend`](crate::with_macro_backend).
 
@@ -21,35 +20,6 @@ pub use backend::{
     CompiledMacroBackend, LibraryRecord, UnavailableMacroBackend, is_pending_library,
     pending_library_reason,
 };
-
-/// Which engine runs macro calls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MacroEngine {
-    Interp,
-    #[default]
-    Compiled,
-}
-
-impl MacroEngine {
-    /// `STAPLE_MACRO_ENGINE` (`interp` or `compiled`), else compiled code.
-    /// An unknown value is ignored.
-    pub fn from_environment() -> Self {
-        std::env::var("STAPLE_MACRO_ENGINE")
-            .ok()
-            .and_then(|value| parse_macro_engine(&value).ok())
-            .unwrap_or_default()
-    }
-}
-
-pub fn parse_macro_engine(value: &str) -> Result<MacroEngine, String> {
-    match value {
-        "interp" => Ok(MacroEngine::Interp),
-        "compiled" => Ok(MacroEngine::Compiled),
-        _ => Err(format!(
-            "unknown macro engine `{value}`; expected `interp` or `compiled`"
-        )),
-    }
-}
 
 /// Where the compiled engine finds its server and keeps its libraries.
 #[derive(Debug, Clone)]

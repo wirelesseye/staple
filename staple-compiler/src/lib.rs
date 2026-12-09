@@ -35,7 +35,6 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 pub use codegen::*;
 pub use expansion_render::render_expanded_module;
 pub use lower::*;
-pub use macro_build::MacroEngine;
 pub use macro_expand::compiled_call::{
     ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CompiledCall, ConstantCall, EntryId,
     MacroBackend, OverloadId,

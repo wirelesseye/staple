@@ -1371,23 +1371,37 @@ mod tests {
             .load_source(&source, root)
             .expect("the input loads");
         // Expansion needs a large stack, and records on the thread it runs on.
-        // Recorded values hold the interpreter's own values, which stay on
-        // that thread, so each call leaves it as a message and its result's
-        // fragments.
+        // Each call leaves it as a message, with the item the call generated
+        // as its result.
         let calls = std::thread::Builder::new()
             .stack_size(256 * 1024 * 1024)
             .spawn(move || {
-                let (expanded, calls) = record_calls(|| {
-                    crate::macro_expand::expand_program_checked(program, false, None, false)
+                let config = crate::macro_build::MacroBuildConfig::for_embedding()
+                    .expect("tests have a macro server");
+                let backend = crate::macro_build::CompiledMacroBackend::new(config)
+                    .expect("the backend starts");
+                let (expanded, calls) = crate::with_macro_backend(Box::new(backend), || {
+                    record_calls(|| {
+                        crate::macro_expand::expand_program_checked(program, false, None, false)
+                    })
                 });
-                let (_, _, diagnostics) = expanded
+                let (expanded, _, diagnostics) = expanded
                     .unwrap_or_else(|diagnostics| panic!("the input expands: {diagnostics:?}"));
                 assert!(diagnostics.is_empty(), "the input expands: {diagnostics:?}");
+                let results = expanded
+                    .module(expanded.entry())
+                    .syntax
+                    .items
+                    .iter()
+                    .filter(|item| matches!(item, staple_syntax::Item::TraitImplementation(_)))
+                    .map(|item| item.syntax().clone())
+                    .collect::<Vec<_>>();
                 calls
                     .into_iter()
                     .filter(|call| call.declaration.name == "derive_eq")
+                    .zip(results)
                     .enumerate()
-                    .map(|(index, call)| {
+                    .map(|(index, (call, result))| {
                         let message = Message::Call {
                             library: 0,
                             entry: crate::macro_expand::check_program::entry_function_name(
@@ -1401,8 +1415,7 @@ mod tests {
                             },
                             arguments: call.arguments.clone(),
                         };
-                        let result = call.interpreted.expect("the interpreter expanded the call");
-                        (message, result.syntaxes())
+                        (message, vec![result])
                     })
                     .collect::<Vec<_>>()
             })

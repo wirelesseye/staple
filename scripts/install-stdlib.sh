@@ -43,12 +43,9 @@ else
     set -- cargo run --release --quiet -p staple --manifest-path "$repo/Cargo.toml" --
 fi
 
+# Also builds the macro-mode object and package library every dependent
+# loads.
 "$@" build --manifest-path "$destination/staple.kdl" --stdlib "$destination"
-
-# The macro-mode object and package library every dependent loads. The
-# normal objects above are already cached, so this only adds the macro
-# library work.
-"$@" build --manifest-path "$destination/staple.kdl" --stdlib "$destination" --macro-engine=compiled
 
 echo "Prebuilt standard library objects are in $destination/target"
 echo "Its compiled macro library is in $destination/target/<host>/macros"

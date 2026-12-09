@@ -2,7 +2,6 @@
 """Snapshot and compare `staple expand` output for the standard library, the corpus and the examples.
 
   capture DIR   run `staple expand` over every input and store the results under DIR
-                (`--macro-engine interp` expands with the interpreter)
   compare A B   report inputs whose expansion differs between two captured directories
 
 Inputs are the standard library's entry files, every corpus program (written
@@ -61,11 +60,9 @@ def collect_inputs(dump):
     return inputs
 
 
-def expand(binary, source, timeout, stdlib=None, engine=None):
-    engine_arguments = [f"--macro-engine={engine}"] if engine else []
+def expand(binary, source, timeout, stdlib=None):
     try:
-        result = subprocess.run([str(binary), "expand", *engine_arguments, "--stdlib", str(stdlib or ROOT / "stdlib"),
-                                 str(source)],
+        result = subprocess.run([str(binary), "expand", "--stdlib", str(stdlib or ROOT / "stdlib"), str(source)],
                                 capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return dict(status="timeout", stdout="", stderr="")
@@ -84,15 +81,15 @@ def capture(args):
             inputs = {name: (Path(args.stdlib) / "std" / name[len("stdlib/"):] if name.startswith("stdlib/") else path)
                       for name, path in inputs.items()}
         warm_up = next((path for name, path in inputs.items() if not name.startswith("stdlib/")), None)
-        if args.macro_engine != "interp" and warm_up:
+        if warm_up:
             # Compiled code builds the standard library's macros the first time a
             # binary runs them. Build them once here, without a time limit, so the
             # parallel runs reuse them instead of each building them at once. A
             # standard library file as the input doesn't build them, so the
             # warm-up input is from outside it.
-            expand(binary, warm_up, None, args.stdlib, args.macro_engine)
+            expand(binary, warm_up, None, args.stdlib)
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            results = list(pool.map(lambda source: expand(binary, source, args.timeout, args.stdlib, args.macro_engine), inputs.values()))
+            results = list(pool.map(lambda source: expand(binary, source, args.timeout, args.stdlib), inputs.values()))
     for name, result in zip(inputs, results):
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -131,8 +128,6 @@ def main():
     capture_parser.add_argument("--stdlib", help="standard library to expand against; default is this checkout's")
     capture_parser.add_argument("--jobs", type=int, default=os.cpu_count())
     capture_parser.add_argument("--timeout", type=float, default=120)
-    capture_parser.add_argument("--macro-engine", choices=["compiled", "interp"],
-                                help="engine to expand with; default is the binary's (compiled)")
     compare_parser = commands.add_parser("compare")
     compare_parser.add_argument("old")
     compare_parser.add_argument("new")

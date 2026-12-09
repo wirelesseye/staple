@@ -29,7 +29,6 @@ use syntax_ops::{
 
 use crate::program::source_location_at;
 use crate::{FloatType, IntegerType, ModuleId, Program, ResolvedMacro};
-use check_program::check_mode;
 pub(crate) use parse::is_macro_runtime_intrinsic;
 use closure::{ClosureIndex, Lookup, MacroClosure};
 use parse::{ParseImpl, ParseTarget, SyntaxIntrinsic, TypeEnv};
@@ -1946,13 +1945,31 @@ pub(crate) fn expand_program_recovering(
     program: Program,
     recovering: bool,
 ) -> Result<(Program, MacroAnalysis, Vec<Diagnostic>), Vec<Diagnostic>> {
-    expand_program_checked(program, recovering, check_mode(), true)
+    expand_program_checked(program, recovering, None, true)
 }
 
 /// Like [`expand_program_recovering`], with the closure check chosen by the
 /// caller. Without `run_check`, the material for the check stays in the
-/// analysis.
+/// analysis. With no backend installed, one is started for this expansion
+/// alone.
 pub(crate) fn expand_program_checked(
+    program: Program,
+    recovering: bool,
+    check_mode: Option<check_program::CheckMode>,
+    run_check: bool,
+) -> Result<(Program, MacroAnalysis, Vec<Diagnostic>), Vec<Diagnostic>> {
+    if compiled_call::compiling() {
+        return expand_program_with_backend(program, recovering, check_mode, run_check);
+    }
+    let backend = crate::macro_build::MacroBuildConfig::for_embedding()
+        .and_then(crate::macro_build::CompiledMacroBackend::new)
+        .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
+    compiled_call::with_macro_backend(Box::new(backend), || {
+        expand_program_with_backend(program, recovering, check_mode, run_check)
+    })
+}
+
+fn expand_program_with_backend(
     mut program: Program,
     recovering: bool,
     check_mode: Option<check_program::CheckMode>,
@@ -1970,7 +1987,7 @@ pub(crate) fn expand_program_checked(
                 return Err(expander.diagnostics);
             }
         }
-    } else if check_mode.is_none() && check_program::check_before_run_enabled() {
+    } else if check_mode.is_none() {
         expander.check_before_run = true;
         expander.program_shell = Some(Arc::new(program.clone()));
     }
@@ -1997,7 +2014,7 @@ pub(crate) fn expand_program_checked(
         // the same syntax-level check the successful path applies to macros
         // that never became ready. Compiled code checks its code as ordinary
         // code, which needs expansion.
-        if !compiled_call::strict_compiled_mode() {
+        if !compiled_call::compiling() {
             expander.validate_compile_time_code();
             expander.check_parse_impls();
         }
@@ -2083,25 +2100,31 @@ pub(crate) fn expand_program_checked(
         }
         walked.push((module_index, parts));
     }
-    // The static check runs on the syntax expansion produced: macro calls in a
-    // closure have been expanded before the macro became ready. Compiled
-    // code checks what no library checked as ordinary code instead.
-    if compiled_call::strict_compiled_mode() {
+    // Compiled code checks what no library checked as ordinary code. A check
+    // program of every or of the invoked macros does that check itself.
+    if !matches!(
+        check_mode,
+        Some(check_program::CheckMode::All | check_program::CheckMode::Invoked)
+    ) {
         expander.check_unchecked_code();
-    } else {
-        expander.validate_compile_time_code();
     }
     let own_package = program.package_of(program.entry());
     let mut check = check_mode
         .map(|mode| expander.check_snapshot(mode, own_package, program.modules().len()));
-    if check.is_some() && check_mode == Some(check_program::CheckMode::PackageLibrary) {
-        // A check program keeps helper bodies as code. Normal expansion leaves
-        // them as written because only the interpreter's evaluator runs them,
-        // so their macro calls are expanded here, now that every macro is
-        // ready. Dependencies are included whole, and a package library checks
-        // all of them.
+    if check.is_some() {
+        // A check program keeps helper and macro bodies as code. Normal
+        // expansion leaves them as written, because a macro's library expands
+        // its closure itself, so their macro calls are expanded here, now that
+        // every macro is ready. Dependencies are included whole; of the
+        // program's own package, a check of the invoked macros holds only
+        // their closures.
         for (module_index, parts) in &mut walked {
             let module = program.modules()[*module_index].id;
+            if check_mode == Some(check_program::CheckMode::Invoked)
+                && program.package_of(module) == own_package
+            {
+                continue;
+            }
             for part in parts {
                 let items = Rc::make_mut(part);
                 for item in items {
@@ -2393,6 +2416,9 @@ struct MacroExpander {
     /// `@compiled_only` items separated before the walk, spliced into closure
     /// check programs when a [`MacroBackend`] is active.
     compiled_only_items: Vec<(ModuleId, Item)>,
+    /// Set while a check snapshot makes macros ready; their libraries are
+    /// not built, since the check program checks them.
+    readying_for_check: bool,
     /// `@interpreted_only` item IDs separated before the walk, excluded from
     /// closure check programs when a [`MacroBackend`] is active.
     interpreted_only_items: HashSet<SyntaxId>,
@@ -3387,6 +3413,7 @@ impl MacroExpander {
             prepared_macros: HashSet::new(),
             checked_units: HashSet::new(),
             compiled_only_items: Vec::new(),
+            readying_for_check: false,
             interpreted_only_items: HashSet::new(),
             compiled_only_expanded: None,
             constant_values: HashMap::new(),
@@ -3558,7 +3585,7 @@ impl MacroExpander {
                 .filter(|helper| binding_is_compile_time_helper(&helper.binding))
                 .map(|helper| (helper.module, (*helper.binding).clone()))
                 .collect(),
-            binding_types: if compiled_call::strict_compiled_mode() {
+            binding_types: if compiled_call::compiling() {
                 HashMap::new()
             } else {
                 self.compile_binding_types.clone()
@@ -3648,7 +3675,7 @@ impl MacroExpander {
         // ordinary code.
         let start = self.diagnostics.len();
         self.check_parse_impls();
-        if compiled_call::strict_compiled_mode() {
+        if compiled_call::compiling() {
             self.diagnostics.truncate(start);
         }
     }
@@ -3701,7 +3728,7 @@ impl MacroExpander {
         // after expansion for a template. The interpreter's static check
         // models only what the interpreter can run, so it would reject code
         // compiled code runs fine.
-        if compiled_call::strict_compiled_mode() {
+        if compiled_call::compiling() {
             self.macro_checks.insert(definition.key.clone(), true);
             return true;
         }
@@ -6075,10 +6102,10 @@ impl MacroExpander {
             ),
         };
         let argument = argument.map(|argument| argument.value);
-        let recorded = self.record_modifier_call(definition, trees.clone(), &call_span);
+        self.record_modifier_call(definition, trees.clone(), &call_span);
         self.invocation_spans.push(call_span.clone());
         self.running_macros.push(definition.declaration.syntax.id);
-        let compiled = if definition.is_template && compiled_call::strict_compiled_mode() {
+        let compiled = if definition.is_template {
             None
         } else {
             compiled_call::when_compiling(trees.clone())
@@ -6090,17 +6117,12 @@ impl MacroExpander {
         };
         self.running_macros.pop();
         self.invocation_spans.pop();
-        self.record_result(recorded, result.clone().map(SyntaxValue::Items));
         result
     }
 
-    /// Under `--macro-engine=compiled`, no macro body runs in the interpreter:
-    /// a call compiled code couldn't take is reported instead. Returns whether
-    /// the call was refused.
+    /// Reports a call of a macro with a body that compiled code didn't make,
+    /// which nothing else runs. Returns `true`, for the caller to stop.
     fn refuse_interpreter(&mut self, definition: &MacroDefinition, call_span: &Span) -> bool {
-        if !compiled_call::strict_compiled_mode() {
-            return false;
-        }
         self.diagnostics.push(Diagnostic::new(
             call_span.clone(),
             format!(
@@ -6435,26 +6457,6 @@ impl MacroExpander {
         true
     }
 
-    /// Folds the `const` `binding` with the evaluator, replacing its
-    /// initializer with the value's expression when that succeeds.
-    fn evaluate_constant(&mut self, module: ModuleId, binding: &mut Binding) {
-        let Some(value) = &binding.value else {
-            return;
-        };
-        let span = value.syntax().span.clone();
-        let annotation = binding.annotation_body();
-        let float = annotation.and_then(|annotation| self.named_float_type(module, annotation));
-        let integer = annotation.and_then(|annotation| self.named_integer_type(module, annotation));
-        let folded = self
-            .eval_expression(module, value, &mut Environment::new())
-            .and_then(|result| self.assign_float_type(result, float, span.clone()))
-            .and_then(|result| self.assign_integer_type(result, integer, span.clone()))
-            .and_then(|result| self.value_to_expression(result, span, module, annotation));
-        if let Some(folded) = folded {
-            binding.value = Some(folded);
-        }
-    }
-
     fn expand_block_item_contents(&mut self, module: ModuleId, item: &mut Item, depth: usize) {
         match item {
             Item::Binding(binding) => {
@@ -6464,17 +6466,8 @@ impl MacroExpander {
                 if binding.kind == BindingKind::Const {
                     if self.computes_constant(binding) {
                         self.fold_constant(module, binding);
-                    } else if compiled_call::compiling() && binding.value.is_some() {
+                    } else if binding.value.is_some() {
                         self.fold_block_constant(module, binding);
-                    } else {
-                        // What the initializer calls has to be expanded first.
-                        let ready = binding.value.as_ref().is_some_and(|value| {
-                            let span = value.syntax().span.clone();
-                            self.ensure_expression_ready(module, value, &span, None).is_ok()
-                        });
-                        if ready {
-                            self.evaluate_constant(module, binding);
-                        }
                     }
                 }
             }
@@ -7335,16 +7328,13 @@ impl MacroExpander {
         if !self.check_before_running(definition) {
             return None;
         }
-        let recorded = match definition.kind {
-            MacroKind::User(_) => self.record_call(definition, &arguments, &call_span),
-            _ => None,
-        };
+        if let MacroKind::User(_) = definition.kind {
+            self.record_call(definition, &arguments, &call_span);
+        }
         self.invocation_spans.push(call_span.clone());
         self.running_macros.push(definition.declaration.syntax.id);
         let compiled = match definition.kind {
-            MacroKind::User(_)
-                if !(definition.is_template && compiled_call::strict_compiled_mode()) =>
-            {
+            MacroKind::User(_) if !definition.is_template => {
                 self.call_trees(definition, &arguments)
                     .and_then(|trees| self.call_compiled(definition, trees, &call_span))
             }
@@ -7356,7 +7346,6 @@ impl MacroExpander {
         };
         self.running_macros.pop();
         self.invocation_spans.pop();
-        self.record_result(recorded, result.clone());
         result
     }
 
@@ -9277,14 +9266,6 @@ impl MacroExpander {
         self.assign_integer_type(value, integer, span)
     }
 
-    /// The `companion F32`/`companion F64` module of `float`.
-    fn float_companion(&self, float: FloatType) -> Option<ModuleId> {
-        match float {
-            FloatType::F32 => self.float_companion_modules[0],
-            FloatType::F64 => self.float_companion_modules[1],
-        }
-    }
-
     /// The float type a type expression names in `module`. A type name maps
     /// to its companion's namespace, so this recognizes `F64` and an import
     /// of it under another name, and not an unrelated type called `F64`.
@@ -9753,281 +9734,6 @@ impl MacroExpander {
                 None
             }
         }
-    }
-
-    /// Converts a compile-time `Value` produced by folding a `const`
-    /// initializer back into a literal `Expression` the rest of the
-    /// pipeline (resolve, typecheck, codegen) can treat like any other
-    /// literal-valued binding. Integers, floats, strings, and (possibly
-    /// nested) products of those can be represented this way. `expected` is
-    /// the binding's annotation, read in `module`, which lets an untyped
-    /// float, including one inside a product, take the float type it names.
-    fn value_to_expression(
-        &mut self,
-        value: Value,
-        span: Span,
-        module: ModuleId,
-        expected: Option<&Type>,
-    ) -> Option<Expression> {
-        let float_hint = expected.and_then(|expected| self.named_float_type(module, expected));
-        let value = match value {
-            Value::Float(float, None) if float_hint.is_some() => Value::Float(float, float_hint),
-            value => value,
-        };
-        if let Value::Integer(integer, Some(integer_type)) = value
-            && let Some(width) = integer_type.fixed_width()
-        {
-            let (min, max) = if integer_type.is_signed() {
-                (-(1_i128 << (width - 1)), (1_i128 << (width - 1)) - 1)
-            } else {
-                (0, (1_i128 << width) - 1)
-            };
-            // Report the folded value itself: the literal a reification would
-            // spell is not something the user wrote.
-            if integer < min || integer > max {
-                self.diagnostics.push(Diagnostic::new(
-                    span,
-                    format!(
-                        "constant value `{integer}` does not fit in `{}`",
-                        integer_type.name()
-                    ),
-                ));
-                return None;
-            }
-        }
-        match value {
-            Value::Integer(integer, integer_type) if integer >= 0 => {
-                let suffix = integer_type
-                    .map(crate::IntegerType::suffix)
-                    .unwrap_or_default();
-                Some(Expression::Integer(staple_syntax::IntegerExpression {
-                    syntax: Syntax::synthetic(self.fresh_id(), span),
-                    literal: format!("{integer}{suffix}"),
-                }))
-            }
-            Value::Integer(integer, integer_type) => {
-                // Literals cannot carry a leading `-`. Keep `0 - |n|` as
-                // operator syntax so desugaring binds the standard trait.
-                // Subtract one from the magnitude first, so even the smallest
-                // value of a narrow type reifies with a literal that fits.
-                // A typed value suffixes the zero; an untyped one puts the
-                // binding's annotation on it instead, so a magnitude too large
-                // for the default literal type is still checked against the
-                // constant's own integer type.
-                let zero = match integer_type {
-                    Some(integer_type) => Expression::Integer(staple_syntax::IntegerExpression {
-                        syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                        literal: format!("0{}", integer_type.suffix()),
-                    }),
-                    None => {
-                        let zero = Expression::Integer(staple_syntax::IntegerExpression {
-                            syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                            literal: "0".to_string(),
-                        });
-                        match expected {
-                            Some(ty) => Expression::TypeAscription(Box::new(
-                                staple_syntax::TypeAscriptionExpression {
-                                    syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                                    value: Box::new(zero),
-                                    ty: ty.clone(),
-                                },
-                            )),
-                            None => zero,
-                        }
-                    }
-                };
-                let magnitude = Expression::Integer(staple_syntax::IntegerExpression {
-                    syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                    literal: (integer.unsigned_abs() - 1).to_string(),
-                });
-                let negated = Expression::Binary(staple_syntax::BinaryExpression {
-                    syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                    operator_syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                    operator: BinaryOperator::Subtract,
-                    left: Box::new(zero),
-                    right: Box::new(magnitude),
-                });
-                let one = Expression::Integer(staple_syntax::IntegerExpression {
-                    syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                    literal: "1".to_string(),
-                });
-                Some(Expression::Binary(staple_syntax::BinaryExpression {
-                    syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                    operator_syntax: Syntax::synthetic(self.fresh_id(), span),
-                    operator: BinaryOperator::Subtract,
-                    left: Box::new(negated),
-                    right: Box::new(one),
-                }))
-            }
-            // A literal takes its type from context, so it spells an untyped
-            // float, or a typed one where the binding expects that type. A
-            // reified literal may carry a leading `-`: source literals cannot,
-            // but this is compiler-built syntax that later phases only parse.
-            Value::Float(float, float_type)
-                if float.is_finite() && (float_type.is_none() || float_type == float_hint) =>
-            {
-                Some(self.float_literal(float, span))
-            }
-            // An untyped NaN or infinity came from literal arithmetic, and
-            // reifies as that arithmetic so its type is still inferred.
-            Value::Float(float, None) => {
-                let numerator = if float.is_nan() { 0.0 } else { float.signum() };
-                let numerator = self.float_literal(numerator, span.clone());
-                let zero = self.float_literal(0.0, span.clone());
-                Some(Expression::Binary(staple_syntax::BinaryExpression {
-                    syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                    operator_syntax: Syntax::synthetic(self.fresh_id(), span),
-                    operator: BinaryOperator::Divide,
-                    left: Box::new(numerator),
-                    right: Box::new(zero),
-                }))
-            }
-            // Any other typed float, including a non-finite one, reifies as
-            // its exact bit pattern through its type's `from_bits`, which
-            // fixes the type and keeps NaN payload bits.
-            Value::Float(float, Some(float_type)) => {
-                let Some(companion) = self.float_companion(float_type) else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "a typed compile-time float requires the standard library's float companions",
-                    ));
-                    return None;
-                };
-                let bits = match float_type {
-                    FloatType::F32 => u64::from(parse::narrow_to_f32(float).to_bits()),
-                    FloatType::F64 => float.to_bits(),
-                };
-                let callee = Expression::Name(staple_syntax::NameExpression {
-                    syntax: {
-                        let mut syntax = Syntax::synthetic(self.fresh_id(), span.clone());
-                        syntax.definition_module = Some(companion.0);
-                        syntax
-                    },
-                    name: format!("__{}_from_bits", float_type.intrinsic_name()),
-                });
-                let argument = Expression::Integer(staple_syntax::IntegerExpression {
-                    syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                    literal: bits.to_string(),
-                });
-                Some(Expression::Call(staple_syntax::CallExpression {
-                    spread: false,
-                    syntax: Syntax::synthetic(self.fresh_id(), span),
-                    callee: Box::new(callee),
-                    argument: Box::new(argument),
-                }))
-            }
-            Value::Char(value) => Some(Expression::Char(staple_syntax::CharExpression {
-                syntax: Syntax::synthetic(self.fresh_id(), span),
-                literal: staple_syntax::string_literal::encode_char(value),
-            })),
-            // `Value::String`'s payload is already the raw, quoted source
-            // literal (see `Expression::String`'s handling in
-            // `eval_expression`, which clones `StringExpression::literal`
-            // verbatim rather than decoding it) — reuse it as-is rather
-            // than re-encoding, which would double-quote the result.
-            Value::String(string) => Some(Expression::String(staple_syntax::StringExpression {
-                syntax: Syntax::synthetic(self.fresh_id(), span),
-                literal: string,
-            })),
-            Value::Product(fields, slotted) => {
-                let element_types: Vec<Option<&Type>> = match expected {
-                    Some(Type::Product(product))
-                        if !product.variadic && product.elements.len() == fields.len() =>
-                    {
-                        product
-                            .elements
-                            .iter()
-                            .map(|element| Some(&element.ty))
-                            .collect()
-                    }
-                    _ => vec![None; fields.len()],
-                };
-                let elements = fields
-                    .into_iter()
-                    .zip(element_types)
-                    .map(|((name, value), expected)| {
-                        Some(staple_syntax::ProductElement {
-                            syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                            name,
-                            designated: false,
-                            value: self.value_to_expression(
-                                value,
-                                span.clone(),
-                                module,
-                                expected,
-                            )?,
-                            spread: false,
-                            named_spread: false,
-                        })
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Some(Expression::Product(staple_syntax::ProductExpression {
-                    slotted,
-                    syntax: Syntax::synthetic(self.fresh_id(), span),
-                    elements,
-                }))
-            }
-            Value::Nominal(name, _) if name == "None" => {
-                Some(Expression::Name(staple_syntax::NameExpression {
-                    syntax: Syntax::synthetic(self.fresh_id(), span),
-                    name,
-                }))
-            }
-            Value::Nominal(name, payload) if name == "Some" => {
-                // The payload takes its type from the annotation's `Option<T>`,
-                // so a negative or wide integer is checked as `T`, not `I32`.
-                let payload_type = expected.and_then(option_payload_type);
-                let value =
-                    self.value_to_expression(*payload, span.clone(), module, payload_type)?;
-                let callee = Expression::Name(staple_syntax::NameExpression {
-                    syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
-                    name,
-                });
-                Some(Expression::Call(staple_syntax::CallExpression {
-                    spread: false,
-                    syntax: Syntax::synthetic(self.fresh_id(), span),
-                    callee: Box::new(callee),
-                    argument: Box::new(value),
-                }))
-            }
-            other => {
-                let description = match other {
-                    Value::Function { .. }
-                    | Value::Helper(..)
-                    | Value::Intrinsic(_)
-                    | Value::TraitMember(..)
-                    | Value::Method(..)
-                    | Value::TypeApplied(..) => "a function value",
-                    Value::Stream { .. } => "a parse stream",
-                    Value::Syntax(_) => "a syntax value",
-                    Value::Sequence(_) => "a sequence value",
-                    Value::Separated { .. } => "a separated sequence value",
-                    Value::Nominal(..) => "a nominal value",
-                    Value::Integer(_, _)
-                    | Value::Float(..)
-                    | Value::Char(_)
-                    | Value::String(_)
-                    | Value::Product(_, _) => {
-                        unreachable!()
-                    }
-                };
-                self.diagnostics.push(Diagnostic::new(
-                    span,
-                    format!(
-                        "{description} cannot be represented as a compile-time constant; \
-                         `const` initializers must fold to an integer, a float, a string, or a product of those"
-                    ),
-                ));
-                None
-            }
-        }
-    }
-
-    fn float_literal(&mut self, float: f64, span: Span) -> Expression {
-        Expression::Float(staple_syntax::FloatExpression {
-            syntax: Syntax::synthetic(self.fresh_id(), span),
-            literal: format!("{float:?}"),
-        })
     }
 
     /// Folds a lowered builtin arithmetic/comparison operator call (e.g.
@@ -11260,20 +10966,6 @@ fn unwrap_singleton_product(mut ty: &Type) -> &Type {
         ty = &element.ty;
     }
     ty
-}
-
-/// The `T` of an `Option<T>` annotation.
-fn option_payload_type(ty: &Type) -> Option<&Type> {
-    let Type::Application(application) = ty else {
-        return None;
-    };
-    let Type::Named(name) = application.callee.as_ref() else {
-        return None;
-    };
-    if name.namespace.is_some() || name.name != "Option" {
-        return None;
-    }
-    Some(unwrap_singleton_product(&application.argument))
 }
 
 /// Reads `Sequence<T>` as a repeated syntax element of type `T`.

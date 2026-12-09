@@ -16,7 +16,7 @@ use crossbeam_channel::{Receiver, Sender};
 use staple_compiler::macro_build::{CompiledMacroBackend, LibraryRecord, MacroBuildConfig};
 use staple_compiler::{
     BindingType, ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CompiledCall, ConstantCall, MacroBackend,
-    MacroEngine, ModuleId, NameResolver,
+    ModuleId, NameResolver,
     OverloadId, Program, ResolvedModule,
 };
 use staple_syntax::{Diagnostic, Syntax, SyntaxId};
@@ -130,9 +130,8 @@ impl MacroBuilds {
         source: &ProgramSource,
     ) -> (Option<ResolvedModule>, Vec<Diagnostic>) {
         let backend = Box::new(self.backend.clone());
-        let resolved = staple_compiler::with_macro_backend(backend, true, || {
+        let resolved = staple_compiler::with_macro_backend(backend, || {
             NameResolver::new()
-                .with_macro_engine(MacroEngine::Compiled)
                 .resolve_program_recovering(program)
         });
         if let Some(version) = self.backend.lock().finish_analysis() {
@@ -209,9 +208,8 @@ pub(super) fn run_build(
                 return BuildOutcome::Unchanged;
             }
         };
-    staple_compiler::with_macro_backend(Box::new(backend.clone()), true, || {
+    staple_compiler::with_macro_backend(Box::new(backend.clone()), || {
         NameResolver::new()
-            .with_macro_engine(MacroEngine::Compiled)
             .with_macro_build(config.clone())
             .resolve_program_recovering(program)
     });

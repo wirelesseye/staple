@@ -2853,7 +2853,6 @@ mod tests {
             .load_source_at(&path, source)
             .unwrap();
         let resolved = NameResolver::new()
-            .with_macro_engine(MacroEngine::Compiled)
             .resolve_program(program)
             .unwrap_or_else(|errors| panic!("{errors:?}"));
         let typed = TypeChecker::new().check(resolved).unwrap();

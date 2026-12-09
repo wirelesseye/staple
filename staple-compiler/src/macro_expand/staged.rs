@@ -259,6 +259,7 @@ impl MacroExpander {
         let start = definition.declaration.syntax.id;
         let compiling = super::compiled_call::compiling();
         if !(compiling || self.check_before_run)
+            || self.readying_for_check
             || definition.is_template
             || !matches!(definition.kind, super::MacroKind::User(_))
             || self.prepared_macros.contains(&start)

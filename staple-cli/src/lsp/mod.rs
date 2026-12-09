@@ -978,9 +978,8 @@ impl Server {
             }
             MacroSetup::Unavailable(reason) => {
                 let backend = staple_compiler::macro_build::UnavailableMacroBackend::new(reason.clone());
-                staple_compiler::with_macro_backend(Box::new(backend), true, || {
+                staple_compiler::with_macro_backend(Box::new(backend), || {
                     NameResolver::new()
-                        .with_macro_engine(staple_compiler::MacroEngine::Compiled)
                         .resolve_program_recovering(program)
                 })
             }
@@ -1697,7 +1696,7 @@ impl TestResolver {
     }
 
     fn run<T>(self, resolve: impl FnOnce(NameResolver) -> T) -> T {
-        let resolver = NameResolver::new().with_macro_engine(staple_compiler::MacroEngine::Compiled);
+        let resolver = NameResolver::new();
         let config = MacroBuildConfig::for_embedding().expect("tests have a macro server");
         if self.building {
             return resolve(resolver.with_macro_build(config));
@@ -1708,7 +1707,7 @@ impl TestResolver {
             staple_compiler::macro_build::LibraryRecord::default(),
         )
         .expect("tests have a macro server");
-        staple_compiler::with_macro_backend(Box::new(backend), true, || resolve(resolver))
+        staple_compiler::with_macro_backend(Box::new(backend), || resolve(resolver))
     }
 }
 

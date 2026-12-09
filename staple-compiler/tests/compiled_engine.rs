@@ -8,25 +8,36 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use staple_compiler::macro_build::{CompiledMacroBackend, MacroBuildConfig};
 use staple_compiler::{
     ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CompiledCall, ConstantCall, MacroBackend,
-    MacroEngine, NameResolver, OverloadId, Program, ProgramLoader, TypeChecker, with_macro_backend,
+    NameResolver, OverloadId, Program, ProgramLoader, TypeChecker, with_macro_backend,
 };
 use staple_syntax::{Diagnostic, Syntax, SyntaxId};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-fn resolve(
-    source: &str,
-    engine: MacroEngine,
-) -> Result<staple_compiler::TypedModule, Vec<Diagnostic>> {
+fn resolve(source: &str) -> Result<staple_compiler::TypedModule, Vec<Diagnostic>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let program = ProgramLoader::new()
         .with_standard_library_root(root.join("stdlib"))
         .load_source(source, root)
         .unwrap_or_else(|error| panic!("load: {error}"));
-    let resolved = NameResolver::new()
-        .with_macro_engine(engine)
-        .resolve_program(program)?;
+    let resolved = NameResolver::new().resolve_program(program)?;
     TypeChecker::new().check(resolved)
+}
+
+/// `source` expanded with compiled macros: its own items in their debug
+/// form, which keeps what rendering them as source would not, such as docs.
+fn expanded_items(source: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let program = ProgramLoader::new()
+        .with_standard_library_root(root.join("stdlib"))
+        .load_source(source, root)
+        .unwrap_or_else(|error| panic!("load: {error}"));
+    let config = MacroBuildConfig::for_embedding().expect("the macro server is found");
+    let backend = CompiledMacroBackend::new(config).expect("the backend starts");
+    let expanded = with_macro_backend(Box::new(backend), || staple_compiler::expand_macros(program))
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    let items = &expanded.module(expanded.entry()).syntax.items;
+    staple_syntax::with_compact_syntax_debug(|| format!("{items:#?}"))
 }
 
 /// The libraries named `closure-<name>-…` in any directory the build writes.
@@ -77,7 +88,7 @@ macro compiled_engine_probe: Expr -> Expr = value => {
 
 pub def main = () => compiled_engine_probe 41
 ";
-    resolve(source, MacroEngine::Compiled).unwrap_or_else(|errors| panic!("{errors:?}"));
+    resolve(source).unwrap_or_else(|errors| panic!("{errors:?}"));
     assert!(
         !closure_libraries("compiled_engine_probe").is_empty(),
         "the compiled engine built a closure library for the macro"
@@ -96,7 +107,7 @@ macro compiled_engine_panics: Expr -> Expr = value => {
 
 pub def main = () => compiled_engine_panics 1
 ";
-    let compiled = resolve(source, MacroEngine::Compiled).expect_err("the macro panics");
+    let compiled = resolve(source).expect_err("the macro panics");
     let messages = compiled
         .iter()
         .map(|diagnostic| diagnostic.message.clone())
@@ -111,7 +122,7 @@ pub def main = () => compiled_engine_panics 1
 
 /// The messages of the diagnostics `source` gets with the compiled engine.
 fn compiled_messages(source: &str) -> Vec<String> {
-    match resolve(source, MacroEngine::Compiled) {
+    match resolve(source) {
         Ok(_) => Vec::new(),
         Err(diagnostics) => diagnostics
             .into_iter()
@@ -210,11 +221,121 @@ pub def main = () => 0
             inner: CompiledMacroBackend::new(config).expect("a backend starts"),
             checks: checks.clone(),
         };
-        with_macro_backend(Box::new(backend), true, || NameResolver::new().resolve_program(program))
+        with_macro_backend(Box::new(backend), || NameResolver::new().resolve_program(program))
             .unwrap_or_else(|errors| panic!("{errors:?}"));
     }
     let checks = checks.lock().unwrap();
     assert_eq!(checks.len(), 2, "both builds ask for the check: {checks:?}");
     assert_ne!(checks[0], CodeCheck::Pending, "{checks:?}");
     assert_eq!(checks[1], CodeCheck::Cached, "{checks:?}");
+}
+
+#[test]
+fn documented_declarations_rebuilt_with_clone_or_typegroup_keep_docs() {
+    let cloned = expanded_items(
+        "\
+use std.syntax.*
+
+macro @clone_item: Item -> Item = item => Clone.clone item
+
+/// A documented type.
+@clone_item
+type Documented = I32
+",
+    );
+    assert!(cloned.contains("\" A documented type.\""), "Clone.clone dropped docs:\n{cloned}");
+
+    let grouped = expanded_items(
+        "\
+use std.syntax.*
+
+def add_doc = (syntax: Syntax, move item: Item) => Item :: match Parse.parse_all.<Modifier> syntax {
+    Ok modifier => ModifiedItem (modifiers: Sequence (first: modifier, rest: Sequence ()), item: item),
+    _ => panic \"expected doc modifier\",
+}
+
+macro @a: move Item -> Item = move item => add_doc (quote { @doc(\"a\") }, item)
+macro @b: move Item -> Item = move item => add_doc (quote { @doc(\"b\") }, item)
+macro @c: move Item -> Item = move item => add_doc (quote { @doc(\"c\") }, item)
+
+@all(@a) @variants(@c) @doc(\"group\")
+typegroup Switch { @b Enabled, Disabled }
+",
+    );
+    for docs in ["\"group\"", "\"a\"", "\"b\"", "\"c\""] {
+        assert!(grouped.contains(docs), "{docs} is missing:\n{grouped}");
+    }
+}
+
+#[test]
+fn items_rebuilt_with_clone_keep_their_docs_once() {
+    // A member's docs must not be taken for the group's own, and docs after
+    // the modifiers must not be added again.
+    let expanded = expanded_items(
+        "\
+use std.syntax.*
+
+macro @clone_item: Item -> Item = item => Clone.clone item
+macro @clone_again: Item -> Item = item => Clone.clone item
+
+/// Outer docs.
+@clone_item
+typegroup Switch {
+    /// Enabled docs.
+    Enabled,
+    Disabled,
+}
+
+@clone_item @clone_again
+/// Docs after the modifiers.
+type After
+",
+    );
+    for docs in ["\" Outer docs.\"", "\" Docs after the modifiers.\"", "\" Enabled docs.\""] {
+        assert_eq!(
+            expanded.matches(docs).count(),
+            1,
+            "Clone.clone lost or repeated {docs}:\n{expanded}"
+        );
+    }
+}
+
+#[test]
+fn a_modifier_written_twice_applies_twice() {
+    // Compiled code's result is parsed again with new syntax IDs, so the second
+    // `@clone_item` must still be recognized as the one written in the source.
+    let expanded = expanded_items(
+        "\
+use std.syntax.*
+
+macro @clone_item: Item -> Item = item => Clone.clone item
+
+@clone_item @clone_item
+type Twice = I32
+",
+    );
+    assert!(expanded.contains("Twice"), "{expanded}");
+    assert!(!expanded.contains("Modified("), "a modifier was left:\n{expanded}");
+}
+
+#[test]
+fn docs_moved_behind_a_modifier_keep_dollar_quote_and_backslash() {
+    let expanded = expanded_items(
+        "\
+use std.syntax.*
+
+macro @identity: move Item -> Item = move item => item
+macro @apply: (Parenthesized<Separated<Modifier, Comma>>; Item) -> Item = (argument; item) => match Clone.clone argument {
+    Parenthesized (Separated (_, modifiers, _)) => ModifiedItem (modifiers: modifiers, item: Clone.clone item),
+}
+
+@apply(@identity,)
+/// Costs $price, or \"quoted\" \\ text.
+let documented = 42
+",
+    );
+    assert!(
+        expanded.contains("Costs $price, or \\\"quoted\\\" \\\\ text."),
+        "the doc lost its text:\n{expanded}"
+    );
 }

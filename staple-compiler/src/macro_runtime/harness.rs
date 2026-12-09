@@ -256,7 +256,7 @@ pub(crate) fn install_templates(run: &CheckRun) {
     crate::macro_runtime::quote::install_templates(std::sync::Arc::new(run.templates.clone()));
 }
 
-/// One macro call made both ways.
+/// One recorded macro call, made again through its compiled entry function.
 pub(crate) struct CallOutcome {
     pub(crate) call: crate::macro_expand::compiled_call::RecordedCall,
     /// The compiled result, read by the macro's result category, or why it
@@ -279,8 +279,8 @@ impl CallOutcome {
     }
 }
 
-/// The first mark compiled calls use, far from the interpreter's, so a test
-/// can tell which engine stamped a token.
+/// The first mark compiled calls use, far from any expansion's own, so a test
+/// can tell which marks the compiled call stamped.
 pub(crate) const FIRST_COMPILED_MARK: u64 = 1_000_000;
 
 /// Expands `source` while recording its macro calls, then makes every call of

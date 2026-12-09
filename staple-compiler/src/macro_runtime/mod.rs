@@ -16,8 +16,6 @@ pub mod server;
 pub mod wire;
 
 #[cfg(test)]
-pub(crate) mod compare;
-#[cfg(test)]
 pub(crate) mod harness;
 
 /// Finds the concrete instance symbol a source function's name lowered to.

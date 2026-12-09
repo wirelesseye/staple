@@ -36,11 +36,6 @@ pub(crate) struct RecordedCall {
     pub(crate) arguments: Vec<ArgTree>,
     /// The declared result category.
     pub(crate) result: MetaType,
-    /// What the interpreter's call returned, when it succeeded.
-    pub(crate) interpreted: Option<ExpandedSyntax>,
-    /// How long the interpreter's call took, when it succeeded.
-    pub(crate) elapsed: Option<std::time::Duration>,
-    started: std::time::Instant,
 }
 
 thread_local! {
@@ -250,7 +245,6 @@ pub trait MacroBackend: Send {
 
 pub(crate) struct ActiveBackend {
     backend: Box<dyn MacroBackend>,
-    strict: bool,
 }
 
 thread_local! {
@@ -273,25 +267,13 @@ pub(crate) fn retry_backend() -> Option<ActiveBackend> {
         let active = engine.as_ref()?;
         Some(ActiveBackend {
             backend: active.backend.retry()?,
-            strict: active.strict,
         })
     })
 }
 
 /// Runs `f` with `backend` making the macro calls it takes on this thread.
-///
-/// When `strict` is `true`, no non-template macro body or helper may fall back
-/// to the interpreter.
-pub fn with_macro_backend<T>(
-    backend: Box<dyn MacroBackend>,
-    strict: bool,
-    f: impl FnOnce() -> T,
-) -> T {
-    let previous = ENGINE.with(|current| {
-        current
-            .borrow_mut()
-            .replace(ActiveBackend { backend, strict })
-    });
+pub fn with_macro_backend<T>(backend: Box<dyn MacroBackend>, f: impl FnOnce() -> T) -> T {
+    let previous = ENGINE.with(|current| current.borrow_mut().replace(ActiveBackend { backend }));
     let value = f();
     ENGINE.with(|current| *current.borrow_mut() = previous);
     value
@@ -299,10 +281,6 @@ pub fn with_macro_backend<T>(
 
 pub(super) fn compiling() -> bool {
     ENGINE.with(|engine| engine.borrow().is_some())
-}
-
-pub(super) fn strict_compiled_mode() -> bool {
-    ENGINE.with(|engine| engine.borrow().as_ref().is_some_and(|active| active.strict))
 }
 
 pub(super) fn prepare_compiled_library(
@@ -458,19 +436,19 @@ impl ExpandedSyntax {
 }
 
 impl MacroExpander {
-    /// Records a function-style call before the interpreter runs it, and
-    /// returns its index for [`Self::record_result`].
+    /// Records a function-style call, when calls are being recorded.
     pub(super) fn record_call(
         &mut self,
         definition: &MacroDefinition,
         arguments: &[MacroArgument],
         call_span: &Span,
-    ) -> Option<usize> {
+    ) {
         if !recording() {
-            return None;
+            return;
         }
-        let arguments = self.argument_trees(definition, arguments)?;
-        self.record_trees(definition, arguments, call_span)
+        if let Some(arguments) = self.argument_trees(definition, arguments) {
+            self.record_trees(definition, arguments, call_span);
+        }
     }
 
     pub(super) fn argument_trees(
@@ -624,11 +602,10 @@ impl MacroExpander {
         definition: &MacroDefinition,
         arguments: Option<Vec<ArgTree>>,
         call_span: &Span,
-    ) -> Option<usize> {
-        if !recording() {
-            return None;
+    ) {
+        if let Some(arguments) = arguments.filter(|_| recording()) {
+            self.record_trees(definition, arguments, call_span);
         }
-        self.record_trees(definition, arguments?, call_span)
     }
 
     fn record_trees(
@@ -636,10 +613,12 @@ impl MacroExpander {
         definition: &MacroDefinition,
         arguments: Vec<ArgTree>,
         call_span: &Span,
-    ) -> Option<usize> {
+    ) {
         RECORDED.with(|recorded| {
             let mut recorded = recorded.borrow_mut();
-            let calls = recorded.as_mut()?;
+            let Some(calls) = recorded.as_mut() else {
+                return;
+            };
             calls.push(RecordedCall {
                 overload: definition.overload_id(),
                 declaration: definition.declaration.clone(),
@@ -647,25 +626,8 @@ impl MacroExpander {
                 call_site: call_span.clone(),
                 arguments,
                 result: definition.result.clone(),
-                interpreted: None,
-                elapsed: None,
-                started: std::time::Instant::now(),
             });
-            Some(calls.len() - 1)
         })
-    }
-
-    /// Records what the interpreter's call `index` returned.
-    pub(super) fn record_result(&self, index: Option<usize>, result: Option<SyntaxValue>) {
-        let (Some(index), Some(result)) = (index, result) else {
-            return;
-        };
-        RECORDED.with(|recorded| {
-            if let Some(call) = recorded.borrow_mut().as_mut().and_then(|calls| calls.get_mut(index)) {
-                call.elapsed = Some(call.started.elapsed());
-                call.interpreted = Some(ExpandedSyntax(result));
-            }
-        });
     }
 }
 

@@ -15163,7 +15163,7 @@ fn a_macro_that_shares_a_rejected_helper_does_not_run() {
 }
 
 #[test]
-fn an_invalid_parse_impl_stops_expansion() {
+fn an_invalid_parse_impl_is_reported() {
     let messages = expansion_messages(concat!(
         "use std.syntax.(Parse, ParseError, Expr, parse_quote)\n",
         "type Local wrap I32\n",
@@ -15173,15 +15173,13 @@ fn an_invalid_parse_impl_stops_expansion() {
         "        ParseError \"no\"\n",
         "    }\n",
         "}\n",
-        "macro bad: Expr -> Expr = value => { panic \"ran the body\"; value }\n",
-        "let a: I32 = bad 1\n",
+        "macro unrelated: Expr -> Expr = value => Expr :: parse_quote { $value }\n",
+        "let a: I32 = unrelated 1\n",
     ));
+    // The macro's closure doesn't reach the implementation, so it runs, and
+    // the implementation is checked as the package's unchecked code.
     assert!(
-        messages.iter().any(|message| message.contains("expected")),
-        "{messages:?}"
-    );
-    assert!(
-        !messages.iter().any(|message| message.contains("ran the body")),
+        messages.iter().any(|message| message.contains("expected `I32`, found `String`")),
         "{messages:?}"
     );
 }
@@ -15195,7 +15193,7 @@ fn an_unused_macro_with_a_bad_macro_call_is_reported() {
         "let a: I32 = 1\n",
     ));
     assert!(
-        messages.iter().any(|message| message.contains("requires 2 arguments")),
+        messages.iter().any(|message| message.contains("macro `takes`")),
         "{messages:?}"
     );
 }
@@ -21343,7 +21341,7 @@ fn template_macros_keep_hygiene() {
 #[test]
 fn template_modifiers_return_their_parameter() {
     let text = expanded_text(concat!(
-        "macro @same = item: Item => item\n",
+        "macro @same = move item: Item => item\n",
         "@same\n",
         "pub let answer = 42\n",
     ));
@@ -21353,10 +21351,10 @@ fn template_modifiers_return_their_parameter() {
 #[test]
 fn a_macro_parameter_needs_a_type_from_the_annotation_or_the_parameter() {
     for accepted in [
-        "macro identity: Expr -> Expr = expr => expr\n",
-        "macro identity = expr: Expr => expr\n",
-        "macro pair: (Expr; Expr) -> Expr = (left; right) => left\n",
-        "macro pair = (left: Expr; right: Expr) => left\n",
+        "macro identity: move Expr -> Expr = move expr => expr\n",
+        "macro identity = move expr: Expr => expr\n",
+        "macro pair: (Expr; Expr) -> Expr = (left; right) => Clone.clone left\n",
+        "macro pair = (move left: Expr; right: Expr) => left\n",
     ] {
         assert_eq!(expansion_messages(accepted), Vec::<String>::new(), "{accepted}");
     }
@@ -21374,7 +21372,7 @@ fn a_macro_parameter_needs_a_type_from_the_annotation_or_the_parameter() {
 fn an_unannotated_macro_keeps_the_result_its_body_has() {
     let accepted = concat!(
         "use std.syntax.*\n",
-        "macro identity = expr: Expr => expr\n",
+        "macro identity = move expr: Expr => expr\n",
         "let value: I32 = identity 1\n",
     );
     assert_eq!(expansion_messages(accepted), Vec::<String>::new(), "{accepted}");

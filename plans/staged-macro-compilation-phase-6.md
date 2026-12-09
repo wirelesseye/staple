@@ -46,16 +46,16 @@ built-in macros, templates and staging.
 - **Expansion must not change** except where a decision says so. The check is
   `scripts/compare-expansion.py` against the compiled baseline, which task 1
   captures again at the start of the phase. Explain every difference in
-  Findings. `compare-engines.py` stays a check until task 6 deletes it.
-- `scripts/check-macro-closures.py --mode all` stays clean after every commit
-  that touches the expander or the standard library.
+  Findings. Task 6 deleted `compare-engines.py`.
+- `scripts/check-macro-closures.py` stays clean after every commit that
+  touches the expander or the standard library.
 - **Verify in three sizes.** A full tier takes about two hours.
   - *While working on a task:* run only the tests the change touches, for
     example `cargo test --release -p staple-compiler --test compiled_engine`.
     No `verify.sh`.
-  - *When a task that changes code is done:* `verify.sh quick --only REGEX`,
-    with `REGEX` matching the inputs the task affects. Record the results in
-    the status table.
+  - *When a task that changes code is done:* `verify.sh quick`. Record the
+    results in the status table. Task 6 removed `--only`, so it runs every
+    input.
   - *`verify.sh full` three times:* when task 3 is done (every call goes
     through the new matcher), when task 7 is done (the interpreter is gone),
     and when task 8 is done. Task 9 changes the standard library again and
@@ -462,7 +462,7 @@ the standard library and the examples.
 | 3. Argument matching produces `ArgTree`s | done | | Templates, compiled calls and modifiers take `ArgTree`s built from the matched syntax (`8337f1d2`); a temporary check compared them with the old trees on every call in a `verify.sh quick` run and found no difference. A call names its overload by module, name and index (`146103f4`). `verify.sh full`: workspace tests 2459 passed, macro-library tests 46 passed, expansion gate 231/232 (the `conversions_as` rendering artifact from task 2), closure check clean, engines 45/45 on the standard library and 2085/2132 elsewhere (the same 47 mismatches as task 1, with two fewer inputs). `macro_argument_value` stays for the interpreter; see Findings. |
 | 4. Unused code and hover types | done | | At the end of expansion, the root package's macros, compile-time helpers and `Parse` impls that no closure or constant library checked are type-checked in one check program, cached by fingerprint; analysis leaves it pending, and the language server runs it in the background. Hovers in compile-time code show the binding types the check programs found. Tests cover an unused macro, helper and `Parse` impl, a warm build that checks nothing, and a hover in a macro body. `verify.sh quick`: workspace tests 2459 passed and 3 failed, macro-library tests 43 passed and 3 failed, expansion gate 231/232 (the `conversions_as` rendering artifact), closure check clean. Five of the six failures were test sources with latent errors, or counts that included the new sidecar; fixed, they pass when rerun. The sixth, a template in a block-scoped module, showed that block-scoped modules couldn't import from `std`; the loader was fixed in a follow-up commit. See Findings. Every static-check-only test from task 1 passes; see Findings. |
 | 5. The language server without the interpreter | done | | A server that can't set up builds leaves every call and `const` that needs a library unexpanded, with an information diagnostic that gives the reason. The server's tests resolve as its analyses do, after building the standard library's macros once; eight tests that need their own macros built use a building resolver. A test covers a server with no macro server binary. `verify.sh quick`: workspace tests 2467 passed, macro-library tests 46 passed, expansion gate 231/232 (the `conversions_as` rendering artifact), closure check clean. Test times under Measurements; see Findings. |
-| 6. Remove the engine switch and the comparison tools | not started | | |
+| 6. Remove the engine switch and the comparison tools | done | | The engine switch, strict mode, the engine comparison, the tree dump, the test-source dump and the closure-check environment variable are gone. An expansion with no backend starts one. Check programs expand helper and macro bodies in every mode. A temporary panic in `eval_expression` never fired over a `verify.sh quick` run. `verify.sh quick`: workspace tests 2467 passed, macro-library tests 42 passed (four fewer, because the comparison tests were deleted), expansion gate 229/232, closure check clean. Two of the three differences, `stdlib/fs.sta` and `stdlib/rand.sta`, were timeouts under the gate's parallel load. Each expands in about a second alone and matches the baseline. The third is the `conversions_as` rendering artifact. After the run, a change kept package-library checks building libraries as before; the check-mode and macro-library tests pass with it. See Findings. |
 | 7. Delete the interpreter | not started | | |
 | 8. One view of the standard library | not started | | |
 | 9. Product impls over packs | not started | | |
@@ -753,3 +753,47 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
   now expects that for `first` and `rest`. If editing the standard library
   needs these types, the server could load the standard library's package
   library's types for its own files.
+
+### Task 6: remove the engine switch and the comparison tools
+
+- `MacroEngine`, `--macro-engine`, `STAPLE_MACRO_ENGINE`, `with_macro_engine`
+  and strict mode are gone. `with_macro_backend` takes only the backend.
+  `RecordedCall` lost `interpreted` and `elapsed`, and the harness makes
+  recorded calls again only through their compiled entry functions.
+- Removed with the comparison: `compare-engines.py`, `canonical/constants.rs`,
+  `macro_runtime/compare.rs`, `--tree-dump` and `tree_dump`, the test-source
+  dump (`STAPLE_SOURCE_DUMP`) and `verify.sh`'s `--only` and
+  `--refresh-sources`. `check-macro-closures.py` lost its interpreter mode,
+  and `STAPLE_CHECK_MACRO_CLOSURES` is gone, so the closure check modes are
+  test-only. The interpreter's old expansion baseline was deleted.
+- Plain `staple expand` drops doc comments, so the five CLI tests that read
+  docs and modifiers from the tree dump moved to `tests/compiled_engine.rs`,
+  which reads the expanded program's debug dump in-process.
+- With no backend installed, `expand_program_checked` starts one for that
+  expansion, as `NameResolver` does. That covers every direct caller,
+  including the harness and the unit tests. A macro body that still reached
+  the evaluator would report "internal error: macro `m` could not be run as
+  compiled code"; a `const` that doesn't fold reports "computing constant `X`
+  needs the standard library" without one and an internal error otherwise. A
+  temporary panic at the top of `eval_expression` over a `verify.sh quick`
+  run never fired.
+- Check programs now expand helper and macro bodies in every check mode, not
+  only for package libraries; the interpreter used to expand them as it ran.
+  A check of the invoked macros expands only dependencies, since the
+  program's own package contributes just the invoked closures. The `All` and
+  `Invoked` modes skip the unchecked-code check, which would report the same
+  errors without the macro's note, and making a macro ready for a check
+  snapshot builds no library for it.
+- Tests that relied on the interpreter not enforcing ownership now declare
+  `move` on a parameter the macro returns, as `Staple.md` requires ("A
+  macro's parameters are borrowed unless declared `move`"). The macro
+  annotation check rejects a `move` slot in an annotated slotted macro, as
+  in `macro pair: (move Expr; Expr) -> Expr`; that test uses `Clone.clone`
+  instead. This gap predates the task.
+- Two diagnostics are weaker than the interpreter's static check gave. A
+  call with too few arguments inside a macro nothing calls is reported as
+  "macro `takes` must be invoked" rather than "requires 2 arguments", because
+  the unchecked-code check doesn't treat the mismatched call as a macro call.
+  An invalid `Parse` impl that no macro's closure reaches no longer stops
+  expansion; it is reported by the unchecked-code check. Both tests now
+  assert the compiled behavior. The CLI already behaved this way.
