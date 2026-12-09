@@ -718,6 +718,35 @@ to compare against.
 
 Breakdown and status: [`staged-macro-compilation-phase-6.md`](staged-macro-compilation-phase-6.md).
 
+**Status (2026-12-10): done.** The compiler has no interpreter. Macro
+bodies, their helpers, `Parse` impls and every `const` that doesn't fold in
+the compiler run only as compiled code on the macro server. Templates fill
+their quotation with `fill_quote` from argument trees the matcher builds
+directly, and a call names its overload by module, name and index. At the end
+of expansion the root package's unused macros, helpers and `Parse` impls are
+type-checked in one cached check program, their own macro calls expanded
+first, and hovers in compile-time code show that program's types. A language
+server that can't set up builds leaves those calls unexpanded with an
+information diagnostic. `--macro-engine`, `STAPLE_MACRO_ENGINE`, strict mode,
+`compare-engines.py` and the other comparison tools are gone, and so are the
+evaluator, its static check, `CompileType`, compile-time trait dispatch and
+the step budget; `Value` survives as `MatchedValue`, the matcher's record of a
+matched fragment. `std.syntax` has one view, with no stage markers, and four
+rest impls parse and decode products of any length in place of 28
+fixed-arity ones. Matching and hygiene moved to `macro_expand/matching.rs`
+and `macro_expand/hygiene.rs`. `macro_expand.rs` and `macro_expand/` went
+from 31,008 lines to 20,299, `macro_runtime/` from 12,320 to 11,166, and
+`std.syntax` from 3,718 to 2,658. The `ordinary_syntax_types` gates and the
+`Parse`-default stripping stay (Decision 8, Future work). `Staple.md`
+describes compile-time code as ordinary compiled code, limited by the
+server's time limit and stack and 128 nested expansions. At the close the
+workspace tests pass, the closure check is clean over 232 inputs, and the
+expansion comparison against the phase's own baseline matches 230/232: the
+`conversions_as` rendering artifact, and `stdlib/syntax.sta`, which now keeps
+`MatchNode` and `FromMatch`. Warm B1–B3 are 8–11% slower than at the end of
+Phase 5, a change not tracked down (Future work). Details are in the
+breakdown's Findings.
+
 What Phase 5 leaves for this phase:
 
 - **Where the interpreter is still reached with compiled code as the default.**
@@ -978,6 +1007,35 @@ among the rest.
   code, host and features) rather than the whole executable. A key that is
   too narrow serves stale libraries, so it needs a test that changes a
   relevant source and sees a rebuild.
+
+### Leftovers from deleting the interpreter
+
+Smaller items Phase 6 found and didn't fix, each recorded in its Findings:
+
+- **Warm expansion got slower.** B1–B3 take 0.431, 0.460 and 0.942 s, 8–11%
+  over Phase 5's compiled figures after its call-cost work. Phase 5a and
+  Phase 6 both changed the path and neither measured it, so profile B1 before
+  guessing.
+- **`staple expand` renders some nodes from the caller's tokens.** It
+  rebuilds only generated nodes, and a node whose first token came from the
+  caller isn't marked generated, so `require (small as I64 == 42)` prints as
+  `require (widen small == 42)` (`fixtures/conversions_as.sta`). The
+  expansion itself is right.
+- **The expansion comparison times out under load.** `stdlib/fs.sta` and
+  `stdlib/rand.sta` sometimes exceed the gate's per-input timeout when it runs
+  in parallel with the tests; alone each takes a few seconds and matches.
+- **`MatchedValue::Structured` keeps contents nothing reads.** Templates and
+  compiled calls take argument trees, so the product, optional, type-body and
+  separated-list contents it records could go.
+- **The `Parse`-default stripping.** The expanded program drops compile-time
+  helpers, so `Parse.parse_all`'s default body would name items that no
+  longer exist. It goes when compile-time code stops being removed from the
+  program, or with "Syntax types as ordinary data types".
+- **Two compiler limits met while writing `std.syntax`'s product impls.**
+  `Ok (head; ...tail)` doesn't compile, because the spread counts as argument
+  slots of the call. A generic function whose type parameter appears only in
+  a bound type-checks but doesn't lower ("cannot resolve type parameter `T`
+  for this instance"). Neither is macro-specific.
 
 ## Risks
 

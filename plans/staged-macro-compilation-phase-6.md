@@ -472,7 +472,7 @@ the standard library and the examples.
 | 9. Product impls over packs | done | | `std.syntax` parses and decodes products of any length with four rest impls in place of the 28 fixed-arity ones; `__match_rest` gives a product's tail. Every parse probe gives the message the fixed-arity impls gave, except `a, b,,`, which now reports the leftover at the first trailing comma. A CLI test decodes 9-element products on the macro server. `verify.sh quick`: workspace tests 2466 passed, macro-library tests 43 passed, expansion gate 228/232, closure check skipped (no change since `HEAD`). Of the four differences, `stdlib/fs.sta` and `stdlib/rand.sta` were timeouts under the gate's parallel load; each expands in about 4 seconds alone and matches the baseline. `stdlib/syntax.sta` shows `MatchNode` and `FromMatch`, as after task 8; the `HEAD` copy expands to the same output. The fourth is the `conversions_as` rendering artifact. See Findings. |
 | 10. Split the expander | done | | Matching moved to `macro_expand/matching.rs` (1,681 lines) and hygiene to `macro_expand/hygiene.rs` (1,094 lines); `macro_expand.rs` is 6,888 lines, down from 9,647. Moves only, with visibility narrowed to what other modules use. `verify.sh quick`: workspace tests 2466 passed, macro-library tests 43 passed, expansion gate 230/232 (the `conversions_as` rendering artifact, and `stdlib/syntax.sta` showing `MatchNode` and `FromMatch` as after task 8), closure check clean over 232 inputs. See Findings. |
 | 11. Language reference | done | | `Staple.md` describes compile-time code as ordinary compiled code, limited by the macro server's time limit and stack and 128 nested expansions, with effects under the ordinary rules; the run-time-only statements and every mention of the interpreter and step budget are gone. Every example was checked against the compiler and the failing ones fixed. Checking an unused macro whose body calls other macros failed with "unknown name"; fixed in `check_unchecked_code`, with a test. `verify.sh quick`: workspace tests 2467 passed, macro-library tests 43 passed, expansion gate 230/232 (the same two as after task 10), closure check clean over 232 inputs. See Findings. |
-| 12. Close out | not started | | |
+| 12. Close out | done | | Plans only. The umbrella's Phase 6 status paragraph is written, and what is left over is in its future work. Two measurements the plan asked for were taken late: B1–B3 at the close (no before-task-3 figures exist) and decision 4's check on `staple-compiler/examples/macros.sta`. Task 11's `verify.sh quick`, which ran the closure check and so everything the full tier runs, is the last run; no code changed after it. See Measurements and Findings. |
 
 ## Measurements
 
@@ -552,6 +552,41 @@ After task 8 (`verify.sh full`):
 |---|---|
 | `staple-compiler` (unit and integration) | 3,659 s, of which unit 1,379 s and `compiler.rs` 1,479 s |
 | `staple-cli` (language server and CLI) | 1,656 s, of which unit 1,263 s |
+
+At the close (`e7c63832`):
+
+| What | Lines | Change from task 1 |
+|---|---|---|
+| `macro_expand.rs` | 6,888 | −11,109 |
+| `macro_expand/` | 13,411 | +400 |
+| both | 20,299 | −10,709 |
+| `macro_runtime/` | 11,166 | −1,154 |
+| `std.syntax` | 2,658 | −1,060 |
+
+`macro_expand/` grew because task 10 moved 2,775 lines of matching and
+hygiene into it.
+
+Warm `staple expand`, best of 7, `scripts/bench-expansion.py --runs 7`, macOS
+on an Apple M2, with its own macro cache warmed first (the cold run took 57 s
+and 4.8 GB):
+
+| | Phase 5 task 8, compiled | At the close |
+|---|---|---|
+| B1 | 0.390 s | 0.431 s |
+| B2 | 0.425 s | 0.460 s |
+| B3 | 0.876 s | 0.942 s |
+
+That is 8–11% slower than the end of Phase 5's call-cost work, across
+Phase 5a and this phase; neither measured B1–B3 along the way, so the cause
+isn't known. The machine's load isn't comparable either. Against Phase 5's
+interpreter (0.367, 0.386 and 0.846 s), the close is 17%, 19% and 11% over,
+inside decision 6's old 25% limit.
+
+Decision 4's check, on `staple-compiler/examples/macros.sta` (18 macros, the
+corpus input with the most) with the standard library's macros built: the
+first `staple check` built 6 closure libraries in 10.6 s and ran one check
+program in 1.18 s, 15.7 s in all. A second run checks nothing, since the check
+is cached by fingerprint, and takes 1.84 s.
 
 ## Findings
 
@@ -1033,3 +1068,23 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
   `an_unused_macro_has_its_macro_calls_expanded_before_the_check`.
 - A final search of `Staple.md` finds no mention of the interpreter, the
   step budget, `--macro-engine` or run-time-only compile-time features.
+
+### Task 12: close out
+
+- The B1–B3 comparison before and after task 3, and decision 4's cold and
+  warm times, were never taken while the tasks ran. A before-task-3 figure
+  would need that commit built again, so only the close was measured; see
+  Measurements. B1–B3 are 8–11% slower than at the end of Phase 5; finding
+  why is in the umbrella's future work.
+- Left over, now in the umbrella's future work: `staple expand`'s rendering
+  of a node whose first token came from the caller (`conversions_as`), the
+  expansion gate's timeouts under parallel load (`fs`, `rand`), the unread
+  contents of `MatchedValue::Structured`, the `Parse`-default stripping, and
+  two compiler limits task 9 met: a spread in a call's argument slots, and a
+  type parameter that appears only in a bound not lowering.
+- The done-when list holds. Its `verify.sh full` is met by task 11's
+  `verify.sh quick`: the two tiers differ only in whether the closure check
+  always runs, and that run included it, since the expander had changed.
+  Nothing in the code
+  mentions `--macro-engine`, `STAPLE_MACRO_ENGINE`, `@interpreted_only` or
+  `@compiled_only`.
