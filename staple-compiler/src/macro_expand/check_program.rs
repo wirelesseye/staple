@@ -64,7 +64,7 @@ pub(crate) struct CheckSnapshot {
 
 impl MacroExpander {
     /// Expands the macro calls in the bodies of `Parse` implementations, which
-    /// the interpreter runs as written and expansion otherwise leaves alone.
+    /// expansion otherwise leaves alone.
     pub(super) fn expand_compile_time_items(&mut self, module: ModuleId, items: &mut [Item]) {
         for item in items {
             self.expand_compile_time_item(module, item);
@@ -72,8 +72,8 @@ impl MacroExpander {
     }
 
     /// Expands a compile-time helper's body, which normal expansion leaves as
-    /// written because the interpreter evaluates it on demand. A check program
-    /// keeps the helper as code, so its macro calls must be expanded first.
+    /// written. A check program keeps the helper as code, so its macro calls
+    /// must be expanded first.
     pub(super) fn expand_compile_time_helper(&mut self, module: ModuleId, item: &mut Item) {
         if let Item::Modified(modified) = item {
             return self.expand_compile_time_helper(module, &mut modified.item);

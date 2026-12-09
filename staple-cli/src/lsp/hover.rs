@@ -2794,8 +2794,8 @@ mod tests {
 
     #[test]
     fn hovers_over_outer_references_inside_a_macros_own_body() {
-        // A macro's body is never resolved as ordinary code (it is only
-        // interpreted by the macro expander), so a reference to an outer
+        // A macro's body is never resolved as ordinary code (it runs only
+        // as compiled macro code), so a reference to an outer
         // definition made directly from within it (not inside a
         // `quote`/`parse_quote` template) used to have no symbol recorded
         // at all, leaving hover with nothing to show.

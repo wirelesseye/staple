@@ -463,7 +463,7 @@ the standard library and the examples.
 | 4. Unused code and hover types | done | | At the end of expansion, the root package's macros, compile-time helpers and `Parse` impls that no closure or constant library checked are type-checked in one check program, cached by fingerprint; analysis leaves it pending, and the language server runs it in the background. Hovers in compile-time code show the binding types the check programs found. Tests cover an unused macro, helper and `Parse` impl, a warm build that checks nothing, and a hover in a macro body. `verify.sh quick`: workspace tests 2459 passed and 3 failed, macro-library tests 43 passed and 3 failed, expansion gate 231/232 (the `conversions_as` rendering artifact), closure check clean. Five of the six failures were test sources with latent errors, or counts that included the new sidecar; fixed, they pass when rerun. The sixth, a template in a block-scoped module, showed that block-scoped modules couldn't import from `std`; the loader was fixed in a follow-up commit. See Findings. Every static-check-only test from task 1 passes; see Findings. |
 | 5. The language server without the interpreter | done | | A server that can't set up builds leaves every call and `const` that needs a library unexpanded, with an information diagnostic that gives the reason. The server's tests resolve as its analyses do, after building the standard library's macros once; eight tests that need their own macros built use a building resolver. A test covers a server with no macro server binary. `verify.sh quick`: workspace tests 2467 passed, macro-library tests 46 passed, expansion gate 231/232 (the `conversions_as` rendering artifact), closure check clean. Test times under Measurements; see Findings. |
 | 6. Remove the engine switch and the comparison tools | done | | The engine switch, strict mode, the engine comparison, the tree dump, the test-source dump and the closure-check environment variable are gone. An expansion with no backend starts one. Check programs expand helper and macro bodies in every mode. A temporary panic in `eval_expression` never fired over a `verify.sh quick` run. `verify.sh quick`: workspace tests 2467 passed, macro-library tests 42 passed (four fewer, because the comparison tests were deleted), expansion gate 229/232, closure check clean. Two of the three differences, `stdlib/fs.sta` and `stdlib/rand.sta`, were timeouts under the gate's parallel load. Each expands in about a second alone and matches the baseline. The third is the `conversions_as` rendering artifact. After the run, a change kept package-library checks building libraries as before; the check-mode and macro-library tests pass with it. See Findings. |
-| 7. Delete the interpreter | not started | | |
+| 7. Delete the interpreter | done | | The evaluator, the static check, `CompileType`, `CompileBinding`, the coverage checker, the evaluation limits, `value_to_expression` and the `Parse` impl registry are gone, with every helper only they reached. `Value` is now `MatchedValue`, the matcher's record of a matched fragment. `traits.rs` keeps the trait declarations and `parse.rs` keeps the compile-time item checks; the `Parse`-default stripping stays, because the expanded program needs it. `verify.sh full`: workspace tests 2467 passed, macro-library tests 42 passed, expansion gate 229/232, closure check clean. Of the three differences, `stdlib/fs.sta` and `stdlib/rand.sta` were timeouts under the gate's parallel load; each expands in about a second alone and matches the baseline. The third is the `conversions_as` rendering artifact. Line counts and test times under Measurements; see Findings. |
 | 8. One view of the standard library | not started | | |
 | 9. Product impls over packs | not started | | |
 | 10. Split the expander | not started | | |
@@ -509,6 +509,28 @@ own rather than alongside the comparisons: the `staple-cli` unit tests took
 1,144 s. The language server's 168 tests alone, with two threads, took 146 s.
 Neither has a like-for-like time from before; the next `verify.sh full` run
 gives one.
+
+After task 7 (`verify.sh full`, made the same way as task 1's):
+
+| What | Lines | Change |
+|---|---|---|
+| `macro_expand.rs` | 9,661 | −8,336 |
+| `macro_expand/` | 10,640 | −2,371 |
+| `macro_runtime/` | 11,109 | −1,211 |
+| `std.syntax` | 3,718 | 0 |
+
+`macro_expand/` by file: `traits.rs` 62, `stage_items.rs` 91, `parse.rs`
+228, `lower_quote.rs` 336, `templates.rs` 430, `arg_trees.rs` 526,
+`constants.rs` 693, `scan.rs` 711, `fast_constants.rs` 795, `syntax_ops.rs`
+880, `compiled_call.rs` 893, `staged.rs` 1,132, `closure.rs` 1,686,
+`check_program.rs` 2,177. `arg_trees.rs` is new since task 1. Most of the
+`macro_runtime/` drop is task 6's comparison code. `std.syntax` shrinks in
+task 8.
+
+| Crate | Time |
+|---|---|
+| `staple-compiler` (unit and integration) | 3,319 s, of which unit 1,302 s and `compiler.rs` 1,246 s |
+| `staple-cli` (language server and CLI) | 1,728 s, of which unit 1,348 s |
 
 ## Findings
 
@@ -797,3 +819,42 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
   An invalid `Parse` impl that no macro's closure reaches no longer stops
   expansion; it is reported by the unchecked-code check. Both tests now
   assert the compiled behavior. The CLI already behaved this way.
+
+### Task 7: delete the interpreter
+
+- Deleted: `eval_expression` and everything only it reached, the static
+  check, `CompileType`, `CompileBinding`, the coverage checker,
+  `EnvironmentBinding`, `ProductValue`, `SequenceValue`, the evaluation
+  limits, `value_to_expression`, the `Parse` impl registry
+  (`collect_parse_impls`, `ParseImpl`) and the expander's own checks of
+  `Parse` impls. The type checker reports the same orphan-rule message, and
+  the `Parse` tests in `compiler.rs` pass unchanged. Dead code was found with
+  rustc's `dead_code` lint and removed item by item until none was left.
+  About 25 fields of `MacroExpander` and `SavedState` went with it, as did
+  `MacroAnalysis.binding_types` (the static check's hover types; hovers use
+  the check programs' types), `MacroDefinition.result_unconstrained`,
+  `OpaqueModifier.enclosing` and the `MetaType` variants
+  `ResourceDependency` and `Nominal`.
+- `Value` survives as `MatchedValue`, the matcher's record of a matched
+  fragment: `Syntax`, `Sequence` and `Structured`. `Structured` stands for a
+  product, an optional, a type body or a separated list, whose contents
+  nothing reads now that templates and compiled calls take `ArgTree`s.
+  `compiled_result` still reads a compiled macro's output through
+  `match_syntax_fragment`.
+- `traits.rs` keeps 62 lines: the program's trait declarations, which
+  `is_syntax_trait` reads to decide that a trait like `Lift` makes its
+  impls compile-time code. Dispatch and impl selection are gone.
+- `parse.rs` keeps 228 lines: recognizing `Parse` impls and the `std.syntax`
+  intrinsics as compile-time items.
+- The `Parse`-default stripping stays. The expanded program drops
+  compile-time helpers and intrinsics, so `Parse.parse_all`'s default body
+  would name `stream`, `is_empty`, `error_at`, `__quote` and `compile_error`,
+  which no longer exist. Without the stripping every program that imports
+  `std.syntax` fails name resolution. It isn't interpreter code.
+- With a backend always installed during expansion, the `compiling()`
+  checks around argument trees and the program shell are gone. A call
+  whose macro has no compiled entry reports "internal error: macro `m` could
+  not be run as compiled code" (`report_uncompiled_call`).
+- The `@interpreted_only` and `@compiled_only` staging stays for task 8.
+- Warnings in the expander are back to the two from before the task:
+  `MacroAnalysis`'s test-only fields and `IndexedItem.modifier`.

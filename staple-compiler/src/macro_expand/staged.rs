@@ -7,24 +7,14 @@
 use super::closure::{ItemId, ItemKind, Lookup, MacroClosure};
 use super::*;
 
-/// The interpreter's transient state, set aside while an item is expanded
+/// The expansion's transient state, set aside while an item is expanded
 /// ahead of its turn from the middle of another expansion.
 pub(super) struct SavedState {
     expansion_stack: Vec<MacroKey>,
     modifier_frames: Vec<(MacroKey, Vec<super::PendingModifier>)>,
     emitted_items: Option<Vec<Item>>,
-    quote_context: Option<MetaType>,
     invocation_spans: Vec<Span>,
     root_invocation_span: Option<Span>,
-    type_env: TypeEnv,
-    call_target: Option<MetaType>,
-    pending_return: Option<Value>,
-    pending_break: Option<Value>,
-    pending_continue: bool,
-    argument_place: Option<EnvironmentBinding>,
-    helper_eval_depth: usize,
-    loop_types: Vec<Vec<CompileType>>,
-    steps: usize,
     compile_time_depth: usize,
     running_macros: Vec<ItemId>,
     local_scopes: Vec<Vec<(String, Option<SyntaxId>)>>,
@@ -39,7 +29,7 @@ pub(super) enum StageNode {
 }
 
 /// What a top-level item expanded to: the items that go in its place in the
-/// module, and the form the interpreter and closure scans see.
+/// module, and the form closure scans and check programs see.
 pub(super) struct Expanded {
     pub(super) output: Rc<Vec<Item>>,
     pub(super) group: Rc<Vec<Item>>,
@@ -51,18 +41,8 @@ impl MacroExpander {
             expansion_stack: std::mem::take(&mut self.expansion_stack),
             modifier_frames: std::mem::take(&mut self.modifier_frames),
             emitted_items: self.emitted_items.take(),
-            quote_context: self.quote_context.take(),
             invocation_spans: std::mem::take(&mut self.invocation_spans),
             root_invocation_span: self.root_invocation_span.take(),
-            type_env: std::mem::take(&mut self.type_env),
-            call_target: self.call_target.take(),
-            pending_return: self.pending_return.take(),
-            pending_break: self.pending_break.take(),
-            pending_continue: std::mem::take(&mut self.pending_continue),
-            argument_place: self.argument_place.take(),
-            helper_eval_depth: std::mem::take(&mut self.helper_eval_depth),
-            loop_types: std::mem::take(&mut self.loop_types),
-            steps: std::mem::take(&mut self.steps),
             compile_time_depth: std::mem::take(&mut self.compile_time_depth),
             running_macros: std::mem::take(&mut self.running_macros),
             local_scopes: std::mem::take(&mut self.local_scopes),
@@ -73,18 +53,8 @@ impl MacroExpander {
         self.expansion_stack = saved.expansion_stack;
         self.modifier_frames = saved.modifier_frames;
         self.emitted_items = saved.emitted_items;
-        self.quote_context = saved.quote_context;
         self.invocation_spans = saved.invocation_spans;
         self.root_invocation_span = saved.root_invocation_span;
-        self.type_env = saved.type_env;
-        self.call_target = saved.call_target;
-        self.pending_return = saved.pending_return;
-        self.pending_break = saved.pending_break;
-        self.pending_continue = saved.pending_continue;
-        self.argument_place = saved.argument_place;
-        self.helper_eval_depth = saved.helper_eval_depth;
-        self.loop_types = saved.loop_types;
-        self.steps = saved.steps;
         self.compile_time_depth = saved.compile_time_depth;
         self.running_macros = saved.running_macros;
         self.local_scopes = saved.local_scopes;
@@ -257,20 +227,14 @@ impl MacroExpander {
         call_span: &Span,
     ) -> Result<(), ()> {
         let start = definition.declaration.syntax.id;
-        let compiling = super::compiled_call::compiling();
-        if !(compiling || self.check_before_run)
-            || self.readying_for_check
+        if self.readying_for_check
             || definition.is_template
             || !matches!(definition.kind, super::MacroKind::User(_))
             || self.prepared_macros.contains(&start)
         {
             return Ok(());
         }
-        if !compiling && self.in_standard_library(definition.key.module) {
-            // The standard library's macro code is checked with the library.
-            return Ok(());
-        }
-        if compiling && super::compiled_call::compiled_library_available(&definition.overload_id()) {
+        if super::compiled_call::compiled_library_available(&definition.overload_id()) {
             self.prepared_macros.insert(start);
             return Ok(());
         }
@@ -287,23 +251,21 @@ impl MacroExpander {
         let entry = (definition.key.module, start, entry_name);
         // Only a backend that can reuse a library asks for the hash.
         let mut inputs = None;
-        if compiling {
-            let ready =
-                super::compiled_call::prepare_unchanged_library(&shell, &entry, &mut || {
-                    let hash = self.closure_inputs(
-                        &shell,
-                        definition,
-                        closure,
-                        &wanted_items,
-                        &compiled_only,
-                    );
-                    inputs = Some(hash);
-                    hash
-                });
-            if let Some(ready_ids) = ready {
-                self.prepared_macros.extend(ready_ids);
-                return Ok(());
-            }
+        let ready =
+            super::compiled_call::prepare_unchanged_library(&shell, &entry, &mut || {
+                let hash = self.closure_inputs(
+                    &shell,
+                    definition,
+                    closure,
+                    &wanted_items,
+                    &compiled_only,
+                );
+                inputs = Some(hash);
+                hash
+            });
+        if let Some(ready_ids) = ready {
+            self.prepared_macros.extend(ready_ids);
+            return Ok(());
         }
         let (check_program, templates) = self.closure_check_program(
             &shell,
@@ -313,36 +275,22 @@ impl MacroExpander {
             closure.macros_used.clone(),
             compiled_only.items.clone(),
         );
-        let result = if compiling {
-            let request = super::compiled_call::ClosureLibraryRequest {
-                program: &shell,
-                check_program,
-                templates,
-                entries: vec![entry],
-                next_syntax_id: self.next_syntax_id,
-                program_time: program_started.elapsed(),
-                inputs,
-            };
-            super::compiled_call::prepare_compiled_library(request)
-        } else {
-            // Nothing is compiled, but the macro's code is still resolved and
-            // type-checked as ordinary code before it runs.
-            Some(
-                crate::NameResolver::pre_expanded(self.next_syntax_id)
-                    .resolve_program(check_program)
-                    .and_then(|resolved| crate::TypeChecker::new().check(resolved))
-                    .map(|_| vec![start]),
-            )
+        let request = super::compiled_call::ClosureLibraryRequest {
+            program: &shell,
+            check_program,
+            templates,
+            entries: vec![entry],
+            next_syntax_id: self.next_syntax_id,
+            program_time: program_started.elapsed(),
+            inputs,
         };
+        let result = super::compiled_call::prepare_compiled_library(request);
         if let Some(result) = result {
             match result {
                 Ok(ready_ids) => {
                     self.prepared_macros.extend(ready_ids);
                 }
                 Err(diagnostics) => {
-                    // The check of the macro's code is the real one, so the
-                    // interpreter's would only report it again.
-                    self.macro_checks.insert(definition.key.clone(), false);
                     // The build fails the same way at every invocation, so
                     // it is reported once, at the first.
                     self.macros_failed.insert(definition.key.clone());
@@ -792,8 +740,9 @@ impl MacroExpander {
     }
 
     /// Expands one top-level item. With `for_compile_time`, compile-time
-    /// helpers and macro bodies are expanded too, since the interpreter
-    /// evaluates them; the output keeps a macro declaration as written.
+    /// helpers and macro bodies are expanded too, so closure scans and check
+    /// programs see their macro calls expanded; the output keeps a macro
+    /// declaration as written.
     pub(super) fn expand_unit(
         &mut self,
         module: ModuleId,
@@ -1057,77 +1006,9 @@ impl MacroExpander {
         true
     }
 
-    /// `binding` with its macros expanded. Expanding a function the first time
-    /// it is called keeps the interpreter's tables cheap to maintain. A
-    /// function outside the running macro's closure is expanded here too, so
-    /// expansion still works, but it is recorded as a closure miss: the scan
-    /// should have found it.
-    pub(super) fn expanded_binding(&mut self, binding: Rc<Binding>) -> Rc<Binding> {
-        self.check_closure_member(binding.syntax.id);
-        // Only functions: a `const` expands to its folded value, which names
-        // intrinsics relative to its own hygiene rather than to the module the
-        // interpreter evaluates it in.
-        if binding.kind != BindingKind::Def {
-            return binding;
-        }
-        if let Some(latest) = self.latest_bindings.get(&binding.syntax.id) {
-            return latest.clone();
-        }
-        let Some(unit) = self.closure.unit_of(binding.syntax.id) else {
-            return binding;
-        };
-        let _ = self.ensure_expanded(unit, None);
-        let id = binding.syntax.id;
-        let complete = self
-            .closure
-            .items
-            .get(&unit)
-            .is_some_and(|indexed| indexed.expanded);
-        let found = self
-            .closure
-            .group_of(unit)
-            .iter()
-            .find_map(|item| match item {
-                Item::Binding(found) if found.syntax.id == id => Some(Rc::new(found.clone())),
-                _ => None,
-            });
-        match found {
-            Some(found) if complete => {
-                self.latest_bindings.insert(id, found.clone());
-                found
-            }
-            _ => binding,
-        }
-    }
 }
 
 impl MacroExpander {
-    /// Records a closure miss when compile-time code reaches the declaration
-    /// `inner` but the closure of the running macro does not hold its item.
-    fn check_closure_member(&mut self, inner: SyntaxId) {
-        let Some(running) = self.running_macros.last() else {
-            return;
-        };
-        let Some(closure) = self.macro_closures.get(running) else {
-            return;
-        };
-        let Some(unit) = self.closure.unit_of(inner) else {
-            return;
-        };
-        if closure.items.contains(&unit) {
-            return;
-        }
-        let name = self
-            .macro_by_item
-            .get(running)
-            .map(|key| key.name.clone())
-            .unwrap_or_default();
-        let item = self.node_label(&StageNode::Item(unit));
-        let miss = (name, item);
-        if !self.closure_misses.contains(&miss) {
-            self.closure_misses.push(miss);
-        }
-    }
 }
 
 #[cfg(test)]

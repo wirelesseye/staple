@@ -2376,11 +2376,7 @@ impl NameResolver {
                     .get(&(source.to_string(), range.start, range.end)),
                 _ => None,
             };
-            if let Some(inferred) = macro_analysis
-                .binding_types
-                .get(&info.declaration)
-                .or(checked)
-            {
+            if let Some(inferred) = checked {
                 info.type_display = Some(inferred.clone());
             }
             if info.kind == CompileTimeBindingKind::Builtin {
@@ -5828,7 +5824,7 @@ impl NameResolver {
         if let Some(value) = &declaration.value {
             self.resolve_compile_time_expression_annotations(value);
             // The macro's body is never resolved as ordinary code (it is
-            // only interpreted, on demand, by the macro expander), so
+            // compiled separately, as macro code), so
             // without this its own parameters and any outer names it
             // references (e.g. calling a helper function) would have no
             // symbol recorded at all — leaving hover, go-to-definition, and

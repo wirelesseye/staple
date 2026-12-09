@@ -1,8 +1,8 @@
-//! Syntax operations shared by the macro interpreter and the syntax runtime.
+//! Syntax operations shared by the expander and the syntax runtime.
 //!
-//! Everything here works on `Syntax` and AST nodes only. The interpreter calls
-//! these helpers while parsing and filling quotations, and compiled macro code
-//! reaches the same behaviour through the host intrinsics.
+//! Everything here works on `Syntax` and AST nodes only. The expander calls
+//! these helpers while matching arguments and filling quotations, and compiled
+//! macro code reaches the same behaviour through the host intrinsics.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -337,7 +337,7 @@ pub(crate) fn syntax_from_text(text: &str, next_syntax_id: &mut usize) -> Syntax
     }
 }
 
-/// A syntax leaf a `Parse` implementation reads in one step. The interpreter
+/// A syntax leaf a `Parse` implementation reads in one step. Argument matching
 /// and the syntax runtime both use [`parse_leaf`], so their accepted grammar
 /// and diagnostics stay the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -425,7 +425,7 @@ pub(crate) enum ParsedLeaf {
     TypeParameter(TypeParameter),
     TypeParameters(TypeParameters),
     Ident(NameExpression),
-    Punctuation(LeafKind, Syntax),
+    Punctuation(Syntax),
     Visibility(VisibilitySyntax),
 }
 
@@ -441,7 +441,7 @@ impl ParsedLeaf {
             Self::TypeParameter(parameter) => parameter.syntax,
             Self::TypeParameters(parameters) => parameters.syntax,
             Self::Ident(ident) => ident.syntax,
-            Self::Punctuation(_, syntax) => syntax,
+            Self::Punctuation(syntax) => syntax,
             Self::Visibility(visibility) => visibility.syntax,
         }
     }
@@ -593,7 +593,7 @@ pub(crate) fn parse_leaf(
                 return Err(LeafFailure::Mismatch);
             }
             (
-                ParsedLeaf::Punctuation(kind, token_slice(first, first + 1)),
+                ParsedLeaf::Punctuation(token_slice(first, first + 1)),
                 first + 1,
             )
         }
@@ -738,9 +738,9 @@ impl SyntaxNodeAtom {
     }
 }
 
-/// Reads one `SyntaxNode` atom, matching what the interpreter's structural
-/// value chooses: a punctuation token, a balanced group, or the first syntax
-/// that parses as an expression, item, type, or pattern.
+/// Reads one `SyntaxNode` atom, as argument matching reads one: a
+/// punctuation token, a balanced group, or the first syntax that parses as an
+/// expression, item, type, or pattern.
 pub(crate) fn parse_syntax_node_atom(
     rest: &Syntax,
     next_syntax_id: &mut usize,

@@ -1,5 +1,4 @@
 use std::{
-    cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
@@ -31,7 +30,7 @@ use crate::program::source_location_at;
 use crate::{FloatType, IntegerType, ModuleId, Program, ResolvedMacro};
 pub(crate) use parse::is_macro_runtime_intrinsic;
 use closure::{ClosureIndex, Lookup, MacroClosure};
-use parse::{ParseImpl, ParseTarget, SyntaxIntrinsic, TypeEnv};
+use parse::SyntaxIntrinsic;
 use staple_syntax::{
     Accessor, BinaryOperator, Binding, BindingKind, BlockExpression, Diagnostic, Expression, Item,
     LogicalOperator, MacroDeclaration, ModifierArgument, ModifierInvocation, Pattern,
@@ -40,24 +39,6 @@ use staple_syntax::{
 };
 
 const MAX_EXPANSION_DEPTH: usize = 128;
-const MAX_EVALUATION_STEPS: usize = 1_000_000;
-/// Compile-time products keep repeated elements compact. Operations that
-/// materialize positions still need a bound, independent of the type-level
-/// product limit.
-const MAX_COMPILE_TIME_PRODUCT_ARITY: usize = 1_000_000;
-/// Bounds `MacroExpander::helper_eval_depth`: nesting of "look up a named
-/// binding and evaluate its raw initializer" or "apply a compile-time
-/// function" calls, which is where a self-referential or mutually
-/// recursive `def`/`const` (or one whose base case is unreachable) would
-/// otherwise overflow the native stack — well before
-/// `MAX_EVALUATION_STEPS` steps accumulate, since each nesting level costs
-/// real Rust stack, not just a step count. Chosen with a comfortable
-/// safety margin below the depth empirically observed to overflow the
-/// stack of the dedicated 256 MiB thread `NameResolver::resolve_program`
-/// spawns for this (unoptimized debug builds use dramatically more stack
-/// per frame than release builds, so this is calibrated against the
-/// worst case).
-const MAX_HELPER_EVAL_DEPTH: usize = 150;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct MacroKey {
@@ -121,10 +102,6 @@ struct MacroDefinition {
     arity: usize,
     parameters: Vec<MetaType>,
     result: MetaType,
-    /// Whether `result` is only a placeholder: the macro declares no result
-    /// and nothing in its body fixes one. The body's `parse_quote`s then have
-    /// no contextual type from the macro itself.
-    result_unconstrained: bool,
     kind: MacroKind,
     /// Whether this overload's body only fills in a quotation or returns a
     /// parameter, so it can be instantiated without evaluating anything.
@@ -154,17 +131,15 @@ enum MacroArgument {
     Sequence(Vec<Expression>),
 }
 
-/// A modifier's explicit argument: the value the interpreter binds, and the
-/// tree templates and compiled code take, when one could be built.
+/// A modifier's explicit argument: the tree templates and compiled code take,
+/// when one could be built.
 #[derive(Clone)]
 struct MatchedModifierArgument {
-    value: Value,
     tree: Option<ArgTree>,
 }
 
 #[derive(Clone)]
 struct MacroCallMetadata {
-    syntax: Syntax,
     modifiers: Vec<ModifierInvocation>,
     visibility: VisibilitySyntax,
 }
@@ -212,9 +187,6 @@ pub(crate) enum MetaType {
     TypeBody,
     TypeParameter,
     TypeParameters,
-    /// One `with {…}` entry of a type declaration: its resource type and
-    /// whether it is `mut`. Exposed for inspection only; it has no syntax.
-    ResourceDependency,
     UnstructuredItem,
     Visibility,
     MacroCallMetadata,
@@ -228,57 +200,6 @@ pub(crate) enum MetaType {
     Optional(Box<MetaType>),
     Sequence(Box<MetaType>),
     Delimited(DelimiterKind, DelimitedMetaContents),
-    /// A user type, or a standard syntax constructor such as `Separated`, as a
-    /// `Parse` target. Macro signatures never produce it.
-    Nominal(String, Vec<MetaType>),
-}
-
-/// The statically-known portion of a value evaluated while expanding macros.
-///
-/// Macro expansion precedes ordinary name resolution and type checking, so
-/// compile-time programs need a small type domain of their own. `Named` is
-/// deliberately retained for ordinary pure values (for example `Bool`), while
-/// syntax categories use `Meta` so their structural constructors remain
-/// available to match coverage.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum CompileType {
-    Error,
-    Unknown,
-    Never,
-    String,
-    Integer,
-    Float,
-    Bool,
-    Named(String),
-    Meta(MetaType),
-    Product(Vec<CompileType>),
-    /// A slotted product value `(A; B)`. Unlike a plain product, a function
-    /// parameter of this type takes one juxtaposed argument per slot.
-    SlottedProduct(Vec<CompileType>),
-    Function(Box<CompileType>, Box<CompileType>),
-    /// `Result<T, E>`, whose success is `Ok<T>` and whose failure is an `E`.
-    Result(Box<CompileType>, Box<CompileType>),
-    /// A `ParseStream`.
-    Stream,
-    /// An applied, sum, or array type kept as written, so a `Parse` target can
-    /// be recovered from it.
-    Written(Box<Type>),
-}
-
-#[derive(Clone)]
-struct CompileBinding {
-    ty: CompileType,
-    mutable: bool,
-}
-
-type CompileEnvironment = HashMap<String, CompileBinding>;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum CompileCoveragePattern {
-    Any,
-    Constructor(String, Vec<CompileCoveragePattern>),
-    Literal(String),
-    Invalid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -347,19 +268,15 @@ enum SyntaxValue {
     Equals(Syntax),
     FatArrow(Syntax),
     Delimited(DelimitedSyntaxValue),
+    /// A type parameter or a declaration's type parameters.
     Parameters {
-        kind: MetaType,
         syntax: Syntax,
-        fields: Vec<(Option<String>, Value)>,
     },
 }
 
 #[derive(Clone)]
 struct OpaqueModifier {
     invocation: staple_syntax::ModifierInvocation,
-    /// Retained on the first modifier so destructuring and reconstructing a
-    /// `ModifiedItem` preserves the original lossless wrapper syntax.
-    enclosing: Option<Syntax>,
 }
 
 #[derive(Clone)]
@@ -373,12 +290,11 @@ struct DelimitedSyntaxValue {
 
 #[derive(Clone)]
 enum DelimitedValueContents {
-    Slotted(Vec<(Option<String>, Value)>),
-    Product(Vec<(Option<String>, Value)>),
-    Sequence(SequenceValue),
+    Slotted(Vec<(Option<String>, MatchedValue)>),
+    Product(Vec<(Option<String>, MatchedValue)>),
+    Sequence(Vec<MatchedValue>),
     Separated {
-        elements: Vec<Value>,
-        separator: Box<Value>,
+        elements: Vec<MatchedValue>,
         trailing: bool,
     },
 }
@@ -474,7 +390,7 @@ impl DelimitedSyntaxValue {
                 let mut expressions = values
                     .into_iter()
                     .map(|(_, value)| match value {
-                        Value::Syntax(value) => value.into_expression(),
+                        MatchedValue::Syntax(value) => value.into_expression(),
                         _ => None,
                     })
                     .collect::<Option<Vec<_>>>()?;
@@ -522,7 +438,7 @@ impl DelimitedSyntaxValue {
                 let items = values
                     .into_iter()
                     .map(|value| match value {
-                        Value::Syntax(value) => value.into_expression().map(Item::Expression),
+                        MatchedValue::Syntax(value) => value.into_expression().map(Item::Expression),
                         _ => None,
                     })
                     .collect::<Option<Vec<_>>>()?;
@@ -568,320 +484,25 @@ fn syntax_category(value: &SyntaxValue) -> &'static str {
 }
 
 #[derive(Clone)]
-enum Value {
+enum MatchedValue {
     Syntax(SyntaxValue),
-    Function {
-        module: ModuleId,
-        function: staple_syntax::FunctionExpression,
-        environment: Environment,
-        quote_result: Option<MetaType>,
-        result_target: Option<MetaType>,
-        /// The `Parse` implementation parameters in scope where the function
-        /// was written, so closures and default members keep their bindings.
-        type_env: TypeEnv,
-    },
-    Helper(ModuleId, Rc<Binding>),
-    /// Trait identity, member name, explicit types, and supplied curried slots.
-    TraitMember(traits::TraitKey, String, Vec<Type>, Vec<Value>),
-    Method(ModuleId, String),
-    TypeApplied(Box<Value>, Vec<Type>),
-    /// A compiler-implemented `std.syntax` function.
-    Intrinsic(SyntaxIntrinsic),
-    /// A copyable cursor over a syntax fragment: the stream's tokens and the
-    /// index, within them, of the first unread one.
-    Stream {
-        syntax: Syntax,
-        cursor: usize,
-    },
-    Product(ProductValue, bool),
-    /// An integer and the integer type it is known to have. `None` is an
-    /// untyped literal, or arithmetic over only those, whose type the checker
-    /// infers from context later.
-    Integer(i128, Option<IntegerType>),
-    Char(char),
-    /// A float and the float type it is known to have. `None` is an
-    /// unannotated literal, or arithmetic over only those, whose type the
-    /// checker infers from context later.
-    Float(f64, Option<FloatType>),
-    String(String),
-    Nominal(String, Box<Value>),
-    Sequence(SequenceValue),
-    Separated {
-        elements: Vec<Value>,
-        separator: Box<Value>,
-        trailing: bool,
-    },
-}
-
-/// Compile-time product storage. A repeated value keeps its element once.
-#[derive(Clone)]
-enum ProductValue {
-    Elements(Vec<(Option<String>, Value)>),
-    Repeated {
-        element: Box<(Option<String>, Value)>,
-        count: usize,
-    },
-}
-
-#[allow(dead_code)]
-impl ProductValue {
-    fn repeated(value: Value, count: usize) -> Self {
-        Self::Repeated {
-            element: Box::new((None, value)),
-            count,
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Self::Elements(elements) => elements.len(),
-            Self::Repeated { count, .. } => *count,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    fn iter(&self) -> ProductValueIter<'_> {
-        ProductValueIter {
-            product: self,
-            front: 0,
-            back: self.len(),
-        }
-    }
-
-    fn get(&self, index: usize) -> Option<&(Option<String>, Value)> {
-        match self {
-            Self::Elements(elements) => elements.get(index),
-            Self::Repeated { element, count } if index < *count => Some(element.as_ref()),
-            Self::Repeated { .. } => None,
-        }
-    }
-
-    fn get_mut(&mut self, index: usize) -> Option<&mut (Option<String>, Value)> {
-        self.materialize().get_mut(index)
-    }
-
-    fn first(&self) -> Option<&(Option<String>, Value)> {
-        self.get(0)
-    }
-
-    fn last(&self) -> Option<&(Option<String>, Value)> {
-        self.len().checked_sub(1).and_then(|index| self.get(index))
-    }
-
-    fn iter_mut(&mut self) -> std::slice::IterMut<'_, (Option<String>, Value)> {
-        self.materialize().iter_mut()
-    }
-
-    fn materialize(&mut self) -> &mut Vec<(Option<String>, Value)> {
-        if let Self::Repeated { element, count } = self {
-            let elements = vec![element.as_ref().clone(); *count];
-            *self = Self::Elements(elements);
-        }
-        match self {
-            Self::Elements(elements) => elements,
-            Self::Repeated { .. } => unreachable!("materialized above"),
-        }
-    }
-
-    fn into_vec(self) -> Vec<(Option<String>, Value)> {
-        match self {
-            Self::Elements(elements) => elements,
-            Self::Repeated { element, count } => {
-                vec![element.as_ref().clone(); count]
-            }
-        }
-    }
-
-    fn push(&mut self, element: (Option<String>, Value)) {
-        self.materialize().push(element);
-    }
-
-    fn extend(&mut self, elements: impl IntoIterator<Item = (Option<String>, Value)>) {
-        self.materialize().extend(elements);
-    }
-
-    fn truncate(&mut self, len: usize) {
-        self.materialize().truncate(len);
-    }
-
-    fn remove(&mut self, index: usize) -> (Option<String>, Value) {
-        self.materialize().remove(index)
-    }
-
-    fn pop(&mut self) -> Option<(Option<String>, Value)> {
-        self.materialize().pop()
-    }
-
-    fn clear(&mut self) {
-        *self = Self::Elements(Vec::new());
-    }
-
-    fn to_vec(&self) -> Vec<(Option<String>, Value)> {
-        self.iter().cloned().collect()
-    }
-}
-
-impl From<Vec<(Option<String>, Value)>> for ProductValue {
-    fn from(elements: Vec<(Option<String>, Value)>) -> Self {
-        Self::Elements(elements)
-    }
-}
-
-impl FromIterator<(Option<String>, Value)> for ProductValue {
-    fn from_iter<T: IntoIterator<Item = (Option<String>, Value)>>(iter: T) -> Self {
-        Self::Elements(iter.into_iter().collect())
-    }
-}
-
-impl<'a> IntoIterator for &'a ProductValue {
-    type Item = &'a (Option<String>, Value);
-    type IntoIter = ProductValueIter<'a>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
-impl IntoIterator for ProductValue {
-    type Item = (Option<String>, Value);
-    type IntoIter = std::vec::IntoIter<(Option<String>, Value)>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.into_vec().into_iter()
-    }
-}
-
-impl std::ops::Index<usize> for ProductValue {
-    type Output = (Option<String>, Value);
-    fn index(&self, index: usize) -> &Self::Output {
-        self.get(index).expect("product index in bounds")
-    }
-}
-
-struct ProductValueIter<'a> {
-    product: &'a ProductValue,
-    front: usize,
-    back: usize,
-}
-
-impl<'a> Iterator for ProductValueIter<'a> {
-    type Item = &'a (Option<String>, Value);
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.front >= self.back {
-            return None;
-        }
-        let index = self.front;
-        self.front += 1;
-        self.product.get(index)
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.back - self.front;
-        (remaining, Some(remaining))
-    }
-}
-
-impl ExactSizeIterator for ProductValueIter<'_> {}
-impl DoubleEndedIterator for ProductValueIter<'_> {
-    fn next_back(&mut self) -> Option<Self::Item> {
-        if self.front >= self.back {
-            return None;
-        }
-        self.back -= 1;
-        self.product.get(self.back)
-    }
-}
-
-/// Shared storage plus a cursor makes consuming a cons tail constant time.
-#[derive(Clone, Default)]
-struct SequenceValue {
-    values: Rc<Vec<Value>>,
-    start: usize,
-}
-impl From<Vec<Value>> for SequenceValue {
-    fn from(values: Vec<Value>) -> Self {
-        Self {
-            values: Rc::new(values),
-            start: 0,
-        }
-    }
-}
-impl FromIterator<Value> for SequenceValue {
-    fn from_iter<T: IntoIterator<Item = Value>>(iter: T) -> Self {
-        Vec::from_iter(iter).into()
-    }
-}
-impl std::ops::Deref for SequenceValue {
-    type Target = [Value];
-    fn deref(&self) -> &[Value] {
-        &self.values[self.start..]
-    }
-}
-impl IntoIterator for SequenceValue {
-    type Item = Value;
-    type IntoIter = std::vec::IntoIter<Value>;
-    fn into_iter(self) -> Self::IntoIter {
-        match Rc::try_unwrap(self.values) {
-            Ok(mut values) => {
-                values.drain(..self.start);
-                values.into_iter()
-            }
-            Err(values) => values[self.start..].to_vec().into_iter(),
-        }
-    }
-}
-impl<'a> IntoIterator for &'a SequenceValue {
-    type Item = &'a Value;
-    type IntoIter = std::slice::Iter<'a, Value>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-impl SequenceValue {
-    fn tail(&self) -> Self {
-        Self {
-            values: self.values.clone(),
-            start: self.start + 1,
-        }
-    }
-    fn storage(&mut self) -> &mut Vec<Value> {
-        if self.start != 0 {
-            *self = self.to_vec().into();
-        }
-        Rc::make_mut(&mut self.values)
-    }
-    fn push(&mut self, value: Value) {
-        self.storage().push(value);
-    }
-    fn insert(&mut self, index: usize, value: Value) {
-        self.storage().insert(index, value);
-    }
-}
-
-/// Sets a named field within a compile-time product value, overriding an
-/// existing field with the same name in place (keeping its original
-/// position) or appending a new one.
-fn set_named_product_field(values: &mut Vec<(Option<String>, Value)>, name: String, value: Value) {
-    if let Some(existing) = values
-        .iter_mut()
-        .find(|(existing_name, _)| existing_name.as_deref() == Some(name.as_str()))
-    {
-        existing.1 = value;
-    } else {
-        values.push((Some(name), value));
-    }
+    /// A product, an optional, a type body or a separated list. Matching
+    /// needs only to know that the fragment has the shape; nothing reads what
+    /// it holds.
+    Structured,
+    Sequence(Vec<MatchedValue>),
 }
 
 fn separated_parenthesized(
     syntax: Syntax,
-    elements: Vec<Value>,
+    elements: Vec<MatchedValue>,
     trailing: bool,
     generated: &mut impl Iterator<Item = Syntax>,
 ) -> Option<Expression> {
     let mut elements = elements
         .into_iter()
         .map(|value| match value {
-            Value::Syntax(value) => Some(staple_syntax::ProductElement {
+            MatchedValue::Syntax(value) => Some(staple_syntax::ProductElement {
                 syntax: generated.next().unwrap_or_else(Syntax::compiler),
                 name: None,
                 designated: false,
@@ -902,48 +523,6 @@ fn separated_parenthesized(
     }))
 }
 
-#[derive(Clone)]
-struct EnvironmentBinding {
-    value: Rc<RefCell<Value>>,
-    mutable: bool,
-}
-
-impl EnvironmentBinding {
-    fn new(value: Value, mutable: bool) -> Self {
-        Self {
-            value: Rc::new(RefCell::new(value)),
-            mutable,
-        }
-    }
-
-    fn get(&self) -> Value {
-        self.value.borrow().clone()
-    }
-}
-
-type Environment = HashMap<String, EnvironmentBinding>;
-
-fn quote_contains_raw_splice(contents: &Syntax, environment: &Environment) -> bool {
-    let tokens = contents.tokens();
-    tokens.windows(2).any(|pair| {
-        pair[0].kind == staple_syntax::TokenKind::Dollar
-            && pair[1].kind == staple_syntax::TokenKind::Identifier
-            && environment
-                .get(&pair[1].text)
-                .map(EnvironmentBinding::get)
-                .is_some_and(|value| {
-                    matches!(
-                        value,
-                        Value::Syntax(SyntaxValue::Raw(_) | SyntaxValue::Parameters { .. })
-                            | Value::Syntax(SyntaxValue::Delimited(DelimitedSyntaxValue {
-                                kind: DelimiterKind::Angled,
-                                ..
-                            }))
-                    )
-                })
-    })
-}
-
 /// The module whose quotation wrote `syntax`, if a macro generated it. A
 /// node parsed from a filled raw quotation records it only on its tokens.
 fn written_in(syntax: &Syntax) -> Option<usize> {
@@ -955,31 +534,6 @@ fn written_in(syntax: &Syntax) -> Option<usize> {
             .and_then(|token| token.hygiene)
             .map(|(module, _)| module)
     })
-}
-
-/// Whether the quotation splices a `Sequence` or `Separated`. An expression
-/// can hold one only as text, such as the arguments of a juxtaposed call, so
-/// such a quotation is filled as tokens and parsed afterwards.
-fn quote_contains_list_splice(contents: &Syntax, environment: &Environment) -> bool {
-    contents.tokens().windows(2).any(|pair| {
-        pair[0].kind == staple_syntax::TokenKind::Dollar
-            && pair[1].kind == staple_syntax::TokenKind::Identifier
-            && environment
-                .get(&pair[1].text)
-                .map(EnvironmentBinding::get)
-                .is_some_and(|value| matches!(value, Value::Sequence(_) | Value::Separated { .. }))
-    })
-}
-
-/// The hygiene to give a spliced value's tokens that carry none of their own.
-/// Tokens that went through a quotation already record where each was
-/// written, so a raw fragment, or a value with any such token, keeps them;
-/// a value built only from its syntax tree inherits its root's context.
-fn splice_hygiene(value: &SyntaxValue, syntax: &Syntax) -> Option<(usize, u64)> {
-    if matches!(value, SyntaxValue::Raw(_)) {
-        return None;
-    }
-    root_hygiene(syntax)
 }
 
 /// Collects the source of every file-backed module, keyed by the source name
@@ -1052,7 +606,6 @@ impl MacroAnalysis {
             definitions: HashMap::new(),
             invocations: HashMap::new(),
             helpers: Vec::new(),
-            binding_types: HashMap::new(),
             checked_binding_types: HashMap::new(),
             compile_time_items: HashSet::new(),
             caller_location_spans: HashMap::new(),
@@ -1111,9 +664,6 @@ pub(crate) struct MacroAnalysis {
     pub definitions: HashMap<SyntaxId, ResolvedMacro>,
     pub invocations: HashMap<SyntaxId, ResolvedMacro>,
     pub helpers: Vec<(ModuleId, Binding)>,
-    /// The types of bindings in compile-time code that the interpreter's
-    /// static check inferred, by the binding's declaration.
-    pub binding_types: HashMap<SyntaxId, String>,
     /// The types of bindings in compile-time code that a check program
     /// checked, by where the binding is written: its source file and byte
     /// range.
@@ -1907,8 +1457,7 @@ fn desugar_expression(
 ///
 /// Runs on a dedicated thread with a large stack for the same reason
 /// [`crate::NameResolver::resolve_program`] does: expansion is a deep recursive
-/// walk over the whole program, standard library included, and helper
-/// evaluation adds further native-stack nesting.
+/// walk over the whole program, standard library included.
 pub fn expand_macros(program: Program) -> Result<Program, Vec<Diagnostic>> {
     // The expansion thread makes compiled calls through this thread's backend,
     // as name resolution's thread does.
@@ -1977,24 +1526,17 @@ fn expand_program_with_backend(
 ) -> Result<(Program, MacroAnalysis, Vec<Diagnostic>), Vec<Diagnostic>> {
     let stages = stage_items::separate(&mut program);
     let mut expander = MacroExpander::new(&program);
-    if compiled_call::compiling() {
-        // Dependency package libraries are ready before anything expands, so
-        // no macro of a dependency needs a closure library of its own.
-        let dependencies = compiled_call::begin_compiled_libraries(&program);
-        if !dependencies.is_empty() {
-            expander.diagnostics.extend(dependencies);
-            if !recovering {
-                return Err(expander.diagnostics);
-            }
+    // Dependency package libraries are ready before anything expands, so no
+    // macro of a dependency needs a closure library of its own.
+    let dependencies = compiled_call::begin_compiled_libraries(&program);
+    if !dependencies.is_empty() {
+        expander.diagnostics.extend(dependencies);
+        if !recovering {
+            return Err(expander.diagnostics);
         }
-    } else if check_mode.is_none() {
-        expander.check_before_run = true;
-        expander.program_shell = Some(Arc::new(program.clone()));
     }
-    if compiled_call::compiling() || expander.check_before_run {
-        expander.compiled_only_items = stages.compiled.clone();
-        expander.interpreted_only_items = stages.interpreted.clone();
-    }
+    expander.compiled_only_items = stages.compiled.clone();
+    expander.interpreted_only_items = stages.interpreted.clone();
     expander.validate_definitions();
     for module in program.modules() {
         for item in &module.syntax.items {
@@ -2010,22 +1552,6 @@ fn expand_program_with_backend(
         }
     }
     if !recovering && !expander.diagnostics.is_empty() {
-        // Expansion will not run, so check the definitions as written. This is
-        // the same syntax-level check the successful path applies to macros
-        // that never became ready. Compiled code checks its code as ordinary
-        // code, which needs expansion.
-        if !compiled_call::compiling() {
-            expander.validate_compile_time_code();
-            expander.check_parse_impls();
-        }
-        return Err(expander.diagnostics);
-    }
-    // The interpreter still reads contextual types that the static check
-    // derives. Fill those in from the written syntax first; the diagnostic
-    // pass runs again on expanded syntax once expansion is done.
-    expander.prepare_compile_time_evaluation();
-    if !recovering && !expander.diagnostics.is_empty() {
-        expander.validate_compile_time_code();
         return Err(expander.diagnostics);
     }
 
@@ -2290,37 +1816,18 @@ struct MacroExpander {
     /// `const`.
     anchor_span: Option<Span>,
     next_mark: u64,
-    steps: usize,
     expansion_stack: Vec<MacroKey>,
     /// One entry per active modifier application: its key and the modifiers
     /// that were still pending on its input item.
     modifier_frames: Vec<(MacroKey, Vec<PendingModifier>)>,
     emitted_items: Option<Vec<Item>>,
     invocations: HashMap<SyntaxId, ResolvedMacro>,
-    quote_context: Option<MetaType>,
-    /// Depth of nested "look up a named binding and evaluate its raw
-    /// initializer from scratch" calls (see `eval_helper_value`) currently
-    /// on the Rust call stack. Bounds a self-referential or mutually
-    /// recursive `def`/`const` (e.g. `const x = x + 1`) to a diagnostic
-    /// instead of a native stack overflow — `MAX_EVALUATION_STEPS`
-    /// alone doesn't help here, since the crash happens well before a
-    /// million steps accumulate.
-    helper_eval_depth: usize,
     module_packages: Vec<Option<staple_project::PackageId>>,
     active_features: staple_project::ActiveFeatures,
     declared_features: HashMap<staple_project::PackageId, HashSet<String>>,
-    /// The `std/process.sta` module, so a compile-time call to the real
-    /// `panic` (however it was imported/aliased) can be recognized by
-    /// identity and short-circuited into a diagnostic instead of being
-    /// interpreted like an ordinary function — its body calls extern `c`
-    /// functions that have no compile-time meaning.
-    standard_library_process: Option<ModuleId>,
-    /// `std.clone`, whose `Clone.clone` returns its argument's type when
-    /// compile-time code is checked.
-    standard_library_clone: Option<ModuleId>,
     /// Call-site spans of the macro/modifier invocations currently being
-    /// evaluated, innermost last. A diagnostic raised while interpreting a
-    /// macro's body (such as a compile-time `panic`) should point at where
+    /// expanded, innermost last. A diagnostic raised while running a macro
+    /// (such as a compile-time `panic`) should point at where
     /// the macro was *called*, not at the line inside its definition that
     /// happened to trigger the error.
     invocation_spans: Vec<Span>,
@@ -2341,32 +1848,11 @@ struct MacroExpander {
     /// nearest enclosing macro-invocation call site so it doesn't also
     /// append a redundant "while expanding macro" trailer.
     suppress_expansion_trailer: bool,
-    checked_compile_helpers: HashSet<SyntaxId>,
-    checking_compile_helpers: HashSet<SyntaxId>,
-    /// Whether the expression being statically checked comes from an expanded
-    /// closure, where a remaining macro call is a missing closure edge.
-    check_expanded_compile_time: bool,
-    /// The items of the closures that became ready, whose helpers the static
-    /// check reads as expanded.
-    ready_compile_items: HashSet<closure::ItemId>,
-    /// Helpers the static check rejected.
-    failed_compile_helpers: HashSet<SyntaxId>,
-    /// Whether what the static check just visited has an error, including one
-    /// that was reported earlier, as for a helper two macros share.
-    static_check_failed: bool,
-    /// The macros checked before their first run, and whether they passed.
-    macro_checks: HashMap<MacroKey, bool>,
-    compile_binding_types: HashMap<SyntaxId, String>,
-    /// Whether a statically checked call argument fills every remaining slot
-    /// of a slotted parameter, keyed by the argument's syntax identity.
-    /// Evaluation uses the same decision instead of guessing from value
-    /// shape, so nested products bind to the same slot.
-    slotted_argument_fills: HashMap<SyntaxId, bool>,
     /// The `std.syntax` module, which defines `Parse` and its intrinsics.
     syntax_module: Option<ModuleId>,
     /// The `companion F32` and `companion F64` modules. Their tier-1 float
-    /// intrinsics are evaluated at compile time, and a reified non-finite
-    /// float constant is rebuilt as a call to their `from_bits` intrinsic.
+    /// intrinsics are compile-time items, and a reified non-finite float
+    /// constant is rebuilt as a call to their `from_bits` intrinsic.
     float_companion_modules: [Option<ModuleId>; 2],
     /// The namespaces of `F32` and `F64`, which their names reach.
     float_namespaces: [Option<ModuleId>; 2],
@@ -2375,8 +1861,6 @@ struct MacroExpander {
     integer_companion_modules: [Option<ModuleId>; 10],
     /// The namespaces of the ten integer types, in `IntegerType::ALL` order.
     integer_namespaces: [Option<ModuleId>; 10],
-    /// Every implementation of `Parse`, standard and user-written.
-    parse_impls: Vec<ParseImpl>,
     /// Every top-level item by syntax id, with the names it defines, the
     /// names it refers to and the compile-time closure of each macro.
     closure: ClosureIndex,
@@ -2391,8 +1875,6 @@ struct MacroExpander {
     macro_by_item: HashMap<closure::ItemId, MacroKey>,
     /// The scope entries each helper binding appears in, by syntax id.
     helper_slots: HashMap<SyntaxId, Vec<(usize, String)>>,
-    /// The expanded form of each binding that has been expanded, by syntax id.
-    latest_bindings: HashMap<SyntaxId, Rc<Binding>>,
     /// What top-level items expanded to ahead of the module walk.
     item_expansions: HashMap<closure::ItemId, Rc<Vec<Item>>>,
     /// The macros being made ready and the items being expanded, outermost first.
@@ -2403,9 +1885,6 @@ struct MacroExpander {
     /// Pre-walk snapshot of `Program` used to build closure-only check
     /// programs and library manifests when a [`MacroBackend`] is active.
     program_shell: Option<Arc<Program>>,
-    /// Whether a macro's closure is resolved and type-checked before the
-    /// macro first runs, with no compiled engine making the calls.
-    check_before_run: bool,
     /// Macro declarations whose closure libraries have already been prepared
     /// by the active [`MacroBackend`].
     prepared_macros: HashSet<SyntaxId>,
@@ -2470,33 +1949,6 @@ struct MacroExpander {
     /// selects by.
     invoked_macros: HashSet<MacroKey>,
     trait_registry: traits::Registry,
-    call_targets: HashMap<SyntaxId, CompileType>,
-    call_target: Option<MetaType>,
-    /// The default body of `Parse.parse_all`, with the module it was written in.
-    parse_all_default: Option<(ModuleId, Expression)>,
-    /// The `Parse` members whose bodies have been expanded already, by impl
-    /// (`None` for the trait's default) and member name.
-    expanded_parse_members: HashSet<(Option<usize>, String)>,
-    /// What the type parameters of the `Parse` implementation being evaluated
-    /// stand for.
-    type_env: TypeEnv,
-    /// The value a `?` or `return` is leaving the innermost compile-time
-    /// function with. Evaluation unwinds as a failure until the function call
-    /// that owns it takes the value.
-    pending_return: Option<Value>,
-    pending_break: Option<Value>,
-    pending_continue: bool,
-    loop_types: Vec<Vec<CompileType>>,
-    /// The caller's storage for the next call's `mut` argument, so the callee
-    /// updates it in place.
-    argument_place: Option<EnvironmentBinding>,
-    /// The `Parse` target of each `Parse.parse`/`Parse.parse_all` call, as the
-    /// static check inferred it from the call's context.
-    parse_targets: HashMap<SyntaxId, ParseTarget>,
-    /// While statically checking a `Parse` implementation, its type
-    /// parameters and the ones bounded by `Parse`.
-    static_parameters: HashSet<String>,
-    static_parse_bounds: HashSet<String>,
 }
 
 fn provisional_use_kind(program: &Program, declaration: &UseDeclaration) -> UseKind {
@@ -2573,20 +2025,6 @@ impl MacroExpander {
             number_types.and_then(|module| program.child_named(module, integer.name()))
         });
         let cinterop = program.standard_library_cinterop();
-        let standard_library_process = program
-            .modules()
-            .iter()
-            .find(|module| {
-                module
-                    .path
-                    .ends_with(std::path::Path::new("std/process.sta"))
-            })
-            .map(|module| module.id);
-        let standard_library_clone = program
-            .modules()
-            .iter()
-            .find(|module| module.path.ends_with(std::path::Path::new("std/clone.sta")))
-            .map(|module| module.id);
 
         let mut next_syntax_id = program
             .modules()
@@ -2688,7 +2126,6 @@ impl MacroExpander {
                                     staple_syntax::ProductExpression::empty(),
                                 ))
                             };
-                        let mut result_unconstrained = false;
                         let (arity, mut parameters, mut result) =
                             if matches!(kind, MacroKind::Quote | MacroKind::ParseQuote) {
                                 let (parameters, result) = declaration
@@ -2709,15 +2146,15 @@ impl MacroExpander {
                                             .map(expression_arity)
                                             .unwrap_or(0)
                                     });
-                                let (parameters, result, unconstrained) = declaration
+                                let (parameters, result) = declaration
                                     .annotation
                                     .as_ref()
                                     .and_then(macro_signature)
-                                    .map(|(parameters, result)| (parameters, result, false))
                                     .unwrap_or_else(|| {
-                                        inferred_macro_signature(declaration.value.as_ref())
+                                        let (parameters, result, _) =
+                                            inferred_macro_signature(declaration.value.as_ref());
+                                        (parameters, result)
                                     });
-                                result_unconstrained = unconstrained;
                                 (arity, parameters, result)
                             };
                         // An explicit argument is typed `Parenthesized<X>` on
@@ -2727,7 +2164,6 @@ impl MacroExpander {
                                 *last = MetaType::Item;
                             }
                             result = MetaType::Item;
-                            result_unconstrained = false;
                         }
                         let is_template = matches!(&kind, MacroKind::User(value)
                             if templates::template_parts(value).is_some());
@@ -2739,7 +2175,6 @@ impl MacroExpander {
                                 arity,
                                 parameters,
                                 result,
-                                result_unconstrained,
                                 kind,
                                 is_template,
                                 overload,
@@ -3403,13 +2838,11 @@ impl MacroExpander {
             template_items: HashSet::new(),
             macro_by_item,
             helper_slots: HashMap::new(),
-            latest_bindings: HashMap::new(),
             item_expansions: HashMap::new(),
             stage_stack: Vec::new(),
             macros_ready: HashSet::new(),
             macros_failed: HashSet::new(),
-            program_shell: compiled_call::compiling().then(|| Arc::new(program.clone())),
-            check_before_run: false,
+            program_shell: Some(Arc::new(program.clone())),
             prepared_macros: HashSet::new(),
             checked_units: HashSet::new(),
             compiled_only_items: Vec::new(),
@@ -3457,13 +2890,10 @@ impl MacroExpander {
             token_hygiene: false,
             anchor_span: None,
             next_mark: 1,
-            steps: 0,
             expansion_stack: Vec::new(),
             modifier_frames: Vec::new(),
             emitted_items: None,
             invocations: HashMap::new(),
-            quote_context: None,
-            helper_eval_depth: 0,
             module_packages: program
                 .modules()
                 .iter()
@@ -3486,18 +2916,7 @@ impl MacroExpander {
                         .collect()
                 })
                 .unwrap_or_default(),
-            standard_library_process,
-            standard_library_clone,
             suppress_expansion_trailer: false,
-            checked_compile_helpers: HashSet::new(),
-            checking_compile_helpers: HashSet::new(),
-            check_expanded_compile_time: false,
-            ready_compile_items: HashSet::new(),
-            failed_compile_helpers: HashSet::new(),
-            static_check_failed: false,
-            macro_checks: HashMap::new(),
-            compile_binding_types: HashMap::new(),
-            slotted_argument_fills: HashMap::new(),
             invocation_spans: Vec::new(),
             active_calls: Vec::new(),
             root_invocation_span: None,
@@ -3508,21 +2927,7 @@ impl MacroExpander {
             float_namespaces,
             integer_companion_modules,
             integer_namespaces,
-            parse_impls: Vec::new(),
             trait_registry: traits::Registry::default(),
-            call_targets: HashMap::new(),
-            call_target: None,
-            parse_all_default: None,
-            expanded_parse_members: HashSet::new(),
-            type_env: TypeEnv::default(),
-            pending_return: None,
-            pending_break: None,
-            pending_continue: false,
-            loop_types: Vec::new(),
-            argument_place: None,
-            parse_targets: HashMap::new(),
-            static_parameters: HashSet::new(),
-            static_parse_bounds: HashSet::new(),
         };
         let mut helper_slots: HashMap<SyntaxId, Vec<(usize, String)>> = HashMap::new();
         for (scope, entry) in expander.scopes.iter().enumerate() {
@@ -3540,11 +2945,7 @@ impl MacroExpander {
             .filter(|definition| definition.is_template)
             .map(|definition| definition.declaration.syntax.id)
             .collect();
-        expander.trait_registry = traits::Registry::collect(program, &expander);
-        let (impls, default, diagnostics) = parse::collect_parse_impls(program, &expander);
-        expander.parse_impls = impls;
-        expander.parse_all_default = default;
-        expander.diagnostics.extend(diagnostics);
+        expander.trait_registry = traits::Registry::collect(program);
         expander
     }
 
@@ -3585,11 +2986,6 @@ impl MacroExpander {
                 .filter(|helper| binding_is_compile_time_helper(&helper.binding))
                 .map(|helper| (helper.module, (*helper.binding).clone()))
                 .collect(),
-            binding_types: if compiled_call::compiling() {
-                HashMap::new()
-            } else {
-                self.compile_binding_types.clone()
-            },
             checked_binding_types: compiled_call::checked_binding_types()
                 .into_iter()
                 .map(|binding| ((binding.source, binding.start, binding.end), binding.ty))
@@ -3653,1226 +3049,6 @@ impl MacroExpander {
                 .namespaces
                 .entry(local.to_owned())
                 .or_insert_with(|| *target);
-        }
-    }
-
-    /// Runs the static check for its contextual types only, before the
-    /// interpreter starts. The interpreter reads `parse_targets`,
-    /// `call_targets` and `slotted_argument_fills`; those are keyed by syntax
-    /// identity, which expansion preserves for the nodes it rewrites. Nothing
-    /// is ready yet, so everything is checked as written, and the check repeats
-    /// on expanded syntax, which is why its diagnostics are discarded here.
-    fn prepare_compile_time_evaluation(&mut self) {
-        let start = self.diagnostics.len();
-        self.validate_compile_time_code();
-        self.diagnostics.truncate(start);
-        self.checked_compile_helpers.clear();
-        self.failed_compile_helpers.clear();
-        self.static_check_failed = false;
-        // `Parse` bodies run as written in the interpreter and are mutated by
-        // expansion the first time a macro evaluates them, so they are checked
-        // once here, before that happens. Compiled code checks them as
-        // ordinary code.
-        let start = self.diagnostics.len();
-        self.check_parse_impls();
-        if compiled_call::compiling() {
-            self.diagnostics.truncate(start);
-        }
-    }
-
-    /// Statically validates code which can run in the macro interpreter. A
-    /// macro that became ready is checked on the syntax expansion produced for
-    /// its closure, once, before its first run or here; a definition nothing
-    /// called is still checked as written, without expanding the macros it
-    /// mentions. That keeps an unused invalid definition visible without making
-    /// every macro in the program ready.
-    fn validate_compile_time_code(&mut self) {
-        let ready = self
-            .macros_ready
-            .iter()
-            .filter_map(|key| self.macro_closures.get(&key.syntax))
-            .flat_map(|closure| closure.items.iter().copied())
-            .collect::<HashSet<_>>();
-        self.ready_compile_items.extend(ready);
-        let mut definitions = self.definitions.values().cloned().collect::<Vec<_>>();
-        definitions.sort_by_key(|definition| definition.declaration.syntax.id);
-        for definition in definitions {
-            if !self.macro_checks.contains_key(&definition.key) {
-                self.check_macro_definition(&definition);
-            }
-        }
-
-        let mut helpers = self
-            .scopes
-            .iter()
-            .flat_map(|scope| scope.helpers.values())
-            .filter(|helper| binding_is_compile_time_helper(&helper.binding))
-            .cloned()
-            .collect::<Vec<_>>();
-        helpers.sort_by_key(|helper| helper.binding.syntax.id);
-        for helper in helpers {
-            self.check_compile_helper(&helper);
-        }
-    }
-
-    /// Checks a ready macro on its expanded closure the first time it is about
-    /// to run. `false` means it has a static error and must not run.
-    fn check_before_running(&mut self, definition: &MacroDefinition) -> bool {
-        if !self.macros_ready.contains(&definition.key) {
-            return true;
-        }
-        if let Some(passed) = self.macro_checks.get(&definition.key) {
-            return *passed;
-        }
-        // Compiled code checks a macro as ordinary code: in its library, or
-        // after expansion for a template. The interpreter's static check
-        // models only what the interpreter can run, so it would reject code
-        // compiled code runs fine.
-        if compiled_call::compiling() {
-            self.macro_checks.insert(definition.key.clone(), true);
-            return true;
-        }
-        if let Some(closure) = self.macro_closures.get(&definition.key.syntax) {
-            self.ready_compile_items.extend(closure.items.iter().copied());
-        }
-        let start = self.diagnostics.len();
-        self.static_check_failed = false;
-        self.check_macro_definition(definition);
-        let mut passed = self.diagnostics.len() == start && !self.static_check_failed;
-        if !passed && self.check_before_run && self.prepared_macros.contains(&definition.declaration.syntax.id) {
-            // The macro's code was resolved and type-checked as ordinary
-            // code, which is the real check. The interpreter's models only
-            // what the interpreter can run, so a complaint of its own is
-            // dropped. Running the check still records the contextual types
-            // the interpreter reads.
-            self.diagnostics.truncate(start);
-            self.static_check_failed = false;
-            passed = true;
-        }
-        self.macro_checks.insert(definition.key.clone(), passed);
-        passed
-    }
-
-    fn check_macro_definition(&mut self, definition: &MacroDefinition) {
-        let MacroKind::User(_) = &definition.kind else {
-            return;
-        };
-        let Some(body) = definition.declaration.value.as_ref() else {
-            return;
-        };
-        let previous = self.check_expanded_compile_time;
-        self.check_expanded_compile_time = self.macros_ready.contains(&definition.key);
-        let mut expected = if definition.result_unconstrained {
-            CompileType::Unknown
-        } else {
-            CompileType::Meta(definition.result.clone())
-        };
-        // A modifier's explicit argument is the whole parenthesized group, so
-        // every parameter has its declared type.
-        for parameter in definition.parameters.iter().rev() {
-            expected = CompileType::Function(
-                Box::new(CompileType::Meta(parameter.clone())),
-                Box::new(expected),
-            );
-        }
-        let mut environment = CompileEnvironment::new();
-        self.check_compile_expression(
-            definition.key.module,
-            body,
-            &mut environment,
-            Some(&expected),
-        );
-        self.check_expanded_compile_time = previous;
-    }
-
-    /// Checks a helper once, in one form whichever caller reaches it first: as
-    /// expanded when a ready closure holds it, and otherwise as written.
-    fn check_compile_helper(&mut self, helper: &HelperDefinition) {
-        let syntax = helper.binding.syntax.id;
-        if self.failed_compile_helpers.contains(&syntax) {
-            self.static_check_failed = true;
-        }
-        if self.checked_compile_helpers.contains(&syntax)
-            || !self.checking_compile_helpers.insert(syntax)
-            || (Some(helper.module) == self.standard_library_process
-                && helper.binding.name == "panic")
-        {
-            return;
-        }
-        let expanded = self
-            .closure
-            .unit_of(syntax)
-            .is_some_and(|unit| self.ready_compile_items.contains(&unit));
-        let binding = if expanded {
-            self.expanded_binding(helper.binding.clone())
-        } else {
-            helper.binding.clone()
-        };
-        let previous = self.check_expanded_compile_time;
-        let previous_failure = std::mem::take(&mut self.static_check_failed);
-        let start = self.diagnostics.len();
-        self.check_expanded_compile_time = expanded;
-        if let Some(value) = &binding.value {
-            let expected = binding_signature(&binding)
-                .map(|ty| self.checked_compile_type(&ty))
-                .unwrap_or(CompileType::Unknown);
-            self.check_compile_expression(
-                helper.module,
-                value,
-                &mut CompileEnvironment::new(),
-                (expected != CompileType::Unknown).then_some(&expected),
-            );
-        }
-        self.check_expanded_compile_time = previous;
-        let failed = self.static_check_failed || self.diagnostics.len() != start;
-        if failed {
-            self.failed_compile_helpers.insert(syntax);
-        }
-        self.static_check_failed = previous_failure || failed;
-        self.checking_compile_helpers.remove(&syntax);
-        self.checked_compile_helpers.insert(syntax);
-    }
-
-    fn check_compile_expression(
-        &mut self,
-        module: ModuleId,
-        expression: &Expression,
-        environment: &mut CompileEnvironment,
-        expected: Option<&CompileType>,
-    ) -> CompileType {
-        if let Some(expected) = expected {
-            self.call_targets
-                .insert(expression.syntax().id, expected.clone());
-        }
-        if self
-            .trait_member(module, expression, |name| environment.contains_key(name))
-            .is_some()
-        {
-            return CompileType::Unknown;
-        }
-        let actual = match expression {
-            Expression::Function(function) => {
-                let (parameter, result) = match expected {
-                    Some(CompileType::Function(parameter, result)) => {
-                        (parameter.as_ref().clone(), Some(result.as_ref()))
-                    }
-                    _ => (
-                        compile_pattern_annotation(&function.pattern)
-                            .unwrap_or(CompileType::Unknown),
-                        None,
-                    ),
-                };
-                let mut nested = environment.clone();
-                self.bind_compile_pattern(module, &function.pattern, &parameter, &mut nested);
-                let outer_loops = std::mem::take(&mut self.loop_types);
-                let body =
-                    self.check_compile_expression(module, &function.body, &mut nested, result);
-                self.loop_types = outer_loops;
-                CompileType::Function(Box::new(parameter), Box::new(body))
-            }
-            Expression::TypeApplication(application) => {
-                self.check_compile_expression(module, &application.value, environment, expected)
-            }
-            Expression::TypeAscription(value) => {
-                let annotation = self.checked_compile_type(&value.ty);
-                self.check_compile_expression(module, &value.value, environment, Some(&annotation))
-            }
-            Expression::Match(value) => {
-                let mut subject =
-                    self.check_compile_expression(module, &value.subject, environment, None);
-                // A parenthesized `Result` subject is the `Result` itself.
-                if let CompileType::Product(elements) | CompileType::SlottedProduct(elements) =
-                    &subject
-                    && let [CompileType::Result(..)] = elements.as_slice()
-                {
-                    subject = elements[0].clone();
-                }
-                let mut previous_patterns = Vec::new();
-                let mut result = CompileType::Never;
-                for arm in &value.arms {
-                    if !compile_pattern_is_useful(&previous_patterns, &arm.pattern) {
-                        self.diagnostics.push(Diagnostic::new(
-                            arm.pattern.syntax().span.clone(),
-                            "unreachable match arm",
-                        ));
-                    }
-                    previous_patterns.push(&arm.pattern);
-                    let mut nested = environment.clone();
-                    self.bind_compile_pattern(module, &arm.pattern, &subject, &mut nested);
-                    let arm_type =
-                        self.check_compile_expression(module, &arm.body, &mut nested, expected);
-                    result = join_compile_types(result, arm_type);
-                }
-                if !matches!(subject, CompileType::Unknown | CompileType::Error)
-                    && !compile_type_contains_unknown(&subject)
-                    && !compile_patterns_are_exhaustive(&subject, &previous_patterns)
-                {
-                    self.diagnostics.push(Diagnostic::new(
-                        value.syntax.span.clone(),
-                        "non-exhaustive match",
-                    ));
-                }
-                result
-            }
-            Expression::Block(block) => {
-                let mut nested = environment.clone();
-                let mut result = CompileType::Product(Vec::new());
-                let last = block.items.len().saturating_sub(1);
-                for (index, item) in block.items.iter().enumerate() {
-                    result = self.check_compile_item(
-                        module,
-                        item,
-                        &mut nested,
-                        (index == last).then_some(expected).flatten(),
-                    );
-                }
-                result
-            }
-            // `(value)` is `value`, as it is at run time.
-            Expression::Product(product)
-                if product.elements.len() == 1
-                    && product.elements[0].name.is_none()
-                    && !product.elements[0].spread =>
-            {
-                self.check_compile_expression(module, &product.elements[0].value, environment, None)
-            }
-            Expression::Product(product) => {
-                let elements = product
-                    .elements
-                    .iter()
-                    .map(|element| {
-                        self.check_compile_expression(module, &element.value, environment, None)
-                    })
-                    .collect();
-                if product.slotted {
-                    CompileType::SlottedProduct(elements)
-                } else {
-                    CompileType::Product(elements)
-                }
-            }
-            Expression::RepeatedProduct(value) => {
-                let element =
-                    self.check_compile_expression(module, &value.value, environment, None);
-                let count = self.checked_compile_type(&value.count);
-                self.require_compile_type(
-                    &count,
-                    &CompileType::Integer,
-                    value.count.syntax().span.clone(),
-                );
-                CompileType::Product(vec![element])
-            }
-            Expression::Call(_) => {
-                self.check_compile_call(module, expression, environment, expected)
-            }
-            Expression::Access(access) => {
-                if matches!(access.accessor, Accessor::Method(_)) {
-                    return CompileType::Unknown;
-                }
-                if let (Expression::Name(ty), Accessor::Name(member)) =
-                    (access.value.as_ref(), &access.accessor)
-                    && ty.name.chars().next().is_some_and(char::is_uppercase)
-                    && self.trait_registry.companion_member_exists(member)
-                {
-                    return CompileType::Unknown;
-                }
-                if let Some(helper) = self.qualified_compile_helper(module, access) {
-                    self.check_compile_helper(&helper);
-                    helper_compile_type(&helper.binding)
-                } else {
-                    let value =
-                        self.check_compile_expression(module, &access.value, environment, None);
-                    // A trait method's result has no known type here, as with
-                    // `Clone.clone value`, and the evaluator reports a bad field.
-                    if value == CompileType::Unknown {
-                        return CompileType::Unknown;
-                    }
-                    compile_field_type(&value, &access.accessor).unwrap_or_else(|| {
-                        let message = if value == CompileType::Meta(MetaType::CallExpr) {
-                            format!(
-                                "call syntax has no field `{}`",
-                                accessor_name(&access.accessor)
-                            )
-                        } else {
-                            format!(
-                                "compile-time value has no field `{}`",
-                                accessor_name(&access.accessor)
-                            )
-                        };
-                        self.diagnostics
-                            .push(Diagnostic::new(access.syntax.span.clone(), message));
-                        CompileType::Error
-                    })
-                }
-            }
-            Expression::Index(index) => {
-                let value = self.check_compile_expression(module, &index.value, environment, None);
-                let position =
-                    self.check_compile_expression(module, &index.index, environment, None);
-                self.require_compile_type(
-                    &position,
-                    &CompileType::Integer,
-                    index.index.syntax().span.clone(),
-                );
-                match value {
-                    CompileType::Product(elements) | CompileType::SlottedProduct(elements) => {
-                        elements
-                            .into_iter()
-                            .reduce(join_compile_types)
-                            .unwrap_or(CompileType::Unknown)
-                    }
-                    CompileType::Error => CompileType::Error,
-                    _ => {
-                        self.diagnostics.push(Diagnostic::new(
-                            index.value.syntax().span.clone(),
-                            "compile-time indexing requires a product",
-                        ));
-                        CompileType::Error
-                    }
-                }
-            }
-            Expression::Binary(binary) => {
-                let left = self.check_compile_expression(module, &binary.left, environment, None);
-                let right = self.check_compile_expression(module, &binary.right, environment, None);
-                match binary.operator {
-                    BinaryOperator::Equal
-                    | BinaryOperator::NotEqual
-                    | BinaryOperator::Less
-                    | BinaryOperator::LessEqual
-                    | BinaryOperator::Greater
-                    | BinaryOperator::GreaterEqual => {
-                        self.require_compile_type(
-                            &right,
-                            &left,
-                            binary.right.syntax().span.clone(),
-                        );
-                        CompileType::Bool
-                    }
-                    BinaryOperator::Add
-                    | BinaryOperator::Subtract
-                    | BinaryOperator::Multiply
-                    | BinaryOperator::Divide
-                    | BinaryOperator::Remainder => {
-                        self.require_compile_type(
-                            &right,
-                            &left,
-                            binary.right.syntax().span.clone(),
-                        );
-                        left
-                    }
-                    BinaryOperator::And | BinaryOperator::Or => {
-                        self.require_compile_type(
-                            &left,
-                            &CompileType::Bool,
-                            binary.left.syntax().span.clone(),
-                        );
-                        self.require_compile_type(
-                            &right,
-                            &CompileType::Bool,
-                            binary.right.syntax().span.clone(),
-                        );
-                        CompileType::Bool
-                    }
-                    BinaryOperator::Range | BinaryOperator::RangeInclusive => CompileType::Unknown,
-                }
-            }
-            Expression::Unary(unary) => match unary.operator {
-                staple_syntax::UnaryOperator::Negate => {
-                    self.check_compile_expression(module, &unary.operand, environment, None)
-                }
-                staple_syntax::UnaryOperator::Not => {
-                    let operand = self.check_compile_expression(
-                        module,
-                        &unary.operand,
-                        environment,
-                        Some(&CompileType::Bool),
-                    );
-                    self.require_compile_type(
-                        &operand,
-                        &CompileType::Bool,
-                        unary.operand.syntax().span.clone(),
-                    );
-                    CompileType::Bool
-                }
-            },
-            Expression::Logical(logical) => {
-                let left = self.check_compile_expression(
-                    module,
-                    &logical.left,
-                    environment,
-                    Some(&CompileType::Bool),
-                );
-                let right = self.check_compile_expression(
-                    module,
-                    &logical.right,
-                    environment,
-                    Some(&CompileType::Bool),
-                );
-                self.require_compile_type(
-                    &left,
-                    &CompileType::Bool,
-                    logical.left.syntax().span.clone(),
-                );
-                self.require_compile_type(
-                    &right,
-                    &CompileType::Bool,
-                    logical.right.syntax().span.clone(),
-                );
-                CompileType::Bool
-            }
-            Expression::Quote(quote) => {
-                self.check_quote_splices(module, quote, environment);
-                match quote.kind {
-                    staple_syntax::QuoteKind::Quote => CompileType::Meta(MetaType::Syntax),
-                    staple_syntax::QuoteKind::ParseQuote => match expected {
-                        Some(CompileType::Meta(meta)) if !quote_result_type(meta) => {
-                            self.diagnostics.push(Diagnostic::new(
-                                quote.syntax.span.clone(),
-                                format!(
-                                    "{} is not a supported `parse_quote` context",
-                                    format_meta_type(meta)
-                                ),
-                            ));
-                            CompileType::Error
-                        }
-                        Some(ty @ CompileType::Meta(_)) => ty.clone(),
-                        // An error was already reported where the type went
-                        // wrong; nothing more is learned here.
-                        Some(CompileType::Error) => CompileType::Error,
-                        // Nothing gives the quotation a type. Its own shape is
-                        // not one, since a call site cannot supply it either.
-                        _ => {
-                            self.diagnostics.push(Diagnostic::new(
-                                quote.syntax.span.clone(),
-                                NO_PARSE_QUOTE_CONTEXT,
-                            ));
-                            CompileType::Error
-                        }
-                    },
-                }
-            }
-            Expression::Name(name) => self.compile_name_type(module, name, environment),
-            Expression::Char(_) => CompileType::Named("Char".to_owned()),
-            Expression::Byte(_) => CompileType::Integer,
-            Expression::String(_) => CompileType::String,
-            Expression::Integer(_) => CompileType::Integer,
-            Expression::Float(_) => CompileType::Float,
-            Expression::VisibilityArgument(_) => CompileType::Meta(MetaType::Visibility),
-            Expression::Splice(splice) => {
-                self.diagnostics.push(Diagnostic::new(
-                    splice.syntax.span.clone(),
-                    "splices are only allowed inside `quote`",
-                ));
-                CompileType::Error
-            }
-            Expression::SyntaxArgument(argument) => {
-                self.diagnostics.push(Diagnostic::new(
-                    argument.syntax.span.clone(),
-                    "grouped type or pattern syntax may only be passed to a matching macro parameter",
-                ));
-                CompileType::Error
-            }
-            Expression::StringTemplate(value) => {
-                self.diagnostics.push(Diagnostic::new(
-                    value.syntax.span.clone(),
-                    "string templates are not available during compile-time macro evaluation",
-                ));
-                CompileType::Error
-            }
-            Expression::Resource(value) => {
-                self.diagnostics.push(Diagnostic::new(
-                    value.syntax.span.clone(),
-                    "resources are not available during compile-time macro evaluation",
-                ));
-                CompileType::Error
-            }
-            Expression::With(value) => {
-                self.diagnostics.push(Diagnostic::new(
-                    value.syntax.span.clone(),
-                    "resources are not available during compile-time macro evaluation",
-                ));
-                CompileType::Error
-            }
-            Expression::Loop(value) => {
-                self.loop_types.push(Vec::new());
-                self.check_compile_expression(
-                    module,
-                    &Expression::Block(value.body.clone()),
-                    environment,
-                    None,
-                );
-                let breaks = self.loop_types.pop().unwrap();
-                breaks
-                    .into_iter()
-                    .reduce(|left, right| {
-                        if left == right {
-                            left
-                        } else {
-                            CompileType::Unknown
-                        }
-                    })
-                    .unwrap_or(CompileType::Product(Vec::new()))
-            }
-            Expression::Coro(value) => {
-                self.diagnostics.push(Diagnostic::new(
-                    value.syntax.span.clone(),
-                    "coroutines are not available during compile-time macro evaluation",
-                ));
-                CompileType::Error
-            }
-            Expression::Await(value) => {
-                self.diagnostics.push(Diagnostic::new(
-                    value.syntax.span.clone(),
-                    "`await` is not available during compile-time macro evaluation",
-                ));
-                CompileType::Error
-            }
-            Expression::Try(value) => {
-                // `Ok x` is `x`; any other outcome leaves the function.
-                match self.check_compile_expression(module, &value.operand, environment, None) {
-                    CompileType::Result(ok, _) => *ok,
-                    CompileType::Error => CompileType::Error,
-                    _ => CompileType::Unknown,
-                }
-            }
-            Expression::Conversion(value) => {
-                self.diagnostics.push(Diagnostic::new(
-                    value.syntax.span.clone(),
-                    "`as` is not available during compile-time macro evaluation",
-                ));
-                CompileType::Error
-            }
-            Expression::Pipe(value) => {
-                let lowered = lower_pipe_expression(value.clone(), &mut self.next_syntax_id);
-                self.check_compile_expression(module, &lowered, environment, expected)
-            }
-            Expression::CString(_) => CompileType::Named("CString".to_owned()),
-        };
-        if let Some(expected) = expected
-            && !matches!(expression, Expression::Quote(quote) if quote.kind == staple_syntax::QuoteKind::Quote)
-        {
-            self.require_compile_type(&actual, expected, expression.syntax().span.clone());
-        }
-        actual
-    }
-
-    fn check_compile_item(
-        &mut self,
-        module: ModuleId,
-        item: &Item,
-        environment: &mut CompileEnvironment,
-        expected: Option<&CompileType>,
-    ) -> CompileType {
-        match item {
-            Item::Binding(binding) => {
-                let annotation =
-                    binding_signature(binding).map(|ty| self.checked_compile_type(&ty));
-                let ty = binding.value.as_ref().map_or(CompileType::Error, |value| {
-                    self.check_compile_expression(module, value, environment, annotation.as_ref())
-                });
-                environment.insert(
-                    binding.name.clone(),
-                    CompileBinding {
-                        ty: annotation.unwrap_or(ty),
-                        mutable: binding.mutable,
-                    },
-                );
-                CompileType::Product(Vec::new())
-            }
-            Item::PatternBinding(binding) => {
-                let ty = self.check_compile_expression(module, &binding.value, environment, None);
-                self.bind_compile_pattern(module, &binding.pattern, &ty, environment);
-                CompileType::Product(Vec::new())
-            }
-            Item::Assignment(assignment) => {
-                let target =
-                    self.check_compile_expression(module, &assignment.target, environment, None);
-                self.check_compile_expression(
-                    module,
-                    &assignment.value,
-                    environment,
-                    Some(&target),
-                );
-                if let Expression::Name(name) = &assignment.target
-                    && environment
-                        .get(&name.name)
-                        .is_some_and(|binding| !binding.mutable)
-                {
-                    self.diagnostics.push(Diagnostic::new(
-                        assignment.target.syntax().span.clone(),
-                        format!(
-                            "cannot assign to immutable compile-time binding `{}`",
-                            name.name
-                        ),
-                    ));
-                }
-                CompileType::Product(Vec::new())
-            }
-            Item::Expression(value) => {
-                self.check_compile_expression(module, value, environment, expected)
-            }
-            Item::Return(value) => {
-                self.check_compile_expression(module, &value.value, environment, expected)
-            }
-            Item::Break(value) => {
-                let ty = value
-                    .value
-                    .as_ref()
-                    .map(|value| {
-                        self.check_compile_expression(module, value, environment, expected)
-                    })
-                    .unwrap_or(CompileType::Product(Vec::new()));
-                if let Some(breaks) = self.loop_types.last_mut() {
-                    breaks.push(ty);
-                } else {
-                    self.diagnostics.push(Diagnostic::new(
-                        value.syntax.span.clone(),
-                        "`break` requires a loop",
-                    ));
-                }
-                CompileType::Unknown
-            }
-            Item::Continue(value) => {
-                if self.loop_types.is_empty() {
-                    self.diagnostics.push(Diagnostic::new(
-                        value.syntax.span.clone(),
-                        "`continue` requires a loop",
-                    ));
-                }
-                CompileType::Unknown
-            }
-            other => {
-                self.diagnostics.push(Diagnostic::new(
-                    other.syntax().span.clone(),
-                    "this item is not supported during compile-time evaluation",
-                ));
-                CompileType::Error
-            }
-        }
-    }
-
-    fn check_compile_call(
-        &mut self,
-        module: ModuleId,
-        expression: &Expression,
-        environment: &mut CompileEnvironment,
-        expected: Option<&CompileType>,
-    ) -> CompileType {
-        if let Expression::Call(call) = expression {
-            if let Some((member, type_arguments)) =
-                self.parse_member_head(module, &call.callee, |name| environment.contains_key(name))
-            {
-                return self.check_parse_call(
-                    module,
-                    call,
-                    member,
-                    type_arguments,
-                    environment,
-                    expected,
-                );
-            }
-            if let Some((traits::TraitKey(trait_module, trait_name), member)) =
-                self.trait_member(module, &call.callee, |name| environment.contains_key(name))
-            {
-                let argument =
-                    self.check_compile_expression(module, &call.argument, environment, None);
-                // `Clone.clone` copies its argument, so the copy has its type.
-                // Helpers match on a copy of a borrowed syntax value.
-                let is_clone = Some(trait_module) == self.standard_library_clone
-                    && trait_name == "Clone"
-                    && member == "clone";
-                return if is_clone { argument } else { CompileType::Unknown };
-            }
-            if let Expression::TypeApplication(application) = call.callee.as_ref() {
-                return self.check_type_applied_call(module, call, application, environment);
-            }
-        }
-        let (head, arguments) = flatten_call(expression);
-        if let Expression::Name(name) = head {
-            if !environment.contains_key(&name.name)
-                && let Some(helper) = self.lookup_helper(module, &name.name)
-                && matches!(&helper.binding.value, Some(Expression::Function(function)) if function.generics.is_some())
-            {
-                self.check_compile_helper(&helper);
-                for argument in &arguments {
-                    self.check_compile_expression(module, argument, environment, None);
-                }
-                return CompileType::Unknown;
-            }
-            if let Some(intrinsic) = self
-                .lookup_helper(module, &name.name)
-                .and_then(|helper| self.helper_intrinsic(&helper))
-                && matches!(
-                    intrinsic,
-                    SyntaxIntrinsic::SequencePush | SyntaxIntrinsic::SequenceReverse
-                )
-            {
-                for argument in &arguments {
-                    self.check_compile_expression(module, argument, environment, None);
-                }
-                return CompileType::Unknown;
-            }
-        }
-        if let Some(keys) = self.resolve_macro(module, head) {
-            if self.check_expanded_compile_time {
-                // Macro calls in a ready closure were expanded before the macro
-                // ran. Reaching one means the closure scan missed an edge, unless
-                // the call failed to expand, which has been reported already.
-                self.static_check_failed = true;
-                if self.diagnostics.is_empty() {
-                    let name = keys
-                        .first()
-                        .map(|key| key.name.clone())
-                        .unwrap_or_default();
-                    self.diagnostics.push(Diagnostic::new(
-                        expression.syntax().span.clone(),
-                        format!(
-                            "macro `{name}` was called by compile-time code that had not been expanded"
-                        ),
-                    ));
-                }
-                return CompileType::Error;
-            }
-            // A definition that never became ready is checked as written. Its
-            // macro calls are selected and typed but not expanded.
-            return self.check_compile_macro_call(
-                module,
-                expression,
-                keys,
-                &arguments,
-                environment,
-                expected,
-            );
-        }
-
-        if let Expression::Name(name) = head
-            && name.name.chars().next().is_some_and(char::is_uppercase)
-        {
-            let argument = arguments
-                .first()
-                .map(|argument| self.check_compile_expression(module, argument, environment, None))
-                .unwrap_or_else(|| CompileType::Product(Vec::new()));
-            return compile_constructor_type(&name.name, argument);
-        }
-
-        let mut callee = self.check_compile_expression(module, head, environment, None);
-        if let Some(first) = arguments.first()
-            && self.head_takes_mut(module, head, environment)
-        {
-            self.require_mutable_argument(first, environment);
-        }
-        let mut index = 0;
-        while index < arguments.len() {
-            let argument = arguments[index];
-            if callee == CompileType::Unknown {
-                for argument in &arguments[index..] {
-                    self.check_compile_expression(module, argument, environment, None);
-                }
-                return CompileType::Unknown;
-            }
-            let CompileType::Function(parameter, result) = callee else {
-                if callee != CompileType::Error && callee != CompileType::Unknown {
-                    self.diagnostics.push(Diagnostic::new(
-                        expression.syntax().span.clone(),
-                        "cannot call this compile-time value",
-                    ));
-                }
-                return CompileType::Error;
-            };
-            // A slotted parameter consumes one juxtaposed argument per slot,
-            // exactly like a runtime function. A whole slotted product value
-            // fills every remaining slot at once.
-            let Some(mut slots) = compile_function_slots(&parameter) else {
-                self.check_compile_expression(module, argument, environment, Some(&parameter));
-                callee = *result;
-                index += 1;
-                continue;
-            };
-            let multiple_slots = slots.len() > 1;
-            if multiple_slots && compile_argument_fills_slots(argument, environment, &slots) {
-                self.slotted_argument_fills
-                    .insert(argument.syntax().id, true);
-                let expected = CompileType::SlottedProduct(slots);
-                self.check_compile_expression(module, argument, environment, Some(&expected));
-                callee = *result;
-                index += 1;
-                continue;
-            }
-            if multiple_slots {
-                self.slotted_argument_fills
-                    .insert(argument.syntax().id, false);
-            }
-            let slot = slots.remove(0);
-            self.check_compile_expression(module, argument, environment, Some(&slot));
-            callee = compile_function_after_slots(slots, *result);
-            index += 1;
-        }
-        callee
-    }
-
-    /// Types a macro call in written syntax. The macro is not expanded or run
-    /// here.
-    fn check_compile_macro_call(
-        &mut self,
-        module: ModuleId,
-        expression: &Expression,
-        keys: Vec<MacroKey>,
-        arguments: &[&Expression],
-        environment: &mut CompileEnvironment,
-        expected: Option<&CompileType>,
-    ) -> CompileType {
-        // Match overloads the same way real call sites and compile-time
-        // evaluation do, so function-style macros with greedy `Expr *`
-        // parameters and a trailing `Sequence<Expr>` (`if`, `while`, `for`,
-        // `when`) are usable inside compile-time helper and macro bodies.
-        // `select_macro` reports its own diagnostic when nothing matches.
-        let Some(selected) =
-            self.select_macro(&keys, arguments, None, expression.syntax().span.clone())
-        else {
-            return CompileType::Error;
-        };
-        if selected.consumed < arguments.len() {
-            // Excess arguments would be applied to the expansion as calls;
-            // that is only meaningful for function-producing macros, which
-            // are not expressible as a compile-time meta type. Leave the
-            // result unconstrained rather than guessing.
-            for argument in &arguments[selected.consumed..] {
-                self.check_compile_expression(module, argument, environment, None);
-            }
-            return CompileType::Unknown;
-        }
-        // A macro whose result is raw `Syntax`/`SyntaxNode` yields an
-        // expression value here, the same coercion `parse_quote` performs:
-        // adopt the expected quotable meta type when one is supplied.
-        let result = selected.definition.result.clone();
-        // A control-flow macro such as `if` or `when` is evaluated in
-        // place, so a `Result` context says nothing about its syntax type.
-        if matches!(expected, Some(CompileType::Result(..)))
-            && matches!(
-                result,
-                MetaType::Syntax | MetaType::SyntaxNode | MetaType::Expr
-            )
-        {
-            return CompileType::Unknown;
-        }
-        if matches!(result, MetaType::Syntax | MetaType::SyntaxNode) {
-            match expected {
-                Some(CompileType::Meta(meta)) if quote_result_type(meta) => {
-                    return CompileType::Meta(meta.clone());
-                }
-                _ => return CompileType::Meta(MetaType::Expr),
-            }
-        }
-        // A macro that produces an expression, such as `if`, is expanded in
-        // place: the value is whatever the expanded expression evaluates to,
-        // not syntax of the macro's result type. The real check reads the
-        // expansion.
-        if result == MetaType::Expr {
-            return CompileType::Unknown;
-        }
-        CompileType::Meta(result)
-    }
-
-    fn compile_name_type(
-        &mut self,
-        module: ModuleId,
-        name: &staple_syntax::NameExpression,
-        environment: &CompileEnvironment,
-    ) -> CompileType {
-        if let Some(binding) = environment.get(&name.name) {
-            return binding.ty.clone();
-        }
-        let mut cursor = name
-            .syntax
-            .definition_module()
-            .map(ModuleId)
-            .unwrap_or(module);
-        loop {
-            if let Some(helper) = self.scopes[cursor.0].helpers.get(&name.name).cloned() {
-                self.check_compile_helper(&helper);
-                return helper_compile_type(&helper.binding);
-            }
-            if !self.companion_modules[cursor.0] {
-                break;
-            }
-            let Some(parent) = self.parent_modules[cursor.0] else {
-                break;
-            };
-            cursor = parent;
-        }
-        if let Some(ty) = compile_builtin_name_type(&name.name) {
-            return ty;
-        }
-        self.diagnostics.push(Diagnostic::new(
-            name.syntax.span.clone(),
-            format!("compile-time name `{}` is not available", name.name),
-        ));
-        CompileType::Error
-    }
-
-    fn qualified_compile_helper(
-        &self,
-        module: ModuleId,
-        access: &staple_syntax::AccessExpression,
-    ) -> Option<HelperDefinition> {
-        let (namespace, item, definition_module) = qualified_macro_access_path(access)?;
-        let mut context = definition_module.map(ModuleId).unwrap_or(module);
-        loop {
-            if let Some(target) = self.scopes[context.0].namespaces.get(&namespace) {
-                return self.scopes[target.0].helpers.get(&item).cloned();
-            }
-            if !self.companion_modules[context.0] {
-                return None;
-            }
-            context = self.parent_modules[context.0]?;
-        }
-    }
-
-    fn bind_compile_pattern(
-        &mut self,
-        module: ModuleId,
-        pattern: &Pattern,
-        ty: &CompileType,
-        environment: &mut CompileEnvironment,
-    ) {
-        match pattern {
-            Pattern::At(at) => {
-                self.record_compile_binding_type(at.binding.syntax.id, ty);
-                environment.insert(
-                    at.binding.name.clone(),
-                    CompileBinding {
-                        ty: ty.clone(),
-                        mutable: at.binding.mutable,
-                    },
-                );
-                self.bind_compile_pattern(module, &at.pattern, ty, environment);
-            }
-            Pattern::Binding(binding)
-                if !binding.name.chars().next().is_some_and(char::is_uppercase) =>
-            {
-                let bound = if matches!(binding.ty, Type::Inferred(_)) {
-                    ty.clone()
-                } else {
-                    let annotation = self.checked_compile_type(&binding.ty);
-                    let compatible = compile_types_compatible(&annotation, ty);
-                    self.require_compile_type(&annotation, ty, binding.syntax.span.clone());
-                    if compatible {
-                        annotation
-                    } else {
-                        CompileType::Error
-                    }
-                };
-                self.record_compile_binding_type(binding.syntax.id, &bound);
-                environment.insert(
-                    binding.name.clone(),
-                    CompileBinding {
-                        ty: bound,
-                        mutable: binding.mutable,
-                    },
-                );
-            }
-            Pattern::Product(product) => {
-                let fields = compile_product_fields(ty, product.elements.len());
-                for (index, element) in product.elements.iter().enumerate() {
-                    self.bind_compile_pattern(
-                        module,
-                        element,
-                        fields.get(index).unwrap_or(&CompileType::Unknown),
-                        environment,
-                    );
-                }
-            }
-            Pattern::Nominal(nominal) => {
-                let representation = compile_constructor_representation(ty, &nominal.name)
-                    .unwrap_or(CompileType::Unknown);
-                self.bind_compile_pattern(module, &nominal.argument, &representation, environment);
-            }
-            Pattern::Wildcard(_)
-            | Pattern::StringLiteral(_)
-            | Pattern::CharLiteral(_)
-            | Pattern::Splice(_)
-            | Pattern::Binding(_) => {}
-        }
-    }
-
-    fn record_compile_binding_type(&mut self, syntax: SyntaxId, ty: &CompileType) {
-        if !matches!(ty, CompileType::Error | CompileType::Unknown) {
-            self.compile_binding_types
-                .insert(syntax, format_compile_type(ty));
-        }
-    }
-
-    fn check_quote_splices(
-        &mut self,
-        module: ModuleId,
-        quote: &staple_syntax::QuoteExpression,
-        environment: &CompileEnvironment,
-    ) {
-        match &quote.template {
-            staple_syntax::QuoteTemplate::Expression(value) => {
-                self.check_quoted_expression(module, value, environment)
-            }
-            staple_syntax::QuoteTemplate::Item(item) => {
-                self.check_quoted_item(module, item, environment)
-            }
-            staple_syntax::QuoteTemplate::Items(items) => {
-                for item in items {
-                    self.check_quoted_item(module, item, environment);
-                }
-            }
-            staple_syntax::QuoteTemplate::Raw => {
-                for token in quote.contents.tokens().windows(2) {
-                    if token[0].kind == staple_syntax::TokenKind::Dollar
-                        && token[1].kind == staple_syntax::TokenKind::Identifier
-                        && !environment.contains_key(&token[1].text)
-                    {
-                        self.diagnostics.push(Diagnostic::new(
-                            quote.syntax.span.clone(),
-                            format!("unknown splice `${}`", token[1].text),
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    fn check_quoted_expression(
-        &mut self,
-        module: ModuleId,
-        expression: &Expression,
-        environment: &CompileEnvironment,
-    ) {
-        match expression {
-            Expression::Splice(splice) => {
-                if !environment.contains_key(&splice.name) {
-                    self.diagnostics.push(Diagnostic::new(
-                        splice.syntax.span.clone(),
-                        format!("unknown splice `${}`", splice.name),
-                    ));
-                }
-            }
-            Expression::Function(value) => {
-                self.check_quoted_expression(module, &value.body, environment)
-            }
-            Expression::TypeApplication(value) => {
-                self.check_quoted_expression(module, &value.value, environment)
-            }
-            Expression::TypeAscription(value) => {
-                self.check_quoted_expression(module, &value.value, environment)
-            }
-            Expression::Match(value) => {
-                self.check_quoted_expression(module, &value.subject, environment);
-                for arm in &value.arms {
-                    self.check_quoted_expression(module, &arm.body, environment);
-                }
-            }
-            Expression::Block(value)
-            | Expression::Loop(staple_syntax::LoopExpression { body: value, .. })
-            | Expression::Coro(staple_syntax::CoroExpression { body: value, .. }) => {
-                for item in &value.items {
-                    self.check_quoted_item(module, item, environment);
-                }
-            }
-            Expression::Await(value) => {
-                self.check_quoted_expression(module, &value.operand, environment)
-            }
-            Expression::Try(value) => {
-                self.check_quoted_expression(module, &value.operand, environment)
-            }
-            Expression::Conversion(value) => {
-                self.check_quoted_expression(module, &value.value, environment)
-            }
-            Expression::Product(value) => {
-                for element in &value.elements {
-                    self.check_quoted_expression(module, &element.value, environment);
-                }
-            }
-            Expression::RepeatedProduct(value) => {
-                self.check_quoted_expression(module, &value.value, environment);
-            }
-            Expression::Call(value) => {
-                self.check_quoted_expression(module, &value.callee, environment);
-                self.check_quoted_expression(module, &value.argument, environment);
-            }
-            Expression::Access(value) => {
-                self.check_quoted_expression(module, &value.value, environment)
-            }
-            Expression::Index(value) => {
-                self.check_quoted_expression(module, &value.value, environment);
-                self.check_quoted_expression(module, &value.index, environment);
-            }
-            Expression::Unary(value) => {
-                self.check_quoted_expression(module, &value.operand, environment)
-            }
-            Expression::Binary(value) => {
-                self.check_quoted_expression(module, &value.left, environment);
-                self.check_quoted_expression(module, &value.right, environment);
-            }
-            Expression::Pipe(value) => {
-                self.check_quoted_expression(module, &value.receiver, environment);
-                for argument in value.stage_arguments() {
-                    self.check_quoted_expression(module, argument, environment);
-                }
-            }
-            Expression::Logical(value) => {
-                self.check_quoted_expression(module, &value.left, environment);
-                self.check_quoted_expression(module, &value.right, environment);
-            }
-            Expression::Quote(value) => self.check_quote_splices(module, value, environment),
-            Expression::With(value) => {
-                self.check_quoted_expression(module, &value.value, environment);
-                for item in &value.body.items {
-                    self.check_quoted_item(module, item, environment);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn check_quoted_item(
-        &mut self,
-        module: ModuleId,
-        item: &Item,
-        environment: &CompileEnvironment,
-    ) {
-        match item {
-            Item::Binding(value) => {
-                if let Some(value) = &value.value {
-                    self.check_quoted_expression(module, value, environment);
-                }
-            }
-            Item::PatternBinding(value) => {
-                self.check_quoted_expression(module, &value.value, environment)
-            }
-            Item::Assignment(value) => {
-                self.check_quoted_expression(module, &value.target, environment);
-                self.check_quoted_expression(module, &value.value, environment);
-            }
-            Item::Return(value) => self.check_quoted_expression(module, &value.value, environment),
-            Item::Break(value) => {
-                if let Some(value) = &value.value {
-                    self.check_quoted_expression(module, value, environment);
-                }
-            }
-            Item::Expression(value) => self.check_quoted_expression(module, value, environment),
-            _ => {}
-        }
-    }
-
-    fn checked_compile_type(&mut self, ty: &Type) -> CompileType {
-        reject_compile_forall(ty, &mut self.diagnostics);
-        compile_type(ty)
-    }
-
-    fn require_compile_type(&mut self, actual: &CompileType, expected: &CompileType, span: Span) {
-        if !compile_types_compatible(actual, expected) {
-            self.diagnostics.push(Diagnostic::new(
-                span,
-                format!(
-                    "expected `{}`, found `{}`",
-                    format_compile_type(expected),
-                    format_compile_type(actual)
-                ),
-            ));
         }
     }
 
@@ -5266,7 +3442,6 @@ impl MacroExpander {
         if let Item::Modified(modified) = item {
             let modified = modified.clone();
             if depth == 0 {
-                self.steps = 0;
                 self.root_invocation_span = Some(modified.syntax.span.clone());
             }
             match self.apply_modifier_chain(module, modified, depth) {
@@ -5297,7 +3472,7 @@ impl MacroExpander {
             | Item::Continue(_)
             | Item::Expression(_)) => self.expand_block_item_contents(module, item, depth),
             // `Parse` implementations are compile-time code, like macro bodies:
-            // they run in the interpreter and are dropped after expansion.
+            // they run as compiled macro code and are dropped after expansion.
             Item::TraitImplementation(implementation)
                 if self.names_parse_trait(module, &implementation.trait_name)
                     || implementation.arguments.iter().any(type_contains_syntax) => {}
@@ -5456,7 +3631,6 @@ impl MacroExpander {
             &keys,
             &arguments,
             Some(&MacroCallMetadata {
-                syntax: invocation.syntax.clone(),
                 modifiers: invocation.modifiers.clone(),
                 visibility: invocation.visibility.clone(),
             }),
@@ -6058,9 +4232,10 @@ impl MacroExpander {
                 let expected = modifier_argument_meta_type(leading)
                     .expect("selected modifier signature must match its invocation");
                 let tree = arg_trees::modifier_argument_tree(expected, argument);
-                let contents = self.modifier_argument_value(expected, argument)?;
-                let value = modifier_argument_group(contents, argument, &mut self.next_syntax_id);
-                Some(MatchedModifierArgument { value, tree })
+                // An argument that doesn't parse as the parameter's category
+                // fails the call.
+                self.modifier_argument_value(expected, argument)?;
+                Some(MatchedModifierArgument { tree })
             }
             (None, [MetaType::Item]) => None,
             _ => unreachable!("selected modifier signature must match its invocation"),
@@ -6072,7 +4247,7 @@ impl MacroExpander {
         &mut self,
         expected: &MetaType,
         argument: &ModifierArgument,
-    ) -> Option<Value> {
+    ) -> Option<MatchedValue> {
         parse_modifier_argument_value(expected, argument, &mut self.next_syntax_id)
     }
 
@@ -6091,9 +4266,6 @@ impl MacroExpander {
             Err(()) => return None,
         };
         let definition = refreshed.as_ref().unwrap_or(definition);
-        if !self.check_before_running(definition) {
-            return None;
-        }
         let trees = match &argument {
             Some(MatchedModifierArgument { tree: None, .. }) => None,
             argument => compiled_call::modifier_arguments(
@@ -6101,19 +4273,19 @@ impl MacroExpander {
                 &item,
             ),
         };
-        let argument = argument.map(|argument| argument.value);
         self.record_modifier_call(definition, trees.clone(), &call_span);
         self.invocation_spans.push(call_span.clone());
         self.running_macros.push(definition.declaration.syntax.id);
         let compiled = if definition.is_template {
             None
         } else {
-            compiled_call::when_compiling(trees.clone())
+            trees
+                .clone()
                 .and_then(|arguments| self.call_compiled(definition, arguments, &call_span))
         };
         let result = match compiled {
-            Some(value) => value.and_then(|value| self.modifier_items(module, definition, Value::Syntax(value))),
-            None => self.invoke_modifier_inner(module, definition, argument, trees, item, call_span),
+            Some(value) => value.and_then(|value| self.modifier_items(module, definition, MatchedValue::Syntax(value))),
+            None => self.invoke_modifier_inner(module, definition, trees, item, call_span),
         };
         self.running_macros.pop();
         self.invocation_spans.pop();
@@ -6121,8 +4293,8 @@ impl MacroExpander {
     }
 
     /// Reports a call of a macro with a body that compiled code didn't make,
-    /// which nothing else runs. Returns `true`, for the caller to stop.
-    fn refuse_interpreter(&mut self, definition: &MacroDefinition, call_span: &Span) -> bool {
+    /// which nothing else runs.
+    fn report_uncompiled_call(&mut self, definition: &MacroDefinition, call_span: &Span) {
         self.diagnostics.push(Diagnostic::new(
             call_span.clone(),
             format!(
@@ -6130,56 +4302,30 @@ impl MacroExpander {
                 definition.key.name
             ),
         ));
-        true
     }
 
     fn invoke_modifier_inner(
         &mut self,
         module: ModuleId,
         definition: &MacroDefinition,
-        argument: Option<Value>,
         trees: Option<Vec<ArgTree>>,
         item: Item,
         call_span: Span,
     ) -> Option<Vec<Item>> {
-        let MacroKind::User(body) = &definition.kind else {
-            unreachable!("compiler-provided macros cannot be modifiers")
-        };
-        let evaluated = if definition.is_template {
+        let instantiated = if definition.is_template {
             trees.and_then(|trees| {
                 self.instantiate_template(definition, &definition.parameters, trees, Some(&item))
-                    .map(|value| value.map(Value::Syntax))
             })
         } else {
             None
         };
-        let previous_context = if quote_result_type(&definition.result)
-            && !definition.result_unconstrained
-        {
-            self.quote_context.replace(definition.result.clone())
-        } else {
-            self.quote_context.take()
-        };
-        if evaluated.is_none() && self.refuse_interpreter(definition, &call_span) {
-            self.quote_context = previous_context;
-            return None;
+        match instantiated {
+            Some(value) => self.modifier_items(module, definition, MatchedValue::Syntax(value?)),
+            None => {
+                self.report_uncompiled_call(definition, &call_span);
+                None
+            }
         }
-        let evaluated = evaluated.unwrap_or_else(|| {
-            (|| {
-                let mut value =
-                    self.eval_expression(definition.key.module, body, &mut Environment::new())?;
-                if let Some(argument) = argument {
-                    value = self.apply_value(value, argument, call_span.clone())?;
-                }
-                self.apply_value(
-                    value,
-                    Value::Syntax(SyntaxValue::Item(Box::new(item))),
-                    call_span,
-                )
-            })()
-        });
-        self.quote_context = previous_context;
-        self.modifier_items(module, definition, evaluated?)
     }
 
     /// The items a modifier's result becomes in place of the item it
@@ -6188,21 +4334,21 @@ impl MacroExpander {
         &mut self,
         module: ModuleId,
         definition: &MacroDefinition,
-        value: Value,
+        value: MatchedValue,
     ) -> Option<Vec<Item>> {
         match value {
-            Value::Syntax(SyntaxValue::Item(item)) => Some(vec![*item]),
-            Value::Syntax(SyntaxValue::Items(items)) => Some(items),
-            Value::Sequence(values) if matches!(&definition.result, MetaType::Sequence(element) if **element == MetaType::Item) => {
+            MatchedValue::Syntax(SyntaxValue::Item(item)) => Some(vec![*item]),
+            MatchedValue::Syntax(SyntaxValue::Items(items)) => Some(items),
+            MatchedValue::Sequence(values) if matches!(&definition.result, MetaType::Sequence(element) if **element == MetaType::Item) => {
                 values
                     .into_iter()
                     .map(|value| match value {
-                        Value::Syntax(SyntaxValue::Item(item)) => Some(*item),
+                        MatchedValue::Syntax(SyntaxValue::Item(item)) => Some(*item),
                         _ => None,
                     })
                     .collect::<Option<Vec<_>>>()
             }
-            Value::Syntax(SyntaxValue::Raw(raw)) => {
+            MatchedValue::Syntax(SyntaxValue::Raw(raw)) => {
                 let mut items = match staple_syntax::parse_item_list_fragment(
                     &raw,
                     &mut self.next_syntax_id,
@@ -6224,7 +4370,7 @@ impl MacroExpander {
                 }
                 Some(items)
             }
-            Value::Syntax(syntax) => {
+            MatchedValue::Syntax(syntax) => {
                 self.diagnostics.push(Diagnostic::new(
                     definition.declaration.syntax.span.clone(),
                     format!(
@@ -6299,7 +4445,6 @@ impl MacroExpander {
         }
         let key = definition.key.clone();
         if depth == 0 {
-            self.steps = 0;
             self.root_invocation_span = Some(expression.syntax().span.clone());
         }
         let call_span = self.call_span(&key, head, &expression);
@@ -6742,7 +4887,6 @@ impl MacroExpander {
                 return expression;
             }
             if depth == 0 {
-                self.steps = 0;
                 self.root_invocation_span = Some(expression.syntax().span.clone());
             }
             let call_span = self.call_span(&key, head, &expression);
@@ -7325,9 +5469,6 @@ impl MacroExpander {
             Err(()) => return None,
         };
         let definition = refreshed.as_ref().unwrap_or(definition);
-        if !self.check_before_running(definition) {
-            return None;
-        }
         if let MacroKind::User(_) = definition.kind {
             self.record_call(definition, &arguments, &call_span);
         }
@@ -7335,7 +5476,7 @@ impl MacroExpander {
         self.running_macros.push(definition.declaration.syntax.id);
         let compiled = match definition.kind {
             MacroKind::User(_) if !definition.is_template => {
-                self.call_trees(definition, &arguments)
+                self.argument_trees(definition, &arguments)
                     .and_then(|trees| self.call_compiled(definition, trees, &call_span))
             }
             _ => None,
@@ -7405,7 +5546,7 @@ impl MacroExpander {
                 ));
                 None
             }
-            MacroKind::User(body) => {
+            MacroKind::User(_) => {
                 if definition.is_template
                     && let Some(trees) = self.argument_trees(definition, &arguments)
                     && let Some(instantiated) =
@@ -7413,123 +5554,8 @@ impl MacroExpander {
                 {
                     return instantiated;
                 }
-                if self.refuse_interpreter(definition, &call_span) {
-                    return None;
-                }
-                let previous_context = if quote_result_type(&definition.result)
-                    && !definition.result_unconstrained
-                {
-                    self.quote_context.replace(definition.result.clone())
-                } else {
-                    self.quote_context.take()
-                };
-                let evaluated = (|| {
-                    let mut value =
-                        self.eval_expression(definition.key.module, body, &mut Environment::new())?;
-                    for (expected, argument) in definition.parameters.iter().zip(arguments) {
-                        let argument = self.macro_argument_value(expected, argument)?;
-                        value = self.apply_value(value, argument, call_span.clone())?;
-                    }
-                    Some(value)
-                })();
-                self.quote_context = previous_context;
-                self.macro_result_value(definition, evaluated?)
-            }
-        }
-    }
-
-    fn macro_result_value(
-        &mut self,
-        definition: &MacroDefinition,
-        value: Value,
-    ) -> Option<SyntaxValue> {
-        match value {
-            Value::Syntax(syntax) => Some(syntax),
-            Value::Sequence(values) if matches!(definition.result, MetaType::Sequence(_)) => values
-                .into_iter()
-                .map(|value| match value {
-                    Value::Syntax(SyntaxValue::Item(item)) => Some(*item),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
-                .map(SyntaxValue::Items),
-            _ => {
-                self.diagnostics.push(Diagnostic::new(
-                    definition.declaration.syntax.span.clone(),
-                    format!("macro `{}` did not return `Syntax`", definition.key.name),
-                ));
+                self.report_uncompiled_call(definition, &call_span);
                 None
-            }
-        }
-    }
-
-    /// Converts one matched macro argument into the value its parameter binds.
-    fn macro_argument_value(
-        &mut self,
-        expected: &MetaType,
-        argument: MacroArgument,
-    ) -> Option<Value> {
-        match argument {
-            MacroArgument::Optional(None) => Some(Value::Nominal(
-                "None".into(),
-                Box::new(Value::Product(vec![].into(), false)),
-            )),
-            MacroArgument::Optional(Some(argument)) => {
-                let MetaType::Optional(element) = expected else {
-                    return None;
-                };
-                let value = match_syntax_fragment(element, argument.syntax(), &mut 0)?;
-                Some(Value::Nominal("Some".into(), Box::new(value)))
-            }
-            // A product parameter receives a parenthesized, comma-separated
-            // argument as a product of syntax.
-            MacroArgument::Expression(argument) if matches!(expected, MetaType::Product(_)) => {
-                match_syntax_fragment(expected, argument.syntax(), &mut self.next_syntax_id)
-            }
-            MacroArgument::Expression(argument) => self
-                .meta_argument_value(expected, &argument)
-                .map(Value::Syntax),
-            MacroArgument::Visibility(visibility) => {
-                Some(Value::Syntax(SyntaxValue::Visibility(visibility)))
-            }
-            MacroArgument::Metadata(metadata) => Some(Value::Product(
-                vec![
-                    (
-                        Some("modifiers".to_owned()),
-                        Value::Sequence(
-                            metadata
-                                .modifiers
-                                .iter()
-                                .enumerate()
-                                .map(|(index, invocation)| {
-                                    Value::Syntax(SyntaxValue::Modifier(OpaqueModifier {
-                                        invocation: invocation.clone(),
-                                        enclosing: (index == 0).then(|| metadata.syntax.clone()),
-                                    }))
-                                })
-                                .collect(),
-                        ),
-                    ),
-                    (
-                        Some("visibility".to_owned()),
-                        Value::Syntax(SyntaxValue::Visibility(metadata.visibility)),
-                    ),
-                ]
-                .into(),
-                false,
-            )),
-            MacroArgument::Sequence(arguments) => {
-                let MetaType::Sequence(element) = expected else {
-                    return None;
-                };
-                let values = arguments
-                    .iter()
-                    .map(|argument| {
-                        self.meta_argument_value(element, argument)
-                            .map(Value::Syntax)
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Some(Value::Sequence(values.into()))
             }
         }
     }
@@ -7550,54 +5576,6 @@ impl MacroExpander {
             }
         }
         expanded
-    }
-
-    fn meta_argument_value(
-        &mut self,
-        expected: &MetaType,
-        argument: &Expression,
-    ) -> Option<SyntaxValue> {
-        if let Expression::VisibilityArgument(visibility) = argument {
-            return matches!(
-                expected,
-                MetaType::Syntax | MetaType::SyntaxNode | MetaType::Visibility
-            )
-            .then(|| SyntaxValue::Visibility(visibility.clone()));
-        }
-        match expected {
-            MetaType::TypeParameter | MetaType::TypeParameters => {
-                let Value::Syntax(value) =
-                    match_syntax_fragment(expected, argument.syntax(), &mut self.next_syntax_id)?
-                else {
-                    return None;
-                };
-                Some(value)
-            }
-            MetaType::Type | MetaType::ProductType | MetaType::UnstructuredType => {
-                parse_type_argument(argument, &mut self.next_syntax_id)
-                    .filter(|ty| type_category_matches(expected, ty))
-                    .map(SyntaxValue::Type)
-            }
-            MetaType::Pattern => {
-                parse_pattern_argument(argument, &mut self.next_syntax_id).map(SyntaxValue::Pattern)
-            }
-            MetaType::Visibility => {
-                let Expression::VisibilityArgument(visibility) = argument else {
-                    return None;
-                };
-                Some(SyntaxValue::Visibility(visibility.clone()))
-            }
-            MetaType::Item => None,
-            MetaType::Comma => Some(SyntaxValue::Comma(argument.syntax().clone())),
-            MetaType::Equals => Some(SyntaxValue::Equals(argument.syntax().clone())),
-            MetaType::FatArrow => Some(SyntaxValue::FatArrow(argument.syntax().clone())),
-            MetaType::Delimited(_, _) => {
-                delimiter_argument_value(expected, argument.syntax(), &mut self.next_syntax_id)
-            }
-            _ => Some(SyntaxValue::from_expression(
-                meta_argument_expression(expected, argument).clone(),
-            )),
-        }
     }
 
     fn validate_macro_arguments(
@@ -7635,7 +5613,6 @@ impl MacroExpander {
                     MetaType::TypeBody => "a type declaration body".to_owned(),
                     MetaType::TypeParameter => "a type parameter".to_owned(),
                     MetaType::TypeParameters => "type parameters".to_owned(),
-                    MetaType::ResourceDependency => "a resource dependency".to_owned(),
                     MetaType::UnstructuredItem => "an unstructured item".to_owned(),
                     MetaType::Visibility => "visibility syntax".to_owned(),
                     MetaType::MacroCallMetadata => "macro-call metadata".to_owned(),
@@ -7645,7 +5622,6 @@ impl MacroExpander {
                     MetaType::SlottedProduct(_)
                     | MetaType::Product(_)
                     | MetaType::Optional(_)
-                    | MetaType::Nominal(_, _)
                     | MetaType::Sequence(_) => {
                         format!("`{}` syntax", format_meta_type(expected))
                     }
@@ -7666,1604 +5642,6 @@ impl MacroExpander {
             }
         }
         valid
-    }
-
-    fn tick(&mut self, span: Span) -> bool {
-        self.steps += 1;
-        if self.steps > MAX_EVALUATION_STEPS {
-            self.diagnostics.push(Diagnostic::new(
-                span,
-                "compile-time evaluation exceeded 1000000 steps",
-            ));
-            false
-        } else {
-            true
-        }
-    }
-
-    fn eval_expression(
-        &mut self,
-        module: ModuleId,
-        expression: &Expression,
-        environment: &mut Environment,
-    ) -> Option<Value> {
-        let target = self
-            .call_targets
-            .get(&expression.syntax().id)
-            .and_then(|ty| parse::compile_type_target(ty, &self.type_env));
-        self.eval_expression_target(module, expression, environment, target)
-    }
-
-    /// An expected result belongs to this expression, not to its arguments or
-    /// unrelated statements evaluated inside it.
-    fn eval_expression_target(
-        &mut self,
-        module: ModuleId,
-        expression: &Expression,
-        environment: &mut Environment,
-        target: Option<MetaType>,
-    ) -> Option<Value> {
-        let previous = std::mem::replace(&mut self.call_target, target);
-        let result = self.eval_expression_inner(module, expression, environment);
-        self.call_target = previous;
-        result
-    }
-
-    fn eval_expression_inner(
-        &mut self,
-        module: ModuleId,
-        expression: &Expression,
-        environment: &mut Environment,
-    ) -> Option<Value> {
-        if !self.tick(expression.syntax().span.clone()) {
-            return None;
-        }
-        if let Some((key, member)) =
-            self.trait_member(module, expression, |name| environment.contains_key(name))
-        {
-            return Some(Value::TraitMember(key, member, Vec::new(), Vec::new()));
-        }
-        match expression {
-            Expression::StringTemplate(_) => {
-                self.diagnostics.push(Diagnostic::new(
-                    expression.syntax().span.clone(),
-                    "string templates are not available during compile-time macro evaluation",
-                ));
-                None
-            }
-            Expression::Resource(_) | Expression::With(_) => {
-                self.diagnostics.push(Diagnostic::new(
-                    expression.syntax().span.clone(),
-                    "resources are not available during compile-time macro evaluation",
-                ));
-                None
-            }
-            Expression::Function(function) => Some(Value::Function {
-                module,
-                function: function.as_ref().clone(),
-                environment: environment.clone(),
-                quote_result: self.quote_context.clone(),
-                result_target: None,
-                type_env: self.type_env.clone(),
-            }),
-            Expression::TypeApplication(application) => {
-                let value = self.eval_expression(module, &application.value, environment)?;
-                Some(Value::TypeApplied(
-                    Box::new(value),
-                    application.arguments.clone(),
-                ))
-            }
-            Expression::TypeAscription(ascription) => {
-                if let Some(expected) = meta_type(&ascription.ty)
-                    && let Expression::Quote(quote) = ascription.value.as_ref()
-                    && quote.kind == staple_syntax::QuoteKind::ParseQuote
-                {
-                    if !quote_result_type(&expected) {
-                        self.diagnostics.push(Diagnostic::new(
-                            ascription.ty.syntax().span.clone(),
-                            format!(
-                                "{} is not a supported `parse_quote` context",
-                                format_meta_type(&expected)
-                            ),
-                        ));
-                        return None;
-                    }
-                    return self.instantiate_contextual_quote(
-                        module,
-                        quote,
-                        environment,
-                        &expected,
-                    );
-                }
-                let target = self.resolve_type(&ascription.ty);
-                let value =
-                    self.eval_expression_target(module, &ascription.value, environment, target)?;
-                let float = self.named_float_type(module, &ascription.ty);
-                let value = self.assign_float_type(value, float, ascription.syntax.span.clone())?;
-                let integer = self.named_integer_type(module, &ascription.ty);
-                self.assign_integer_type(value, integer, ascription.syntax.span.clone())
-            }
-            Expression::Binary(binary) => self.eval_binary_expression(module, binary, environment),
-            Expression::Unary(unary) => self.eval_unary_expression(module, unary, environment),
-            Expression::Quote(quote) => {
-                let expected = match quote.kind {
-                    staple_syntax::QuoteKind::Quote => MetaType::Syntax,
-                    // The static check recorded the type the position expects;
-                    // a macro's own result type is the context otherwise.
-                    staple_syntax::QuoteKind::ParseQuote => match self
-                        .call_target
-                        .clone()
-                        .filter(quote_result_type)
-                        .or_else(|| self.quote_context.clone())
-                    {
-                        Some(expected) => expected,
-                        None => {
-                            self.diagnostics.push(Diagnostic::new(
-                                quote.syntax.span.clone(),
-                                NO_PARSE_QUOTE_CONTEXT,
-                            ));
-                            return None;
-                        }
-                    },
-                };
-                self.instantiate_contextual_quote(module, quote, environment, &expected)
-            }
-            Expression::Splice(splice) => {
-                self.diagnostics.push(Diagnostic::new(
-                    splice.syntax.span.clone(),
-                    "splices are only allowed inside `quote`",
-                ));
-                None
-            }
-            Expression::Name(name) => {
-                if let Some(value) = environment.get(&name.name) {
-                    return Some(value.get());
-                }
-                let mut cursor = module;
-                loop {
-                    if let Some(helper) = self.scopes[cursor.0].helpers.get(&name.name).cloned() {
-                        return self.eval_helper_binding(helper, name.syntax.span.clone());
-                    }
-                    if !self.companion_modules[cursor.0] {
-                        break;
-                    }
-                    let Some(parent) = self.parent_modules[cursor.0] else {
-                        break;
-                    };
-                    cursor = parent;
-                }
-                if name.name == "Comma" {
-                    return Some(Value::Syntax(SyntaxValue::Comma(name.syntax.clone())));
-                }
-                if name.name == "Equals" {
-                    return Some(Value::Syntax(SyntaxValue::Equals(name.syntax.clone())));
-                }
-                if name.name == "FatArrow" {
-                    return Some(Value::Syntax(SyntaxValue::FatArrow(name.syntax.clone())));
-                }
-                if let Some(kind) = match name.name.as_str() {
-                    "Private" => Some(VisibilityKind::Private),
-                    "Package" => Some(VisibilityKind::Package),
-                    "Public" => Some(VisibilityKind::Public),
-                    _ => None,
-                } {
-                    return Some(Value::Syntax(SyntaxValue::Visibility(VisibilitySyntax {
-                        syntax: name.syntax.clone(),
-                        kind,
-                    })));
-                }
-                if name.name.chars().next().is_some_and(char::is_uppercase) {
-                    return Some(Value::Nominal(
-                        name.name.clone(),
-                        Box::new(Value::Product(Vec::new().into(), false)),
-                    ));
-                }
-                self.diagnostics.push(Diagnostic::new(
-                    name.syntax.span.clone(),
-                    format!("compile-time name `{}` is not available", name.name),
-                ));
-                None
-            }
-            Expression::Char(c) => match staple_syntax::string_literal::decode_char(&c.literal) {
-                Ok(value) => Some(Value::Char(value)),
-                Err(error) => {
-                    self.diagnostics
-                        .push(Diagnostic::new(c.syntax.span.clone(), error.to_string()));
-                    None
-                }
-            },
-            Expression::Byte(byte) => {
-                match staple_syntax::string_literal::decode_byte(&byte.literal) {
-                    Ok(value) => Some(Value::Integer(
-                        i128::from(value),
-                        Some(crate::IntegerType::U8),
-                    )),
-                    Err(error) => {
-                        self.diagnostics
-                            .push(Diagnostic::new(byte.syntax.span.clone(), error));
-                        None
-                    }
-                }
-            }
-            Expression::String(string) => Some(Value::String(string.literal.clone())),
-            Expression::Integer(integer) => {
-                match staple_syntax::number_literal::decode_integer(&integer.literal) {
-                    Ok(decoded) => {
-                        let Ok(value) = i128::try_from(decoded.value) else {
-                            self.diagnostics.push(Diagnostic::new(
-                                integer.syntax.span.clone(),
-                                "integer literal is too large",
-                            ));
-                            return None;
-                        };
-                        let integer_type = decoded
-                            .suffix
-                            .and_then(crate::IntegerType::from_number_suffix);
-                        Some(Value::Integer(value, integer_type))
-                    }
-                    Err(error) => {
-                        self.diagnostics.push(Diagnostic::new(
-                            integer.syntax.span.clone(),
-                            error.to_string(),
-                        ));
-                        None
-                    }
-                }
-            }
-            Expression::Float(float) => {
-                match staple_syntax::number_literal::decode_float(&float.literal) {
-                    Ok(decoded) => {
-                        let float_type = decoded
-                            .suffix
-                            .and_then(crate::FloatType::from_number_suffix);
-                        decoded
-                            .digits
-                            .parse::<f64>()
-                            .ok()
-                            .map(|value| match float_type {
-                                Some(FloatType::F32) => parse::round_float(FloatType::F32, value),
-                                _ => value,
-                            })
-                            // A float *literal* must still be finite; only
-                            // computed values may reify as NaN or infinity.
-                            // Leaving a non-finite literal unfolded lets the
-                            // checker's literal rule report it.
-                            .filter(|value| value.is_finite())
-                            .map(|value| Value::Float(value, float_type))
-                    }
-                    Err(error) => {
-                        self.diagnostics.push(Diagnostic::new(
-                            float.syntax.span.clone(),
-                            error.to_string(),
-                        ));
-                        None
-                    }
-                }
-            }
-            Expression::SyntaxArgument(argument) => {
-                self.diagnostics.push(Diagnostic::new(
-                    argument.syntax.span.clone(),
-                    "grouped type or pattern syntax may only be passed to a matching macro parameter",
-                ));
-                None
-            }
-            Expression::VisibilityArgument(visibility) => {
-                Some(Value::Syntax(SyntaxValue::Visibility(visibility.clone())))
-            }
-            Expression::Product(product) => {
-                let has_named_spread = product.elements.iter().any(|element| element.named_spread);
-                let mut values: Vec<(Option<String>, Value)> = Vec::new();
-                for element in &product.elements {
-                    let sequence_element = match self.quote_context.clone() {
-                        Some(MetaType::Sequence(expected)) => Some(*expected),
-                        _ => None,
-                    };
-                    let value = if let Expression::Quote(quote) = &element.value
-                        && quote.kind == staple_syntax::QuoteKind::ParseQuote
-                        && let Some(expected) = sequence_element
-                    {
-                        self.instantiate_contextual_quote(module, quote, environment, &expected)?
-                    } else if product.elements.len() == 1
-                        && element.name.is_none()
-                        && !element.spread
-                    {
-                        self.eval_expression_target(
-                            module,
-                            &element.value,
-                            environment,
-                            self.call_target.clone(),
-                        )?
-                    } else {
-                        self.eval_expression(module, &element.value, environment)?
-                    };
-                    if element.spread {
-                        let Value::Product(elements, _) = value else {
-                            self.diagnostics.push(Diagnostic::new(
-                                element.syntax.span.clone(),
-                                "compile-time product spread requires a product value",
-                            ));
-                            return None;
-                        };
-                        if element.named_spread {
-                            for (name, value) in elements {
-                                let Some(name) = name else {
-                                    self.diagnostics.push(Diagnostic::new(
-                                        element.syntax.span.clone(),
-                                        "a named spread operand must have every element named",
-                                    ));
-                                    return None;
-                                };
-                                set_named_product_field(&mut values, name, value);
-                            }
-                        } else {
-                            values.extend(elements);
-                        }
-                    } else if has_named_spread {
-                        let Some(name) = element.name.clone() else {
-                            self.diagnostics.push(Diagnostic::new(
-                                element.syntax.span.clone(),
-                                "every element must be named when the product contains a named spread",
-                            ));
-                            return None;
-                        };
-                        set_named_product_field(&mut values, name, value);
-                    } else {
-                        values.push((element.name.clone(), value));
-                    }
-                }
-                Some(Value::Product(values.into(), product.slotted))
-            }
-            Expression::RepeatedProduct(repeated) => {
-                let value = self.eval_expression(module, &repeated.value, environment)?;
-                let count = match repeated.count.as_ref() {
-                    Type::NumberLiteral(literal) => {
-                        staple_syntax::number_literal::decode_integer(&literal.literal)
-                            .ok()
-                            .and_then(|literal| i128::try_from(literal.value).ok())
-                    }
-                    _ => None,
-                };
-                let Some(count) = count else {
-                    self.diagnostics.push(Diagnostic::new(
-                        repeated.count.syntax().span.clone(),
-                        "an array length must be a compile-time integer type",
-                    ));
-                    return None;
-                };
-                let Ok(count) = usize::try_from(count) else {
-                    self.diagnostics.push(Diagnostic::new(
-                        repeated.count.syntax().span.clone(),
-                        "an array length must not be negative",
-                    ));
-                    return None;
-                };
-                if count > MAX_COMPILE_TIME_PRODUCT_ARITY {
-                    self.diagnostics.push(Diagnostic::new(
-                        repeated.syntax.span.clone(),
-                        format!(
-                            "compile-time product arity exceeds the limit of {MAX_COMPILE_TIME_PRODUCT_ARITY}"
-                        ),
-                    ));
-                    return None;
-                }
-                Some(Value::Product(ProductValue::repeated(value, count), false))
-            }
-            Expression::Call(call) => {
-                let (head, arguments) = flatten_call(expression);
-                if let Some(result) =
-                    self.eval_builtin_operator_call(module, head, &arguments, environment)
-                {
-                    return result;
-                }
-                if let Some((member, type_arguments)) =
-                    self.parse_member_head(module, &call.callee, |name| {
-                        environment.contains_key(name)
-                    })
-                {
-                    return self.eval_parse_call(module, call, member, type_arguments, environment);
-                }
-                if let Expression::TypeApplication(application) = call.callee.as_ref() {
-                    return self.eval_type_applied_call(module, call, application, environment);
-                }
-                // Macro calls in compile-time code are expanded before that code
-                // runs, so reaching one here means the closure scan missed an
-                // edge.
-                if let Some(keys) = self.resolve_macro(module, head) {
-                    let name = keys.first().map(|key| key.name.clone()).unwrap_or_default();
-                    self.diagnostics.push(Diagnostic::new(
-                        expression.syntax().span.clone(),
-                        format!("macro `{name}` was called by compile-time code that had not been expanded"),
-                    ));
-                    return None;
-                }
-                if let Expression::Name(name) = call.callee.as_ref()
-                    && name.name.chars().next().is_some_and(char::is_uppercase)
-                {
-                    let mut argument = self.eval_expression(module, &call.argument, environment)?;
-                    if name.name == "Ok"
-                        && matches!(call.argument.as_ref(), Expression::Product(product)
-                            if product.elements.len() == 1
-                                && product.elements[0].name.is_none()
-                                && !product.elements[0].spread)
-                    {
-                        // `Ok (x)` wraps `x`, not a one-element product.
-                        argument = ungroup_value(argument);
-                    }
-                    if matches!(
-                        name.name.as_str(),
-                        "Ident"
-                            | "CallExpr"
-                            | "CharExpr"
-                            | "StringExpr"
-                            | "BindingPattern"
-                            | "NominalPattern"
-                            | "ModifierCall"
-                            | "UnstructuredModifier"
-                            | "ModifiedItem"
-                            | "Sequence"
-                            | "Separated"
-                            | "Parenthesized"
-                            | "Bracketed"
-                            | "Angled"
-                            | "Braced"
-                    ) {
-                        return self.construct_syntax(
-                            module,
-                            &name.name,
-                            argument,
-                            call.syntax.span.clone(),
-                        );
-                    }
-                    return Some(Value::Nominal(name.name.clone(), Box::new(argument)));
-                }
-                let callee = self.eval_expression(module, &call.callee, environment)?;
-                let wants_place = self.callable_takes_mut(&callee);
-                let (argument, place) =
-                    self.eval_call_argument(module, &call.argument, environment, wants_place)?;
-                self.argument_place = place;
-                let fills_slots = self
-                    .slotted_argument_fills
-                    .get(&call.argument.syntax().id)
-                    .copied();
-                let target = self
-                    .call_targets
-                    .get(&call.syntax.id)
-                    .and_then(|ty| parse::compile_type_target(ty, &self.type_env))
-                    .or_else(|| self.call_target.clone());
-                let previous = std::mem::replace(&mut self.call_target, target);
-                let result = self.apply_value_with_slots(
-                    callee,
-                    argument,
-                    call.syntax.span.clone(),
-                    fills_slots,
-                );
-                self.call_target = previous;
-                result
-            }
-            Expression::Access(access) => {
-                if let Accessor::Method(name) = &access.accessor {
-                    return Some(Value::Method(module, name.clone()));
-                }
-                if let Some(helper) = self.qualified_compile_helper(module, access)
-                    && helper.binding.visibility == Visibility::Public
-                {
-                    return self.eval_helper_binding(helper, access.syntax.span.clone());
-                }
-                if let (Expression::Name(ty), Accessor::Name(member)) =
-                    (access.value.as_ref(), &access.accessor)
-                    && ty.name.chars().next().is_some_and(char::is_uppercase)
-                    && !environment.contains_key(&ty.name)
-                {
-                    return Some(Value::Method(module, member.clone()));
-                }
-                let mut value = self.eval_expression(module, &access.value, environment)?;
-                if let Value::Syntax(SyntaxValue::Call(call)) = value {
-                    return match &access.accessor {
-                        Accessor::Name(name) if name == "callee" => Some(Value::Syntax(
-                            SyntaxValue::from_expression((*call.callee).clone()),
-                        )),
-                        Accessor::Name(name) if name == "argument" => Some(Value::Syntax(
-                            SyntaxValue::from_expression((*call.argument).clone()),
-                        )),
-                        Accessor::Name(name) => {
-                            self.diagnostics.push(Diagnostic::new(
-                                access.syntax.span.clone(),
-                                format!("call syntax has no field `{name}`"),
-                            ));
-                            None
-                        }
-                        Accessor::Index(_) => {
-                            self.diagnostics.push(Diagnostic::new(
-                                access.syntax.span.clone(),
-                                "call syntax fields must be accessed by name",
-                            ));
-                            None
-                        }
-                        Accessor::Method(_) => None,
-                        Accessor::Representation => {
-                            self.diagnostics.push(Diagnostic::new(
-                                access.syntax.span.clone(),
-                                "call syntax has no nominal representation",
-                            ));
-                            None
-                        }
-                    };
-                }
-                if let Value::Separated {
-                    elements,
-                    separator,
-                    trailing,
-                } = &value
-                    && let Accessor::Name(name) = &access.accessor
-                {
-                    return match name.as_str() {
-                        "elements" => Some(Value::Sequence(elements.clone().into())),
-                        "separator" => Some(separator.as_ref().clone()),
-                        "trailing" => Some(bool_value(*trailing)),
-                        _ => {
-                            self.diagnostics.push(Diagnostic::new(
-                                access.syntax.span.clone(),
-                                format!("separated syntax has no field `{name}`"),
-                            ));
-                            None
-                        }
-                    };
-                }
-                if let Value::Syntax(SyntaxValue::Modifier(modifier)) = &value {
-                    if modifier.invocation.doc.is_some() {
-                        self.diagnostics.push(Diagnostic::new(
-                            access.syntax.span.clone(),
-                            "unstructured modifier syntax has no inspectable fields",
-                        ));
-                        return None;
-                    }
-                    value = modifier_call_value(&modifier.invocation);
-                }
-                if let Value::Syntax(SyntaxValue::Parameters { fields, .. }) = &value {
-                    value = Value::Product(fields.clone().into(), false);
-                }
-                if let Value::Syntax(SyntaxValue::Item(item)) = &value {
-                    if let Item::TypeDeclaration(declaration) = item.as_ref() {
-                        value = type_declaration_item_value(declaration);
-                    } else if let Item::Modified(modified) = item.as_ref() {
-                        value = modified_item_value(modified);
-                    } else {
-                        self.diagnostics.push(Diagnostic::new(
-                            access.syntax.span.clone(),
-                            "unstructured item syntax has no inspectable fields",
-                        ));
-                        return None;
-                    }
-                }
-                if matches!(access.accessor, Accessor::Representation) {
-                    if let Value::Nominal(_, representation) = value {
-                        return Some(*representation);
-                    }
-                    self.diagnostics.push(Diagnostic::new(
-                        access.syntax.span.clone(),
-                        "compile-time representation access requires a nominal value",
-                    ));
-                    return None;
-                }
-                if let Value::Nominal(_, representation) = value {
-                    value = *representation;
-                }
-                let Value::Product(elements, _) = value else {
-                    self.diagnostics.push(Diagnostic::new(
-                        access.syntax.span.clone(),
-                        "compile-time product access requires a product",
-                    ));
-                    return None;
-                };
-                match &access.accessor {
-                    Accessor::Index(index) => index
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|index| elements.get(index).map(|(_, value)| value.clone())),
-                    Accessor::Name(name) => elements
-                        .into_iter()
-                        .find(|(field, _)| field.as_deref() == Some(name))
-                        .map(|(_, value)| value),
-                    Accessor::Method(_) => None,
-                    Accessor::Representation => unreachable!("handled above"),
-                }
-            }
-            Expression::Index(index) => {
-                let value = self.eval_expression(module, &index.value, environment)?;
-                let Value::Product(elements, _) = value else {
-                    self.diagnostics.push(Diagnostic::new(
-                        index.syntax.span.clone(),
-                        "compile-time indexing requires a product",
-                    ));
-                    return None;
-                };
-                let Value::Integer(position, _) =
-                    self.eval_expression(module, &index.index, environment)?
-                else {
-                    self.diagnostics.push(Diagnostic::new(
-                        index.index.syntax().span.clone(),
-                        "compile-time product index must be an integer",
-                    ));
-                    return None;
-                };
-                usize::try_from(position)
-                    .ok()
-                    .and_then(|position| elements.get(position).map(|(_, value)| value.clone()))
-            }
-            Expression::Match(match_) => {
-                let subject = self.eval_expression(module, &match_.subject, environment)?;
-                // A parenthesized subject also matches as its single element.
-                let ungrouped = ungroup_value(subject.clone());
-                for candidate in [&ungrouped, &subject] {
-                    for arm in &match_.arms {
-                        let mut bindings = Environment::new();
-                        if match_pattern(&arm.pattern, candidate, &mut bindings) {
-                            let mut arm_environment = environment.clone();
-                            arm_environment.extend(bindings);
-                            return self.eval_expression(module, &arm.body, &mut arm_environment);
-                        }
-                    }
-                }
-                self.diagnostics.push(Diagnostic::new(
-                    match_.syntax.span.clone(),
-                    "compile-time match was not exhaustive",
-                ));
-                None
-            }
-            Expression::Logical(logical) => {
-                let left = self.eval_expression(module, &logical.left, environment)?;
-                let Value::Nominal(name, _) = &left else {
-                    self.diagnostics.push(Diagnostic::new(
-                        logical.left.syntax().span.clone(),
-                        "compile-time `&&`/`||` requires a `Bool` value",
-                    ));
-                    return None;
-                };
-                let short_circuits = match (logical.operator, name.as_str()) {
-                    (LogicalOperator::And, "False") | (LogicalOperator::Or, "True") => true,
-                    (LogicalOperator::And, "True") | (LogicalOperator::Or, "False") => false,
-                    _ => {
-                        self.diagnostics.push(Diagnostic::new(
-                            logical.left.syntax().span.clone(),
-                            "compile-time `&&`/`||` requires a `Bool` value",
-                        ));
-                        return None;
-                    }
-                };
-                if short_circuits {
-                    Some(left)
-                } else {
-                    self.eval_expression(module, &logical.right, environment)
-                }
-            }
-            Expression::Loop(loop_) => {
-                let body = Expression::Block(loop_.body.clone());
-                loop {
-                    let result = self.eval_expression(module, &body, environment);
-                    if self.pending_return.is_some() {
-                        return None;
-                    }
-                    if let Some(value) = self.pending_break.take() {
-                        return Some(value);
-                    }
-                    if std::mem::take(&mut self.pending_continue) {
-                        continue;
-                    }
-                    result?;
-                }
-            }
-            Expression::Coro(coro) => {
-                self.diagnostics.push(Diagnostic::new(
-                    coro.syntax.span.clone(),
-                    "coroutines are not available during compile-time macro evaluation",
-                ));
-                None
-            }
-            Expression::Await(await_) => {
-                self.diagnostics.push(Diagnostic::new(
-                    await_.syntax.span.clone(),
-                    "`await` is not available during compile-time macro evaluation",
-                ));
-                None
-            }
-            Expression::Try(try_) => {
-                // `Ok x` is `x`; anything else leaves the innermost
-                // compile-time function with that value.
-                match self.eval_expression(module, &try_.operand, environment)? {
-                    Value::Nominal(name, payload) if name == "Ok" => Some(*payload),
-                    residual => {
-                        self.pending_return = Some(residual);
-                        None
-                    }
-                }
-            }
-            Expression::Conversion(conversion) => {
-                self.diagnostics.push(Diagnostic::new(
-                    conversion.syntax.span.clone(),
-                    "`as` is not available during compile-time macro evaluation",
-                ));
-                None
-            }
-            Expression::Pipe(pipe) => {
-                let lowered = lower_pipe_expression(pipe.clone(), &mut self.next_syntax_id);
-                self.eval_expression_target(module, &lowered, environment, self.call_target.clone())
-            }
-            Expression::Block(block) => {
-                let mut local = environment.clone();
-                let mut result = Value::Product(Vec::new().into(), false);
-                for (index, item) in block.items.iter().enumerate() {
-                    match item {
-                        Item::Binding(binding) => {
-                            let Some(value) = &binding.value else {
-                                self.diagnostics.push(Diagnostic::new(
-                                    binding.syntax.span.clone(),
-                                    "compile-time declarations require a value",
-                                ));
-                                return None;
-                            };
-                            let value = if let Some(expected) =
-                                binding_signature(binding).as_ref().and_then(meta_type)
-                                && let Expression::Quote(quote) = value
-                                && quote.kind == staple_syntax::QuoteKind::ParseQuote
-                            {
-                                if !quote_result_type(&expected) {
-                                    self.diagnostics.push(Diagnostic::new(
-                                        binding.syntax.span.clone(),
-                                        format!(
-                                            "{} is not a supported `parse_quote` context",
-                                            format_meta_type(&expected)
-                                        ),
-                                    ));
-                                    return None;
-                                }
-                                self.instantiate_contextual_quote(module, quote, &local, &expected)?
-                            } else {
-                                let target = binding_signature(binding)
-                                    .as_ref()
-                                    .and_then(|ty| self.resolve_type(ty));
-                                self.eval_expression_target(module, value, &mut local, target)?
-                            };
-                            local.insert(
-                                binding.name.clone(),
-                                EnvironmentBinding::new(value, binding.mutable),
-                            );
-                        }
-                        Item::PatternBinding(binding) => {
-                            let value = self.eval_expression(module, &binding.value, &mut local)?;
-                            if !match_pattern(&binding.pattern, &value, &mut local) {
-                                self.diagnostics.push(Diagnostic::new(
-                                    binding.pattern.syntax().span.clone(),
-                                    "this compile-time value does not match the pattern",
-                                ));
-                                return None;
-                            }
-                        }
-                        Item::Assignment(assignment) => {
-                            let value = if let Expression::Quote(quote) = &assignment.value
-                                && quote.kind == staple_syntax::QuoteKind::ParseQuote
-                                && matches!(
-                                    &assignment.target,
-                                    Expression::Access(access)
-                                        if matches!(access.accessor, Accessor::Name(ref name) if name == "callee" || name == "argument")
-                                ) {
-                                self.instantiate_contextual_quote(
-                                    module,
-                                    quote,
-                                    &local,
-                                    &MetaType::Expr,
-                                )?
-                            } else {
-                                self.eval_expression(module, &assignment.value, &mut local)?
-                            };
-                            if !self.assign_compile_time(
-                                module,
-                                &assignment.target,
-                                value,
-                                &mut local,
-                                assignment.syntax.span.clone(),
-                            ) {
-                                return None;
-                            }
-                        }
-                        Item::Expression(value) => {
-                            result = if index + 1 == block.items.len() {
-                                self.eval_expression_target(
-                                    module,
-                                    value,
-                                    &mut local,
-                                    self.call_target.clone(),
-                                )?
-                            } else {
-                                self.eval_expression(module, value, &mut local)?
-                            };
-                        }
-                        Item::Return(return_) => {
-                            // `return` leaves the whole function, not just
-                            // this block.
-                            let value = self.eval_expression(module, &return_.value, &mut local)?;
-                            self.pending_return = Some(value);
-                            return None;
-                        }
-                        Item::Break(break_) => {
-                            let value = match &break_.value {
-                                Some(value) => self.eval_expression(module, value, &mut local)?,
-                                None => Value::Product(Vec::new().into(), false),
-                            };
-                            self.pending_break = Some(value);
-                            return None;
-                        }
-                        Item::Continue(_) => {
-                            self.pending_continue = true;
-                            return None;
-                        }
-                        Item::Submodule(submodule) => {
-                            self.diagnostics.push(Diagnostic::new(
-                                submodule.syntax.span.clone(),
-                                "`mod` is not supported during compile-time evaluation",
-                            ));
-                            return None;
-                        }
-                        Item::TypeDeclaration(declaration) => {
-                            self.diagnostics.push(Diagnostic::new(
-                                declaration.syntax.span.clone(),
-                                "type declarations are not supported during compile-time evaluation",
-                            ));
-                            return None;
-                        }
-                        Item::UseDeclaration(declaration) => {
-                            self.diagnostics.push(Diagnostic::new(
-                                declaration.syntax.span.clone(),
-                                "`use` is not supported during compile-time evaluation",
-                            ));
-                            return None;
-                        }
-                        _ => return None,
-                    }
-                }
-                Some(result)
-            }
-            Expression::CString(_) => {
-                self.diagnostics.push(Diagnostic::new(
-                    expression.syntax().span.clone(),
-                    "C strings are not compile-time values",
-                ));
-                None
-            }
-        }
-    }
-
-    fn construct_syntax(
-        &mut self,
-        module: ModuleId,
-        constructor: &str,
-        argument: Value,
-        span: Span,
-    ) -> Option<Value> {
-        match constructor {
-            "Ident" => {
-                let Value::String(literal) = argument else {
-                    self.diagnostics
-                        .push(Diagnostic::new(span, "`Ident` requires a string spelling"));
-                    return None;
-                };
-                let spelling = staple_syntax::string_literal::decode(&literal).unwrap_or(literal);
-                let tokens = staple_syntax::lex(&spelling)
-                    .into_iter()
-                    .filter(|token| !token.kind.is_trivia())
-                    .collect::<Vec<_>>();
-                if !matches!(tokens.as_slice(), [token]
-                    if token.kind == staple_syntax::TokenKind::Identifier && token.text == spelling)
-                {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        format!("`{spelling}` is not a valid identifier spelling"),
-                    ));
-                    return None;
-                }
-                let syntax = self.generated_syntax(module, span);
-                Some(Value::Syntax(SyntaxValue::Ident(
-                    staple_syntax::NameExpression {
-                        syntax,
-                        name: spelling,
-                    },
-                )))
-            }
-            "CallExpr" => {
-                let Value::Product(elements, _) = argument else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`CallExpr` requires `(callee: Expr, argument: Expr)`",
-                    ));
-                    return None;
-                };
-                let elements = elements.to_vec();
-                let [(callee_name, callee), (argument_name, argument)] = elements.as_slice() else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`CallExpr` requires exactly `callee` and `argument` fields",
-                    ));
-                    return None;
-                };
-                if callee_name.as_deref() != Some("callee")
-                    || argument_name.as_deref() != Some("argument")
-                {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`CallExpr` fields must be named `callee` and `argument`",
-                    ));
-                    return None;
-                }
-                let Value::Syntax(callee) = callee else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`CallExpr.callee` must contain `Expr`",
-                    ));
-                    return None;
-                };
-                let Value::Syntax(argument) = argument else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`CallExpr.argument` must contain `Expr`",
-                    ));
-                    return None;
-                };
-                let syntax = self.generated_syntax(module, span);
-                Some(Value::Syntax(SyntaxValue::Call(
-                    staple_syntax::CallExpression {
-                        spread: false,
-                        syntax,
-                        callee: Box::new(callee.to_expression()?),
-                        argument: Box::new(argument.to_expression()?),
-                    },
-                )))
-            }
-            "CharExpr" => {
-                let Value::Char(value) = argument else {
-                    self.diagnostics
-                        .push(Diagnostic::new(span, "`CharExpr` requires a Char"));
-                    return None;
-                };
-                let syntax = self.generated_syntax(module, span);
-                Some(Value::Syntax(SyntaxValue::Unstructured(Expression::Char(
-                    staple_syntax::CharExpression {
-                        syntax,
-                        literal: staple_syntax::string_literal::encode_char(value),
-                    },
-                ))))
-            }
-            "StringExpr" => {
-                let Value::String(value) = argument else {
-                    self.diagnostics
-                        .push(Diagnostic::new(span, "`StringExpr` requires a string"));
-                    return None;
-                };
-                let syntax = self.generated_syntax(module, span);
-                Some(Value::Syntax(SyntaxValue::Unstructured(
-                    Expression::String(staple_syntax::StringExpression {
-                        syntax,
-                        literal: staple_syntax::string_literal::encode(&value),
-                    }),
-                )))
-            }
-            "BindingPattern" => {
-                let Value::Syntax(SyntaxValue::Ident(identifier)) = argument else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`BindingPattern` requires an identifier",
-                    ));
-                    return None;
-                };
-                Some(Value::Syntax(SyntaxValue::Pattern(Pattern::Binding(
-                    staple_syntax::BindingPattern {
-                        syntax: identifier.syntax,
-                        mutable: false,
-                        moved: false,
-                        name: identifier.name.clone(),
-                        resolution_name: Some(identifier.name),
-                        ty: Type::Inferred(staple_syntax::InferredType::new()),
-                    },
-                ))))
-            }
-            "NominalPattern" => {
-                let Value::Product(fields, _) = argument else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`NominalPattern` requires `(name: Ident<String>, argument: Pattern)`",
-                    ));
-                    return None;
-                };
-                let fields = fields.to_vec();
-                let [
-                    (_, Value::Syntax(SyntaxValue::Ident(name))),
-                    (_, Value::Syntax(SyntaxValue::Pattern(argument))),
-                ] = fields.as_slice()
-                else {
-                    self.diagnostics
-                        .push(Diagnostic::new(span, "invalid `NominalPattern` fields"));
-                    return None;
-                };
-                Some(Value::Syntax(SyntaxValue::Pattern(Pattern::Nominal(
-                    staple_syntax::NominalPattern {
-                        syntax: self.generated_syntax(module, span),
-                        namespace: None,
-                        name: name.name.clone(),
-                        moved: false,
-                        argument: Box::new(argument.clone()),
-                        annotation: None,
-                    },
-                ))))
-            }
-            "ModifierCall" => {
-                let invalid = "`ModifierCall` requires `(namespace: Sequence<Ident<String>>, name: Ident<String>, argument: Option<Syntax>)`";
-                let Value::Product(fields, _) = argument else {
-                    self.diagnostics.push(Diagnostic::new(span, invalid));
-                    return None;
-                };
-                let fields = fields.to_vec();
-                let [
-                    (Some(namespace_field), Value::Sequence(namespace)),
-                    (Some(name_field), Value::Syntax(SyntaxValue::Ident(name))),
-                    (Some(argument_field), argument),
-                ] = fields.as_slice()
-                else {
-                    self.diagnostics.push(Diagnostic::new(span, invalid));
-                    return None;
-                };
-                if namespace_field != "namespace"
-                    || name_field != "name"
-                    || argument_field != "argument"
-                {
-                    self.diagnostics.push(Diagnostic::new(span, invalid));
-                    return None;
-                }
-                let Some(namespace) = namespace
-                    .iter()
-                    .map(|value| match value {
-                        Value::Syntax(SyntaxValue::Ident(name)) => Some(name.name.clone()),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    self.diagnostics.push(Diagnostic::new(span, invalid));
-                    return None;
-                };
-                let path = namespace
-                    .iter()
-                    .map(|name| format!("{name}."))
-                    .collect::<String>();
-                let mut tokens = staple_syntax::lex(&format!("@{path}{}", name.name));
-                match argument {
-                    Value::Nominal(kind, _) if kind == "None" => {}
-                    Value::Nominal(kind, value) if kind == "Some" => {
-                        // `quote` may return a structured value, so accept any
-                        // syntax value and splice its tokens.
-                        let Some(syntax) = parse::value_syntax(value.as_ref()) else {
-                            self.diagnostics.push(Diagnostic::new(span, invalid));
-                            return None;
-                        };
-                        tokens.extend(staple_syntax::lex("("));
-                        let hygiene = match value.as_ref() {
-                            Value::Syntax(value) => splice_hygiene(value, &syntax),
-                            _ => None,
-                        };
-                        append_syntax_tokens(&mut tokens, &syntax, hygiene);
-                        tokens.extend(staple_syntax::lex(")"));
-                    }
-                    _ => {
-                        self.diagnostics.push(Diagnostic::new(span, invalid));
-                        return None;
-                    }
-                }
-                let mut offset = 0;
-                for token in &mut tokens {
-                    token.span = offset..offset + token.text.len();
-                    offset += token.text.len();
-                }
-                let mut syntax = self.generated_syntax(module, span);
-                syntax.definition_module = name.syntax.definition_module;
-                syntax.expansion_mark = name.syntax.expansion_mark;
-                syntax.tokens = tokens.into();
-                syntax.token_range = 0..syntax.tokens.len();
-                let invocation =
-                    match staple_syntax::parse_modifier_fragment(&syntax, &mut self.next_syntax_id)
-                    {
-                        Ok(invocation) => invocation,
-                        Err(error) => {
-                            self.diagnostics.push(Diagnostic::new(
-                                syntax.span,
-                                format!("invalid `ModifierCall`: {}", error.message),
-                            ));
-                            return None;
-                        }
-                    };
-                Some(Value::Syntax(SyntaxValue::Modifier(OpaqueModifier {
-                    invocation,
-                    enclosing: None,
-                })))
-            }
-            "ModifiedItem" => {
-                let Value::Product(fields, _) = argument else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`ModifiedItem` requires `(modifiers: Sequence<Modifier>, item: Item)`",
-                    ));
-                    return None;
-                };
-                let fields = fields.to_vec();
-                let [
-                    (Some(modifiers_name), Value::Sequence(modifiers)),
-                    (Some(item_name), Value::Syntax(SyntaxValue::Item(item))),
-                ] = fields.as_slice()
-                else {
-                    self.diagnostics
-                        .push(Diagnostic::new(span, "invalid `ModifiedItem` fields"));
-                    return None;
-                };
-                if modifiers_name != "modifiers" || item_name != "item" {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`ModifiedItem` fields must be named `modifiers` and `item`",
-                    ));
-                    return None;
-                }
-                let enclosing = modifiers.first().and_then(|value| match value {
-                    Value::Syntax(SyntaxValue::Modifier(modifier)) => modifier.enclosing.clone(),
-                    _ => None,
-                });
-                let modifiers = modifiers
-                    .iter()
-                    .map(|value| match value {
-                        Value::Syntax(SyntaxValue::Modifier(modifier)) => {
-                            Some(modifier.invocation.clone())
-                        }
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>();
-                let Some(modifiers) = modifiers else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`ModifiedItem.modifiers` must contain only `Modifier` values",
-                    ));
-                    return None;
-                };
-                if modifiers.is_empty() {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`ModifiedItem.modifiers` must not be empty",
-                    ));
-                    return None;
-                }
-                let syntax = enclosing.unwrap_or_else(|| self.generated_syntax(module, span));
-                Some(Value::Syntax(SyntaxValue::Item(Box::new(Item::Modified(
-                    staple_syntax::ModifiedItem {
-                        syntax,
-                        modifiers,
-                        item: item.clone(),
-                    },
-                )))))
-            }
-            "Sequence" => {
-                let Value::Product(elements, _) = argument else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`Sequence` requires a product of syntax values",
-                    ));
-                    return None;
-                };
-                let elements = elements.to_vec();
-                if let [
-                    (Some(first), first_value),
-                    (Some(rest), Value::Sequence(rest_values)),
-                ] = elements.as_slice()
-                    && first == "first"
-                    && rest == "rest"
-                {
-                    let mut values = Vec::with_capacity(rest_values.len() + 1);
-                    values.push(first_value.clone());
-                    values.extend(rest_values.clone());
-                    return Some(Value::Sequence(values.into()));
-                }
-                Some(Value::Sequence(
-                    elements.into_iter().map(|(_, value)| value).collect(),
-                ))
-            }
-            "Separated" => {
-                let Value::Product(fields, _) = argument else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`Separated` requires `(separator: Syntax, elements: (...), trailing: Bool)`",
-                    ));
-                    return None;
-                };
-                let fields = fields.to_vec();
-                let [
-                    (separator_name, separator),
-                    (elements_name, elements),
-                    (trailing_name, trailing),
-                ] = fields.as_slice()
-                else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`Separated` requires exactly `separator`, `elements`, and `trailing` fields",
-                    ));
-                    return None;
-                };
-                if separator_name.as_deref() != Some("separator")
-                    || elements_name.as_deref() != Some("elements")
-                    || trailing_name.as_deref() != Some("trailing")
-                {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`Separated` fields must be named `separator`, `elements`, and `trailing`",
-                    ));
-                    return None;
-                }
-                if !matches!(separator, Value::Syntax(SyntaxValue::Comma(_))) {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "`Separated.separator` must contain `Comma`",
-                    ));
-                    return None;
-                }
-                let elements = match elements {
-                    Value::Product(elements, _) => {
-                        elements.iter().map(|(_, value)| value.clone()).collect()
-                    }
-                    Value::Sequence(elements) => elements.to_vec(),
-                    _ => {
-                        self.diagnostics.push(Diagnostic::new(
-                            span,
-                            "`Separated.elements` must be a product or `Sequence`",
-                        ));
-                        return None;
-                    }
-                };
-                let trailing = match trailing {
-                    Value::Nominal(name, value) if matches!(value.as_ref(), Value::Product(values, _) if values.is_empty()) => {
-                        match name.as_str() {
-                            "True" => true,
-                            "False" => false,
-                            _ => {
-                                self.diagnostics.push(Diagnostic::new(
-                                    span,
-                                    "`Separated.trailing` must be `True` or `False`",
-                                ));
-                                return None;
-                            }
-                        }
-                    }
-                    _ => {
-                        self.diagnostics.push(Diagnostic::new(
-                            span,
-                            "`Separated.trailing` must be `True` or `False`",
-                        ));
-                        return None;
-                    }
-                };
-                if trailing && elements.is_empty() {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "an empty `Separated` value cannot have a trailing separator",
-                    ));
-                    return None;
-                }
-                Some(Value::Separated {
-                    elements,
-                    separator: Box::new(separator.clone()),
-                    trailing,
-                })
-            }
-            "Parenthesized" | "Bracketed" | "Braced" | "Angled" => {
-                let kind = delimiter_kind(constructor).expect("matched delimiter constructor");
-                let contents = match argument {
-                    Value::Syntax(SyntaxValue::Raw(syntax)) => DelimitedValueContents::Slotted(
-                        vec![(None, Value::Syntax(SyntaxValue::Raw(syntax)))],
-                    ),
-                    Value::Product(mut values, _)
-                        if values.len() == 1 && matches!(values[0].1, Value::Sequence(_)) =>
-                    {
-                        let (_, Value::Sequence(values)) = values.remove(0) else {
-                            unreachable!("guarded sequence contents")
-                        };
-                        DelimitedValueContents::Sequence(values.into())
-                    }
-                    Value::Product(mut values, _)
-                        if values.len() == 1 && matches!(values[0].1, Value::Separated { .. }) =>
-                    {
-                        let (
-                            _,
-                            Value::Separated {
-                                elements,
-                                separator,
-                                trailing,
-                            },
-                        ) = values.remove(0)
-                        else {
-                            unreachable!("guarded separated contents")
-                        };
-                        DelimitedValueContents::Separated {
-                            elements,
-                            separator,
-                            trailing,
-                        }
-                    }
-                    Value::Product(values, slotted) => {
-                        if !values
-                            .iter()
-                            .all(|(_, value)| matches!(value, Value::Syntax(_)))
-                        {
-                            self.diagnostics.push(Diagnostic::new(
-                                span,
-                                format!("`{constructor}` contents must contain `Syntax`"),
-                            ));
-                            return None;
-                        }
-                        // Slotted contents are juxtaposed; product contents
-                        // are separated by commas.
-                        if slotted || values.len() < 2 {
-                            DelimitedValueContents::Slotted(values.to_vec())
-                        } else {
-                            DelimitedValueContents::Product(values.to_vec())
-                        }
-                    }
-                    Value::Sequence(values) => DelimitedValueContents::Sequence(values),
-                    Value::Separated {
-                        elements,
-                        separator,
-                        trailing,
-                    } => DelimitedValueContents::Separated {
-                        elements,
-                        separator,
-                        trailing,
-                    },
-                    _ => {
-                        self.diagnostics.push(Diagnostic::new(
-                            span,
-                            format!("`{constructor}` requires product or sequence contents"),
-                        ));
-                        return None;
-                    }
-                };
-                let generated_count = match &contents {
-                    DelimitedValueContents::Slotted(values)
-                    | DelimitedValueContents::Product(values) => values.len(),
-                    DelimitedValueContents::Sequence(values) => values.len(),
-                    DelimitedValueContents::Separated { elements, .. } => elements.len(),
-                }
-                .saturating_mul(2)
-                .saturating_add(1);
-                Some(Value::Syntax(SyntaxValue::Delimited(
-                    DelimitedSyntaxValue {
-                        kind,
-                        syntax: self.generated_syntax(module, span.clone()),
-                        contents,
-                        generated: (0..generated_count)
-                            .map(|_| self.generated_syntax(module, span.clone()))
-                            .collect(),
-                        expression: None,
-                    },
-                )))
-            }
-            _ => unreachable!(),
-        }
-    }
-
-    fn generated_syntax(&mut self, module: ModuleId, span: Span) -> Syntax {
-        let mark = self.next_mark;
-        self.next_mark += 1;
-        Syntax::synthetic(self.fresh_id(), span).generated(module.0, mark)
-    }
-
-    fn assign_compile_time(
-        &mut self,
-        module: ModuleId,
-        target: &Expression,
-        replacement: Value,
-        environment: &mut Environment,
-        span: Span,
-    ) -> bool {
-        let mut fields = Vec::new();
-        let mut root = target;
-        while let Expression::Access(access) = root {
-            let Accessor::Name(field) = &access.accessor else {
-                self.diagnostics.push(Diagnostic::new(
-                    span,
-                    "compile-time assignment only supports named fields",
-                ));
-                return false;
-            };
-            fields.push(field.clone());
-            root = &access.value;
-        }
-        fields.reverse();
-        let Expression::Name(name) = root else {
-            self.diagnostics.push(Diagnostic::new(
-                span,
-                "invalid compile-time assignment target",
-            ));
-            return false;
-        };
-        let Some(binding) = environment.get(&name.name).cloned() else {
-            self.diagnostics.push(Diagnostic::new(
-                span,
-                format!("unknown compile-time binding `{}`", name.name),
-            ));
-            return false;
-        };
-        if fields.is_empty() {
-            if !binding.mutable {
-                self.diagnostics.push(Diagnostic::new(
-                    span,
-                    format!(
-                        "cannot assign to immutable compile-time binding `{}`",
-                        name.name
-                    ),
-                ));
-                return false;
-            }
-        } else if !binding.mutable {
-            self.diagnostics.push(Diagnostic::new(
-                span,
-                format!(
-                    "cannot write through immutable compile-time binding `{}`",
-                    name.name
-                ),
-            ));
-            return false;
-        }
-        let current = binding.get();
-        let Some(updated) =
-            self.replace_compile_time_path(module, current, &fields, replacement, span)
-        else {
-            return false;
-        };
-        *binding.value.borrow_mut() = updated;
-        true
-    }
-
-    fn replace_compile_time_path(
-        &mut self,
-        module: ModuleId,
-        current: Value,
-        fields: &[String],
-        replacement: Value,
-        span: Span,
-    ) -> Option<Value> {
-        let Some((field, remaining)) = fields.split_first() else {
-            return Some(replacement);
-        };
-        match current {
-            Value::Syntax(SyntaxValue::Call(mut call)) => {
-                let child = match field.as_str() {
-                    "callee" => SyntaxValue::from_expression((*call.callee).clone()),
-                    "argument" => SyntaxValue::from_expression((*call.argument).clone()),
-                    _ => {
-                        self.diagnostics.push(Diagnostic::new(
-                            span,
-                            format!("call syntax has no field `{field}`"),
-                        ));
-                        return None;
-                    }
-                };
-                let updated = self.replace_compile_time_path(
-                    module,
-                    Value::Syntax(child),
-                    remaining,
-                    replacement,
-                    span.clone(),
-                )?;
-                let Value::Syntax(updated) = updated else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        format!("`CallExpr.{field}` must contain `Expr`"),
-                    ));
-                    return None;
-                };
-                match field.as_str() {
-                    "callee" => call.callee = Box::new(updated.into_expression()?),
-                    "argument" => call.argument = Box::new(updated.into_expression()?),
-                    _ => unreachable!(),
-                }
-                call.syntax = self.generated_syntax(module, span);
-                Some(Value::Syntax(SyntaxValue::Call(call)))
-            }
-            Value::Product(mut elements, slotted) => {
-                let Some((_, child)) = elements
-                    .iter_mut()
-                    .find(|(name, _)| name.as_deref() == Some(field))
-                else {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        format!("compile-time product has no field `{field}`"),
-                    ));
-                    return None;
-                };
-                *child = self.replace_compile_time_path(
-                    module,
-                    child.clone(),
-                    remaining,
-                    replacement,
-                    span,
-                )?;
-                Some(Value::Product(elements, slotted))
-            }
-            _ => {
-                self.diagnostics.push(Diagnostic::new(
-                    span,
-                    format!("compile-time value has no field `{field}`"),
-                ));
-                None
-            }
-        }
-    }
-
-    /// Evaluates a named binding's raw initializer from scratch — the
-    /// operation `Expression::Name` and `Value::Helper` application both
-    /// perform to resolve a reference to a `def`/`const`/`let`. Bounded by
-    /// `helper_eval_depth` so a self-referential or mutually recursive
-    /// binding (e.g. `const x = x + 1`) fails with a diagnostic instead of
-    /// overflowing the native stack — this can happen well before
-    /// `MAX_EVALUATION_STEPS` steps accumulate, since each nesting level
-    /// costs real Rust stack, not just a step count.
-    fn eval_helper_value(
-        &mut self,
-        module: ModuleId,
-        value: &Expression,
-        span: Span,
-    ) -> Option<Value> {
-        if self.helper_eval_depth >= MAX_HELPER_EVAL_DEPTH {
-            self.diagnostics.push(Diagnostic::new(
-                span,
-                "compile-time evaluation recursed too deeply; check for a self-referential binding",
-            ));
-            return None;
-        }
-        self.helper_eval_depth += 1;
-        let result = self.eval_expression(module, value, &mut Environment::new());
-        self.helper_eval_depth -= 1;
-        match result {
-            None => self.pending_return.take(),
-            result => result,
-        }
-    }
-
-    /// Evaluates a named helper: an intrinsic or a function stays a callable
-    /// value, and any other binding is evaluated from its initializer. A
-    /// binding annotated with a float type gives its value that type, so
-    /// `F32.Pi` is an `F32` wherever it is read.
-    fn eval_helper_binding(&mut self, helper: HelperDefinition, span: Span) -> Option<Value> {
-        let helper = HelperDefinition {
-            module: helper.module,
-            binding: self.expanded_binding(helper.binding.clone()),
-        };
-        if let Some(intrinsic) = self.helper_intrinsic(&helper) {
-            return Some(Value::Intrinsic(intrinsic));
-        }
-        if helper.binding.value.is_none() && helper.binding.kind == BindingKind::Extern {
-            self.diagnostics.push(Diagnostic::new(
-                span,
-                format!(
-                    "`{}` is a runtime-only staple-intrinsic with no compile-time implementation",
-                    helper.binding.name
-                ),
-            ));
-            return None;
-        }
-        if matches!(helper.binding.value, Some(Expression::Function(_))) {
-            return Some(Value::Helper(helper.module, helper.binding));
-        }
-        let float = helper
-            .binding
-            .annotation_body()
-            .and_then(|annotation| self.named_float_type(helper.module, annotation));
-        let integer = helper
-            .binding
-            .annotation_body()
-            .and_then(|annotation| self.named_integer_type(helper.module, annotation));
-        let value = helper.binding.value.as_ref()?;
-        let value = self.eval_helper_value(helper.module, value, span.clone())?;
-        let value = self.assign_float_type(value, float, span.clone())?;
-        self.assign_integer_type(value, integer, span)
     }
 
     /// The float type a type expression names in `module`. A type name maps
@@ -9307,356 +5685,6 @@ impl MacroExpander {
         }
     }
 
-    /// Gives an untyped integer the integer type its context names. An integer
-    /// already known to have a different type is a type error, as for floats.
-    fn assign_integer_type(
-        &mut self,
-        value: Value,
-        integer: Option<IntegerType>,
-        span: Span,
-    ) -> Option<Value> {
-        match (value, integer) {
-            (Value::Integer(value, None), Some(integer)) => {
-                Some(Value::Integer(value, Some(integer)))
-            }
-            (Value::Integer(_, Some(actual)), Some(integer)) if actual != integer => {
-                self.diagnostics.push(Diagnostic::new(
-                    span,
-                    format!("expected `{}`, found `{}`", integer.name(), actual.name()),
-                ));
-                None
-            }
-            (value, _) => Some(value),
-        }
-    }
-
-    /// Gives an untyped float the float type its context expects, rounding it
-    /// to that precision. A float already known to have a different type is
-    /// a type error: the folded constant replaces its initializer, so the
-    /// checker would never see the mismatch.
-    fn assign_float_type(
-        &mut self,
-        value: Value,
-        float: Option<FloatType>,
-        span: Span,
-    ) -> Option<Value> {
-        match (value, float) {
-            (Value::Float(value, None), Some(float)) => {
-                Some(Value::Float(parse::round_float(float, value), Some(float)))
-            }
-            (Value::Float(_, Some(actual)), Some(float)) if actual != float => {
-                self.diagnostics.push(Diagnostic::new(
-                    span,
-                    format!("expected `{}`, found `{}`", float.name(), actual.name()),
-                ));
-                None
-            }
-            (value, _) => Some(value),
-        }
-    }
-
-    /// Folds an arithmetic or comparison operator over two floats. An untyped
-    /// operand takes the other operand's type, and the arithmetic happens at
-    /// that type's precision, as it would at run time.
-    fn fold_float_operator(
-        &mut self,
-        operator: &str,
-        (left, left_type): (f64, Option<FloatType>),
-        (right, right_type): (f64, Option<FloatType>),
-        span: Span,
-    ) -> Option<Value> {
-        use crate::FloatBinaryOperation as Operation;
-        let float = match (left_type, right_type) {
-            (Some(left), Some(right)) if left != right => {
-                self.diagnostics.push(Diagnostic::new(
-                    span,
-                    format!(
-                        "operator `{operator}` cannot combine `{}` and `{}`",
-                        left.name(),
-                        right.name()
-                    ),
-                ));
-                return None;
-            }
-            (left, right) => left.or(right),
-        };
-        let precision = float.unwrap_or(FloatType::F64);
-        let left = parse::round_float(precision, left);
-        let right = parse::round_float(precision, right);
-        let operation = match operator {
-            "+" => Operation::Add,
-            "-" => Operation::Subtract,
-            "*" => Operation::Multiply,
-            "/" => Operation::Divide,
-            "%" => Operation::Remainder,
-            "==" => return Some(bool_value(left == right)),
-            "!=" => return Some(bool_value(left != right)),
-            "<" => return Some(bool_value(left < right)),
-            "<=" => return Some(bool_value(left <= right)),
-            ">" => return Some(bool_value(left > right)),
-            ">=" => return Some(bool_value(left >= right)),
-            _ => unreachable!("not a builtin operator: {operator}"),
-        };
-        Some(Value::Float(
-            parse::apply_float_binary(precision, operation, left, right),
-            float,
-        ))
-    }
-
-    /// Applies a compile-time callable to an argument, bounded by
-    /// `helper_eval_depth` so unbounded compile-time recursion (a
-    /// self-referential `def`/`const`, or one whose base case can never be
-    /// reached) fails with a diagnostic instead of overflowing the native
-    /// stack. Evaluating a function's body is where recursive compile-time
-    /// calls actually nest (each further call re-enters `apply_value`
-    /// before the current one returns), so this — not the point where a
-    /// bare `Expression::Function` node is wrapped into a `Value::Function`
-    /// — is where depth needs to be tracked.
-    fn apply_value(&mut self, callee: Value, argument: Value, span: Span) -> Option<Value> {
-        self.apply_value_with_slots(callee, argument, span, None)
-    }
-
-    /// Applies a callable while carrying the static checker's decision about
-    /// whether `argument` fills every remaining slot of a slotted parameter.
-    /// `None` means the application was not statically checked (for example a
-    /// call produced by macro expansion), so evaluation falls back to the
-    /// argument's shape.
-    fn apply_value_with_slots(
-        &mut self,
-        callee: Value,
-        argument: Value,
-        span: Span,
-        fills_slots: Option<bool>,
-    ) -> Option<Value> {
-        if self.helper_eval_depth >= MAX_HELPER_EVAL_DEPTH {
-            self.diagnostics.push(Diagnostic::new(
-                span,
-                "compile-time evaluation recursed too deeply; check for a self-referential binding",
-            ));
-            self.argument_place = None;
-            return None;
-        }
-        self.helper_eval_depth += 1;
-        let result = self.apply_value_inner(callee, argument, span, fills_slots);
-        self.helper_eval_depth -= 1;
-        result
-    }
-
-    fn apply_value_inner(
-        &mut self,
-        callee: Value,
-        argument: Value,
-        span: Span,
-        fills_slots: Option<bool>,
-    ) -> Option<Value> {
-        let place = self.argument_place.take();
-        match callee {
-            Value::Method(module, name) => {
-                let callee = self.resolve_method(module, &name, &argument, span.clone())?;
-                self.apply_value_inner(callee, argument, span, fills_slots)
-            }
-            Value::TraitMember(key, member, explicit, pending) => {
-                self.argument_place = place;
-                self.apply_trait_member(
-                    key,
-                    member,
-                    argument,
-                    self.call_target.clone(),
-                    explicit,
-                    pending,
-                    span,
-                )
-            }
-            Value::TypeApplied(callee, arguments) => match *callee {
-                Value::TraitMember(key, member, _, pending) => {
-                    self.argument_place = place;
-                    self.apply_trait_member(
-                        key,
-                        member,
-                        argument,
-                        self.call_target.clone(),
-                        arguments,
-                        pending,
-                        span,
-                    )
-                }
-                Value::Method(module, name) => {
-                    let mut value = self.resolve_method(module, &name, &argument, span.clone())?;
-                    self.bind_type_arguments(&mut value, &arguments);
-                    self.apply_value_inner(value, argument, span, fills_slots)
-                }
-                Value::Helper(module, binding) => {
-                    let mut value =
-                        self.eval_helper_value(module, binding.value.as_ref()?, span.clone())?;
-                    self.bind_type_arguments(&mut value, &arguments);
-                    self.apply_value_inner(value, argument, span, fills_slots)
-                }
-                mut value => {
-                    self.bind_type_arguments(&mut value, &arguments);
-                    if let Value::Nominal(name, _) = value {
-                        if matches!(
-                            name.as_str(),
-                            "Ident"
-                                | "CallExpr"
-                                | "CharExpr"
-                                | "StringExpr"
-                                | "BindingPattern"
-                                | "NominalPattern"
-                                | "ModifierCall"
-                                | "UnstructuredModifier"
-                                | "ModifiedItem"
-                                | "Sequence"
-                                | "Separated"
-                                | "Parenthesized"
-                                | "Bracketed"
-                                | "Angled"
-                                | "Braced"
-                        ) {
-                            return self.construct_syntax(ModuleId(0), &name, argument, span);
-                        }
-                        return Some(Value::Nominal(name, Box::new(argument)));
-                    }
-                    self.apply_value_inner(value, argument, span, fills_slots)
-                }
-            },
-            Value::Function {
-                module,
-                mut function,
-                mut environment,
-                quote_result,
-                result_target,
-                mut type_env,
-            } => {
-                self.bind_function_types(&function, &argument, &mut type_env);
-                // A slotted function is curried by juxtaposed calls: after
-                // `F64.min a`, the remaining `b` is still awaited. When the
-                // static checker saw one argument fill every slot, bind the
-                // whole product; otherwise use the argument's shape.
-                let whole_product = matches!(
-                    (&argument, &function.pattern),
-                    (Value::Product(fields, true), Pattern::Product(product))
-                        if product.slotted && product.elements.len() == fields.len()
-                ) && fills_slots.unwrap_or(true);
-                if !whole_product
-                    && let Pattern::Product(product) = &mut function.pattern
-                    && product.slotted
-                    && product.elements.len() > 1
-                {
-                    let mut elements = std::mem::take(&mut product.elements);
-                    let first = elements.remove(0);
-                    let rest = if elements.len() == 1 {
-                        elements.remove(0)
-                    } else {
-                        Pattern::Product(staple_syntax::ProductPattern {
-                            slotted: true,
-                            syntax: product.syntax.clone(),
-                            elements,
-                            rest: false,
-                            mutable: false,
-                            moved: false,
-                            annotation: None,
-                        })
-                    };
-                    if !bind_pattern(&first, argument, &mut environment) {
-                        self.diagnostics.push(Diagnostic::new(
-                            span,
-                            "compile-time function argument does not match its parameter",
-                        ));
-                        return None;
-                    }
-                    return Some(Value::Function {
-                        module,
-                        function: staple_syntax::FunctionExpression {
-                            syntax: function.syntax,
-                            generics: None,
-                            pattern: rest,
-                            effect_lower_bound: None,
-                            body: function.body,
-                        },
-                        environment,
-                        quote_result,
-                        result_target,
-                        type_env,
-                    });
-                }
-                if !bind_pattern(&function.pattern, argument, &mut environment) {
-                    self.diagnostics.push(Diagnostic::new(
-                        span,
-                        "compile-time function argument does not match its parameter",
-                    ));
-                    return None;
-                }
-                // A `mut` parameter is the caller's own storage, not a copy.
-                if let Some(place) = place
-                    && let Some(name) = mutable_parameter_name(&function.pattern)
-                {
-                    environment.insert(name.to_owned(), place);
-                }
-                let previous_context = match quote_result {
-                    Some(expected) => self.quote_context.replace(expected),
-                    None => self.quote_context.take(),
-                };
-                let previous_env = std::mem::replace(&mut self.type_env, type_env);
-                let result = match result_target {
-                    Some(target) => self.eval_expression_target(
-                        module,
-                        &function.body,
-                        &mut environment,
-                        Some(target),
-                    ),
-                    None => self.eval_expression(module, &function.body, &mut environment),
-                };
-                self.type_env = previous_env;
-                self.quote_context = previous_context;
-                // A `?` or `return` leaves this function with its value.
-                match result {
-                    None => self.pending_return.take(),
-                    result => result,
-                }
-            }
-            Value::Intrinsic(intrinsic) => {
-                self.apply_intrinsic(intrinsic, None, argument, place, span)
-            }
-            Value::Helper(module, binding) => {
-                let binding = self.expanded_binding(binding);
-                if Some(module) == self.standard_library_process && binding.name == "panic" {
-                    let message = match &argument {
-                        Value::String(message) => staple_syntax::string_literal::decode(message)
-                            .unwrap_or_else(|_| message.clone()),
-                        _ => "compile-time panic".to_string(),
-                    };
-                    let message = match self.source_position_text(&span) {
-                        Some(position) => format!("{message} at {position}"),
-                        None => message,
-                    };
-                    self.report_compile_time_panic(&message, span);
-                    return None;
-                }
-                let expected = binding_signature(&binding)
-                    .as_ref()
-                    .and_then(function_result_meta_type);
-                let value = binding.value.as_ref()?;
-                let previous_context = expected
-                    .map(|expected| self.quote_context.replace(expected))
-                    .unwrap_or_else(|| self.quote_context.take());
-                let function = self.eval_helper_value(module, value, span.clone());
-                self.quote_context = previous_context;
-                // Unwrapping a helper into the function it names and then
-                // applying that function is one logical call, not two — go
-                // through `apply_value_inner` directly so `helper_eval_depth`
-                // (and the resulting recursion-depth budget) tracks actual
-                // call nesting rather than this implementation detail.
-                self.argument_place = place;
-                self.apply_value_inner(function?, argument, span, fills_slots)
-            }
-            _ => {
-                self.diagnostics
-                    .push(Diagnostic::new(span, "cannot call this compile-time value"));
-                None
-            }
-        }
-    }
-
     /// `file:line:column` for the start of `span`, as a compiled `panic` names
     /// the place it was called from.
     fn source_position_text(&mut self, span: &Span) -> Option<String> {
@@ -9671,282 +5699,6 @@ impl MacroExpander {
             source_location_at(text, range.start)
         });
         Some(format!("{}:{}:{}", file.panic_path, location.line, location.column))
-    }
-
-    /// Reports a failure raised by compile-time code, at the call site of the
-    /// macro being expanded.
-    pub(super) fn report_compile_time_panic(&mut self, message: &str, span: Span) {
-        let description = match self.expansion_stack.last() {
-            Some(key) => format!("macro `{}` panicked: {message}", key.name),
-            None => format!("panicked at compile time: {message}"),
-        };
-        let report_span = self.invocation_spans.last().cloned().unwrap_or(span);
-        self.diagnostics
-            .push(Diagnostic::new(report_span, description));
-    }
-
-    fn eval_binary_expression(
-        &mut self,
-        module: ModuleId,
-        binary: &staple_syntax::BinaryExpression,
-        environment: &mut Environment,
-    ) -> Option<Value> {
-        let lowered = lower_binary_expression(
-            binary.clone(),
-            &mut self.next_syntax_id,
-            StdModules::default(),
-        );
-        self.eval_expression(module, &lowered, environment)
-    }
-
-    /// Folds a prefix operator (`-x`, `!x`) over a compile-time value. The
-    /// standard library backs `Neg`/`Not` with ordinary Staple code rather
-    /// than intrinsics, so — as with `eval_builtin_operator_call` for the
-    /// binary operators — the fold is done directly here on the known scalar
-    /// representations.
-    fn eval_unary_expression(
-        &mut self,
-        module: ModuleId,
-        unary: &staple_syntax::UnaryExpression,
-        environment: &mut Environment,
-    ) -> Option<Value> {
-        let operand = self.eval_expression(module, &unary.operand, environment)?;
-        match (unary.operator, &operand) {
-            (staple_syntax::UnaryOperator::Negate, Value::Integer(value, integer_type)) => {
-                Some(Value::Integer(value.wrapping_neg(), *integer_type))
-            }
-            (staple_syntax::UnaryOperator::Negate, Value::Float(value, float)) => {
-                Some(Value::Float(-value, *float))
-            }
-            (staple_syntax::UnaryOperator::Not, Value::Nominal(name, _))
-                if name == "True" || name == "False" =>
-            {
-                Some(bool_value(name == "False"))
-            }
-            _ => {
-                self.diagnostics.push(Diagnostic::new(
-                    unary.operator_syntax.span.clone(),
-                    format!(
-                        "operator `{}` is not available for this compile-time value",
-                        unary.operator.text()
-                    ),
-                ));
-                None
-            }
-        }
-    }
-
-    /// Folds a lowered builtin arithmetic/comparison operator call (e.g.
-    /// `Add.add (left; right)` for `left + right`, or
-    /// `PartialOrd.lt (left; right)` for `left < right`), the same way the
-    /// language's former `infix` expression evaluator once folded operator
-    /// chains directly by operator name. Returns `None` when `head`/`arguments`
-    /// doesn't match one of these ten known trait/method pairs with exactly
-    /// two operands, so the caller falls back to ordinary call evaluation
-    /// (this also means `..`/`..=`, which lower to plain function calls
-    /// rather than a trait method, are left to that fallback and remain
-    /// unsupported at compile time, unchanged from before).
-    fn eval_builtin_operator_call(
-        &mut self,
-        module: ModuleId,
-        head: &Expression,
-        arguments: &[&Expression],
-        environment: &mut Environment,
-    ) -> Option<Option<Value>> {
-        const BUILTIN_OPERATOR_METHODS: [(&str, &str, &str); 11] = [
-            ("Add", "add", "+"),
-            ("Subtract", "subtract", "-"),
-            ("Multiply", "multiply", "*"),
-            ("Divide", "divide", "/"),
-            ("Remainder", "remainder", "%"),
-            ("Eq", "eq", "=="),
-            ("Eq", "ne", "!="),
-            ("PartialOrd", "lt", "<"),
-            ("PartialOrd", "le", "<="),
-            ("PartialOrd", "gt", ">"),
-            ("PartialOrd", "ge", ">="),
-        ];
-        // Lowering rewrites `left <op> right` to `Trait.method (left; right)`:
-        // a single call whose argument is a two-element slotted product. A
-        // directly written juxtaposed call (`Trait.method left right`)
-        // supplies one slot per argument instead.
-        let (left_argument, right_argument) = match arguments {
-            [left, right] => (*left, *right),
-            [argument] => {
-                let Expression::Product(product) = argument else {
-                    return None;
-                };
-                if product.elements.len() != 2
-                    || product.elements.iter().any(|element| {
-                        element.spread || element.named_spread || element.name.is_some()
-                    })
-                {
-                    return None;
-                }
-                (&product.elements[0].value, &product.elements[1].value)
-            }
-            _ => return None,
-        };
-        let Expression::Access(access) = head else {
-            return None;
-        };
-        let Expression::Name(name) = access.value.as_ref() else {
-            return None;
-        };
-        let Accessor::Name(method) = &access.accessor else {
-            return None;
-        };
-        let operator = BUILTIN_OPERATOR_METHODS
-            .iter()
-            .find(|(trait_name, method_name, _)| *trait_name == name.name && *method_name == method)
-            .map(|(_, _, operator)| *operator)?;
-        let Some(left) = self.eval_expression(module, left_argument, environment) else {
-            return Some(None);
-        };
-        let Some(right) = self.eval_expression(module, right_argument, environment) else {
-            return Some(None);
-        };
-        // An integer fold keeps the type either operand names; a typed operand
-        // types the result. Mixing two different integer types is the same
-        // error as mixing `F32` and `F64`.
-        let folded_integer_type = match (&left, &right) {
-            (Value::Integer(_, left_type), Value::Integer(_, right_type)) => {
-                match (left_type, right_type) {
-                    (Some(left_type), Some(right_type)) if left_type != right_type => {
-                        self.diagnostics.push(Diagnostic::new(
-                            access.syntax.span.clone(),
-                            format!(
-                                "expected `{}`, found `{}`",
-                                left_type.name(),
-                                right_type.name()
-                            ),
-                        ));
-                        return Some(None);
-                    }
-                    (Some(integer_type), _) | (_, Some(integer_type)) => Some(*integer_type),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        Some(match (&left, &right, operator) {
-            (Value::Integer(left, _), Value::Integer(right, _), "+") => Some(Value::Integer(
-                left.wrapping_add(*right),
-                folded_integer_type,
-            )),
-            (Value::Integer(left, _), Value::Integer(right, _), "-") => Some(Value::Integer(
-                left.wrapping_sub(*right),
-                folded_integer_type,
-            )),
-            (Value::Integer(left, _), Value::Integer(right, _), "*") => Some(Value::Integer(
-                left.wrapping_mul(*right),
-                folded_integer_type,
-            )),
-            (Value::Integer(left, _), Value::Integer(right, _), "/") if *right != 0 => Some(
-                Value::Integer(left.wrapping_div(*right), folded_integer_type),
-            ),
-            (Value::Integer(left, _), Value::Integer(right, _), "%") if *right != 0 => Some(
-                Value::Integer(left.wrapping_rem(*right), folded_integer_type),
-            ),
-            (Value::Integer(left, _), Value::Integer(right, _), "==") => {
-                Some(bool_value(left == right))
-            }
-            (Value::Integer(left, _), Value::Integer(right, _), "!=") => {
-                Some(bool_value(left != right))
-            }
-            (Value::Integer(left, _), Value::Integer(right, _), "<") => {
-                Some(bool_value(left < right))
-            }
-            (Value::Integer(left, _), Value::Integer(right, _), "<=") => {
-                Some(bool_value(left <= right))
-            }
-            (Value::Integer(left, _), Value::Integer(right, _), ">") => {
-                Some(bool_value(left > right))
-            }
-            (Value::Integer(left, _), Value::Integer(right, _), ">=") => {
-                Some(bool_value(left >= right))
-            }
-            (Value::Char(left), Value::Char(right), "==") => Some(bool_value(left == right)),
-            (Value::Char(left), Value::Char(right), "!=") => Some(bool_value(left != right)),
-            (Value::String(left), Value::String(right), "==") => Some(bool_value(left == right)),
-            (Value::String(left), Value::String(right), "!=") => Some(bool_value(left != right)),
-            (Value::Float(left, left_type), Value::Float(right, right_type), _) => self
-                .fold_float_operator(
-                    operator,
-                    (*left, *left_type),
-                    (*right, *right_type),
-                    access.syntax.span.clone(),
-                ),
-            _ => {
-                self.diagnostics.push(Diagnostic::new(
-                    access.syntax.span.clone(),
-                    format!("operator `{operator}` is not available for these compile-time values"),
-                ));
-                None
-            }
-        })
-    }
-
-    fn instantiate_quote(
-        &mut self,
-        module: ModuleId,
-        template: &staple_syntax::QuoteTemplate,
-        environment: &Environment,
-        mark: u64,
-    ) -> Option<SyntaxValue> {
-        match template {
-            staple_syntax::QuoteTemplate::Expression(template) => {
-                let mut expression = template.as_ref().clone();
-                alpha_rename_expression(&mut expression, &Marks::All(mark), &mut Vec::new());
-                self.freshen_expression(&mut expression, module, mark);
-                substitute_splices(&expression, environment, &mut self.diagnostics)
-                    .map(SyntaxValue::from_expression)
-            }
-            staple_syntax::QuoteTemplate::Item(template) => {
-                let mut item = template.as_ref().clone();
-                if !item_output_supported(&item) {
-                    self.diagnostics.push(Diagnostic::new(
-                        item_syntax(&item).span.clone(),
-                        "item quotations cannot generate `macro` declarations yet",
-                    ));
-                    return None;
-                }
-                alpha_rename_item(&mut item, &Marks::All(mark));
-                freshen_item(self, &mut item, module, mark);
-                let mut items = vec![item];
-                substitute_item_list(&mut items, environment, &mut self.diagnostics)?;
-                if items.len() == 1 {
-                    Some(SyntaxValue::Item(Box::new(items.remove(0))))
-                } else {
-                    Some(SyntaxValue::Items(items))
-                }
-            }
-            staple_syntax::QuoteTemplate::Items(templates) => {
-                let mut items = templates.clone();
-                for item in &items {
-                    if !item_output_supported(item) {
-                        self.diagnostics.push(Diagnostic::new(
-                            item_syntax(item).span.clone(),
-                            "item quotations cannot generate `macro` declarations yet",
-                        ));
-                        return None;
-                    }
-                }
-                for item in &mut items {
-                    alpha_rename_item(item, &Marks::All(mark));
-                    freshen_item(self, item, module, mark);
-                }
-                substitute_item_list(&mut items, environment, &mut self.diagnostics)?;
-                Some(SyntaxValue::Items(items))
-            }
-            staple_syntax::QuoteTemplate::Raw => {
-                self.diagnostics.push(Diagnostic::new(
-                    Span::Compiler,
-                    "quotation requires a contextual syntax type",
-                ));
-                None
-            }
-        }
     }
 
     /// Resolves the `quote` or `parse_quote` macro a quotation names, and
@@ -10025,355 +5777,6 @@ impl MacroExpander {
         let definition = self.definitions[matching[0]].clone();
         self.record_invocation(quote.syntax.id, &definition);
         Some(())
-    }
-
-    fn instantiate_contextual_quote(
-        &mut self,
-        module: ModuleId,
-        quote: &staple_syntax::QuoteExpression,
-        environment: &Environment,
-        expected: &MetaType,
-    ) -> Option<Value> {
-        self.resolve_quote_macro(module, quote)?;
-        if *expected == MetaType::Syntax {
-            let syntax = self.substitute_raw_quote(module, &quote.contents, environment)?;
-            return Some(Value::Syntax(SyntaxValue::Raw(syntax)));
-        }
-        if quote_contains_raw_splice(&quote.contents, environment)
-            || (*expected == MetaType::Expr && quote_contains_list_splice(&quote.contents, environment))
-        {
-            let syntax = self.substitute_raw_quote(module, &quote.contents, environment)?;
-            return self.instantiate_substituted_fragment(module, &syntax, expected);
-        }
-        if matches!(expected, MetaType::TypeParameter | MetaType::TypeParameters) {
-            let syntax = self.substitute_raw_quote(module, &quote.contents, environment)?;
-            return self.instantiate_substituted_fragment(module, &syntax, expected);
-        }
-        if *expected == MetaType::Type {
-            return self.instantiate_type_quote(module, quote, environment);
-        }
-        if *expected == MetaType::Pattern {
-            let mark = self.next_mark;
-            self.next_mark += 1;
-            let mut pattern = staple_syntax::parse_pattern_template_fragment(
-                &quote.contents,
-                &mut self.next_syntax_id,
-            )
-            .map_err(|error| {
-                self.diagnostics
-                    .push(Diagnostic::new(quote.contents.span.clone(), error.message));
-            })
-            .ok()?;
-            freshen_pattern(self, &mut pattern, module, mark);
-            substitute_pattern(&mut pattern, environment, &mut self.diagnostics)?;
-            return Some(Value::Syntax(SyntaxValue::Pattern(pattern)));
-        }
-
-        if matches!(expected, MetaType::Sequence(element) if **element == MetaType::Item)
-            && quote
-                .contents
-                .tokens()
-                .iter()
-                .all(|token| token.kind.is_trivia())
-        {
-            return Some(Value::Syntax(SyntaxValue::Items(Vec::new())));
-        }
-
-        if *expected == MetaType::Visibility
-            && quote
-                .contents
-                .tokens()
-                .iter()
-                .all(|token| token.kind.is_trivia())
-        {
-            return Some(Value::Syntax(SyntaxValue::Visibility(private_visibility())));
-        }
-
-        if matches!(expected, MetaType::Delimited(_, _))
-            && !quote
-                .contents
-                .tokens()
-                .iter()
-                .any(|token| token.kind == staple_syntax::TokenKind::Dollar)
-        {
-            let value =
-                delimiter_argument_value(expected, &quote.contents, &mut self.next_syntax_id);
-            let Some(value) = value else {
-                self.diagnostics.push(Diagnostic::new(
-                    quote.contents.span.clone(),
-                    format!(
-                        "quotation cannot be interpreted as {}",
-                        format_meta_type(expected)
-                    ),
-                ));
-                return None;
-            };
-            return Some(Value::Syntax(value));
-        }
-
-        if matches!(
-            expected,
-            MetaType::SyntaxNode | MetaType::Comma | MetaType::Equals | MetaType::FatArrow
-        ) && !quote
-            .contents
-            .tokens()
-            .iter()
-            .any(|token| token.kind == staple_syntax::TokenKind::Dollar)
-        {
-            let values = match_sequence_contents(
-                &quote.contents,
-                0,
-                quote.contents.tokens().len(),
-                expected,
-                &mut self.next_syntax_id,
-            );
-            let Some(mut values) = values else {
-                self.diagnostics.push(Diagnostic::new(
-                    quote.contents.span.clone(),
-                    "quotation does not contain exactly one structural syntax node",
-                ));
-                return None;
-            };
-            if values.len() != 1 {
-                self.diagnostics.push(Diagnostic::new(
-                    quote.contents.span.clone(),
-                    "quotation does not contain exactly one structural syntax node",
-                ));
-                return None;
-            }
-            return Some(values.remove(0));
-        }
-
-        let mark = self.next_mark;
-        self.next_mark += 1;
-        // A lone splice parses as an expression before the item-list grammar
-        // gets a turn. Its contextual category decides whether it inserts items.
-        let contextual_template;
-        let template = if matches!(expected, MetaType::Item)
-            || matches!(expected, MetaType::Sequence(element) if **element == MetaType::Item)
-        {
-            if let staple_syntax::QuoteTemplate::Expression(expression) = &quote.template
-                && let Expression::Splice(splice) = expression.as_ref()
-            {
-                contextual_template = staple_syntax::QuoteTemplate::Item(Box::new(Item::ItemSplice(
-                    staple_syntax::ItemSplice {
-                        syntax: splice.syntax.clone(),
-                        name: splice.name.clone(),
-                    },
-                )));
-                &contextual_template
-            } else {
-                &quote.template
-            }
-        } else if *expected == MetaType::Expr
-            && matches!(quote.template, staple_syntax::QuoteTemplate::Raw)
-        {
-            // A template that is neither an expression nor items stays raw,
-            // such as `$a...` with no spread operand. Reparse it as the
-            // expression it must be, so the error points into the template.
-            let expression = staple_syntax::parse_expression_template_fragment(
-                &quote.contents,
-                &mut self.next_syntax_id,
-            )
-            .map_err(|error| {
-                self.diagnostics
-                    .push(Diagnostic::new(quote.contents.span.clone(), error.message));
-            })
-            .ok()?;
-            contextual_template = staple_syntax::QuoteTemplate::Expression(Box::new(expression));
-            &contextual_template
-        } else {
-            &quote.template
-        };
-        let value = self.instantiate_quote(module, template, environment, mark)?;
-        let valid = match expected {
-            MetaType::SyntaxNode => !matches!(value, SyntaxValue::Items(_) | SyntaxValue::Raw(_)),
-            MetaType::Expr => value.to_expression().is_some(),
-            MetaType::Item => matches!(value, SyntaxValue::Item(_)),
-            MetaType::Visibility => matches!(value, SyntaxValue::Visibility(_)),
-            MetaType::Sequence(element) if **element == MetaType::Item => {
-                matches!(value, SyntaxValue::Item(_) | SyntaxValue::Items(_))
-            }
-            _ => false,
-        };
-        if !valid {
-            self.diagnostics.push(Diagnostic::new(
-                quote.contents.span.clone(),
-                format!(
-                    "quotation cannot be interpreted as {}",
-                    format_meta_type(expected)
-                ),
-            ));
-            return None;
-        }
-        let value = if matches!(expected, MetaType::Sequence(element) if **element == MetaType::Item)
-            && let SyntaxValue::Item(item) = value
-        {
-            SyntaxValue::Items(vec![*item])
-        } else {
-            value
-        };
-        Some(Value::Syntax(value))
-    }
-
-    fn instantiate_substituted_fragment(
-        &mut self,
-        module: ModuleId,
-        syntax: &Syntax,
-        expected: &MetaType,
-    ) -> Option<Value> {
-        let mark = self.next_mark;
-        self.next_mark += 1;
-        let value = match expected {
-            MetaType::TypeParameter | MetaType::TypeParameters | MetaType::Delimited(_, _) => {
-                return match_syntax_fragment(expected, syntax, &mut self.next_syntax_id);
-            }
-            MetaType::SyntaxNode => structural_syntax_value(syntax, &mut self.next_syntax_id)?,
-            MetaType::Expr => {
-                let mut expression =
-                    staple_syntax::parse_expression_fragment(syntax, &mut self.next_syntax_id)
-                        .ok()?;
-                alpha_rename_expression(&mut expression, &Marks::All(mark), &mut Vec::new());
-                SyntaxValue::from_expression(expression)
-            }
-            MetaType::Type | MetaType::ProductType | MetaType::UnstructuredType => {
-                let ty =
-                    staple_syntax::parse_type_fragment(syntax, false, &mut self.next_syntax_id)
-                        .ok()
-                        .filter(|ty| type_category_matches(expected, ty))?;
-                SyntaxValue::Type(ty)
-            }
-            MetaType::Pattern => {
-                let pattern =
-                    staple_syntax::parse_pattern_fragment(syntax, false, &mut self.next_syntax_id)
-                        .ok()?;
-                SyntaxValue::Pattern(pattern)
-            }
-            MetaType::Item => {
-                let mut item =
-                    staple_syntax::parse_item_fragment(syntax, &mut self.next_syntax_id).ok()?;
-                alpha_rename_item(&mut item, &Marks::All(mark));
-                SyntaxValue::Item(Box::new(item))
-            }
-            MetaType::Sequence(element) if **element == MetaType::Item => {
-                let mut items =
-                    staple_syntax::parse_item_list_fragment(syntax, &mut self.next_syntax_id)
-                        .ok()?;
-                for item in &mut items {
-                    alpha_rename_item(item, &Marks::All(mark));
-                }
-                SyntaxValue::Items(items)
-            }
-            _ => return None,
-        };
-        let mut value = value;
-        self.freshen_by_tokens(&mut value, module, mark);
-        Some(Value::Syntax(value))
-    }
-
-    fn substitute_raw_quote(
-        &mut self,
-        module: ModuleId,
-        contents: &Syntax,
-        environment: &Environment,
-    ) -> Option<Syntax> {
-        let mark = self.next_mark;
-        self.next_mark += 1;
-        let id = self.fresh_id();
-        let diagnostics = &mut self.diagnostics;
-        fill_quote(contents, module.0, mark, id, |name, output| {
-            let Some(value) = environment.get(name).map(EnvironmentBinding::get) else {
-                diagnostics.push(Diagnostic::new(
-                    contents.span.clone(),
-                    format!("unknown syntax splice `${name}`"),
-                ));
-                return Err(());
-            };
-            match value {
-                Value::Syntax(SyntaxValue::Items(items)) => {
-                    for item in items {
-                        let syntax = item_syntax(&item);
-                        append_syntax_tokens(output, syntax, root_hygiene(syntax));
-                    }
-                }
-                Value::Sequence(values) => {
-                    for value in values {
-                        let Value::Syntax(value) = value else {
-                            diagnostics.push(Diagnostic::new(
-                                contents.span.clone(),
-                                format!("splice `${name}` requires syntax elements"),
-                            ));
-                            return Err(());
-                        };
-                        let syntax = value.syntax().ok_or(())?;
-                        append_syntax_tokens(output, syntax, splice_hygiene(&value, syntax));
-                    }
-                }
-                Value::Separated {
-                    elements,
-                    separator,
-                    trailing,
-                } => {
-                    let Value::Syntax(separator) = separator.as_ref() else {
-                        unreachable!("a `Separated` separator is syntax")
-                    };
-                    let count = elements.len();
-                    for (index, value) in elements.into_iter().enumerate() {
-                        let Value::Syntax(value) = value else {
-                            diagnostics.push(Diagnostic::new(
-                                contents.span.clone(),
-                                format!("splice `${name}` requires syntax elements"),
-                            ));
-                            return Err(());
-                        };
-                        let syntax = value.syntax().ok_or(())?;
-                        append_syntax_tokens(output, syntax, splice_hygiene(&value, syntax));
-                        if index + 1 < count || trailing {
-                            append_separator_tokens(output, separator);
-                        }
-                    }
-                }
-                Value::Syntax(value) => {
-                    let Some(syntax) = value.syntax() else {
-                        diagnostics.push(Diagnostic::new(
-                            contents.span.clone(),
-                            format!("splice `${name}` contains an item sequence"),
-                        ));
-                        return Err(());
-                    };
-                    append_syntax_tokens(output, syntax, splice_hygiene(&value, syntax));
-                }
-                _ => {
-                    diagnostics.push(Diagnostic::new(
-                        contents.span.clone(),
-                        format!("splice `${name}` does not contain syntax"),
-                    ));
-                    return Err(());
-                }
-            }
-            Ok(())
-        })
-        .ok()
-    }
-
-    fn instantiate_type_quote(
-        &mut self,
-        module: ModuleId,
-        quote: &staple_syntax::QuoteExpression,
-        environment: &Environment,
-    ) -> Option<Value> {
-        let mark = self.next_mark;
-        self.next_mark += 1;
-        let mut ty =
-            staple_syntax::parse_type_template_fragment(&quote.contents, &mut self.next_syntax_id)
-                .map_err(|error| {
-                    self.diagnostics
-                        .push(Diagnostic::new(quote.contents.span.clone(), error.message));
-                })
-                .ok()?;
-        freshen_type(self, &mut ty, module, mark);
-        substitute_type(&mut ty, environment, &mut self.diagnostics)?;
-        Some(Value::Syntax(SyntaxValue::Type(ty)))
     }
 
     fn fresh_id(&mut self) -> SyntaxId {
@@ -10760,13 +6163,6 @@ fn macro_annotation_arity(annotation: &Type) -> usize {
     }
 }
 
-fn function_result_meta_type(mut annotation: &Type) -> Option<MetaType> {
-    while let Type::Function(function) = annotation {
-        annotation = &function.result;
-    }
-    meta_type(annotation).filter(quote_result_type)
-}
-
 fn meta_type(ty: &Type) -> Option<MetaType> {
     match ty {
         Type::Named(named) if named.namespace.is_none() => match named.name.as_str() {
@@ -11037,7 +6433,7 @@ fn meta_type_matches(expected: &MetaType, argument: &Expression) -> bool {
             })
         }
         MetaType::Visibility => matches!(argument, Expression::VisibilityArgument(_)),
-        MetaType::MacroCallMetadata | MetaType::ResourceDependency | MetaType::ProductTypeField => {
+        MetaType::MacroCallMetadata | MetaType::ProductTypeField => {
             false
         }
         MetaType::Syntax => true,
@@ -11068,7 +6464,6 @@ fn meta_type_matches(expected: &MetaType, argument: &Expression) -> bool {
         | MetaType::TypeBody
         | MetaType::UnstructuredItem
         | MetaType::SlottedProduct(_)
-        | MetaType::Nominal(_, _)
         | MetaType::Optional(_)
         | MetaType::Sequence(_) => false,
         MetaType::Comma => matches_single_token(argument.syntax(), staple_syntax::TokenKind::Comma),
@@ -11108,7 +6503,7 @@ fn delimiter_argument_value(
         DelimitedMetaContents::Slotted(elements) if elements.as_slice() == [MetaType::Syntax] => {
             Some(DelimitedValueContents::Slotted(vec![(
                 None,
-                Value::Syntax(SyntaxValue::Raw(syntax_slice(syntax, first + 1, last))),
+                MatchedValue::Syntax(SyntaxValue::Raw(syntax_slice(syntax, first + 1, last))),
             )]))
         }
         DelimitedMetaContents::Slotted(elements) => {
@@ -11126,9 +6521,8 @@ fn delimiter_argument_value(
         DelimitedMetaContents::Separated { element, separator } => {
             match_separated_contents(syntax, first + 1, last, element, separator, next_syntax_id)
                 .map(
-                    |(elements, separator, trailing)| DelimitedValueContents::Separated {
+                    |(elements, _, trailing)| DelimitedValueContents::Separated {
                         elements,
-                        separator: Box::new(separator),
                         trailing,
                     },
                 )
@@ -11179,7 +6573,7 @@ fn match_separated_contents(
     element: &MetaType,
     separator: &MetaType,
     next_syntax_id: &mut usize,
-) -> Option<(Vec<Value>, Value, bool)> {
+) -> Option<(Vec<MatchedValue>, MatchedValue, bool)> {
     let modifier_prefixed = matches!(element, MetaType::SlottedProduct(elements) if matches!(elements.first(), Some(MetaType::Sequence(element)) if **element == MetaType::Modifier));
     if !modifier_prefixed {
         cursor = skip_trivia(parent.tokens(), cursor, end);
@@ -11219,7 +6613,7 @@ fn match_before_separator(
     element: &MetaType,
     separator: &MetaType,
     next_syntax_id: &mut usize,
-) -> Option<(Value, Option<usize>)> {
+) -> Option<(MatchedValue, Option<usize>)> {
     let mut search = cursor;
     loop {
         let separator_at = find_top_level_separator(parent.tokens(), search, end, separator);
@@ -11237,9 +6631,9 @@ fn match_before_separator(
     }
 }
 
-fn constructed_separator(separator: &MetaType) -> Option<Value> {
+fn constructed_separator(separator: &MetaType) -> Option<MatchedValue> {
     match separator {
-        MetaType::Comma => Some(Value::Syntax(SyntaxValue::Comma(Syntax::compiler()))),
+        MetaType::Comma => Some(MatchedValue::Syntax(SyntaxValue::Comma(Syntax::compiler()))),
         _ => None,
     }
 }
@@ -11295,7 +6689,7 @@ fn match_product_contents(
     end: usize,
     expected: &[MetaType],
     next_syntax_id: &mut usize,
-) -> Option<Vec<(Option<String>, Value)>> {
+) -> Option<Vec<(Option<String>, MatchedValue)>> {
     let checkpoint = *next_syntax_id;
     let mut values = Vec::with_capacity(expected.len());
     for (index, element) in expected.iter().enumerate() {
@@ -11334,7 +6728,7 @@ fn match_slotted_contents(
     end: usize,
     expected: &[MetaType],
     next_syntax_id: &mut usize,
-) -> Option<Vec<(Option<String>, Value)>> {
+) -> Option<Vec<(Option<String>, MatchedValue)>> {
     let Some((first, rest)) = expected.split_first() else {
         return (skip_trivia(parent.tokens(), cursor, end) == end).then(Vec::new);
     };
@@ -11351,14 +6745,13 @@ fn match_slotted_contents(
             let checkpoint = *next_syntax_id;
             if let Some(mut values) =
                 match_slotted_contents(parent, doc_end, end, expected, next_syntax_id)
-                && let Some((_, Value::Sequence(sequence))) = values.first_mut()
+                && let Some((_, MatchedValue::Sequence(sequence))) = values.first_mut()
             {
                 for doc in docs.into_iter().rev() {
                     sequence.insert(
                         0,
-                        Value::Syntax(SyntaxValue::Modifier(OpaqueModifier {
+                        MatchedValue::Syntax(SyntaxValue::Modifier(OpaqueModifier {
                             invocation: doc,
-                            enclosing: None,
                         })),
                     );
                 }
@@ -11371,7 +6764,7 @@ fn match_slotted_contents(
         let checkpoint = *next_syntax_id;
         if let Some(mut values) = match_slotted_contents(parent, cursor, end, rest, next_syntax_id)
         {
-            values.insert(0, (None, Value::Sequence(SequenceValue::default())));
+            values.insert(0, (None, MatchedValue::Sequence(Vec::new())));
             return Some(values);
         }
         *next_syntax_id = checkpoint;
@@ -11381,7 +6774,7 @@ fn match_slotted_contents(
             if let Some(value) = match_syntax_fragment(element, &fragment, next_syntax_id)
                 && let Some(mut values) =
                     match_slotted_contents(parent, candidate_end, end, expected, next_syntax_id)
-                && let Some((_, Value::Sequence(sequence))) = values.first_mut()
+                && let Some((_, MatchedValue::Sequence(sequence))) = values.first_mut()
             {
                 sequence.insert(0, value);
                 return Some(values);
@@ -11398,10 +6791,7 @@ fn match_slotted_contents(
                 0,
                 (
                     None,
-                    Value::Nominal(
-                        "None".to_owned(),
-                        Box::new(Value::Product(Vec::new().into(), false)),
-                    ),
+                    MatchedValue::Structured,
                 ),
             );
             return Some(values);
@@ -11429,16 +6819,15 @@ fn match_sequence_contents(
     end: usize,
     expected: &MetaType,
     next_syntax_id: &mut usize,
-) -> Option<Vec<Value>> {
+) -> Option<Vec<MatchedValue>> {
     let mut values = Vec::new();
     loop {
         if *expected == MetaType::Modifier
             && let Some((docs, doc_end)) = leading_doc_modifiers(parent, cursor, end)
         {
             for doc in docs {
-                values.push(Value::Syntax(SyntaxValue::Modifier(OpaqueModifier {
+                values.push(MatchedValue::Syntax(SyntaxValue::Modifier(OpaqueModifier {
                     invocation: doc,
-                    enclosing: None,
                 })));
             }
             cursor = doc_end;
@@ -11509,12 +6898,11 @@ fn match_syntax_fragment(
     expected: &MetaType,
     syntax: &Syntax,
     next_syntax_id: &mut usize,
-) -> Option<Value> {
+) -> Option<MatchedValue> {
     match expected {
         MetaType::SlottedProduct(elements) => {
-            let values =
-                match_slotted_contents(syntax, 0, syntax.tokens().len(), elements, next_syntax_id)?;
-            return Some(Value::Product(values.into(), true));
+            match_slotted_contents(syntax, 0, syntax.tokens().len(), elements, next_syntax_id)?;
+            return Some(MatchedValue::Structured);
         }
         MetaType::Product(elements) => {
             let tokens = syntax.tokens();
@@ -11526,25 +6914,21 @@ fn match_syntax_fragment(
             {
                 return None;
             }
-            let values = match_product_contents(syntax, first + 1, last, elements, next_syntax_id)?;
-            return Some(Value::Product(values.into(), false));
+            match_product_contents(syntax, first + 1, last, elements, next_syntax_id)?;
+            return Some(MatchedValue::Structured);
         }
         MetaType::Optional(element) => {
             let empty = syntax.tokens().iter().all(|token| token.kind.is_trivia());
             return if empty {
-                Some(Value::Nominal(
-                    "None".to_owned(),
-                    Box::new(Value::Product(Vec::new().into(), false)),
-                ))
+                Some(MatchedValue::Structured)
             } else {
-                match_syntax_fragment(element, syntax, next_syntax_id)
-                    .map(|value| Value::Nominal("Some".to_owned(), Box::new(value)))
+                match_syntax_fragment(element, syntax, next_syntax_id).map(|_| MatchedValue::Structured)
             };
         }
         MetaType::Sequence(element) => {
             let values =
                 match_sequence_contents(syntax, 0, syntax.tokens().len(), element, next_syntax_id)?;
-            return Some(Value::Sequence(values.into()));
+            return Some(MatchedValue::Sequence(values.into()));
         }
         MetaType::TypeParameter | MetaType::TypeParameters => {
             let (value, consumed) =
@@ -11554,15 +6938,15 @@ fn match_syntax_fragment(
             .then_some(value);
         }
         MetaType::TypeBody => {
-            let body = staple_syntax::parse_type_body_fragment(syntax, next_syntax_id).ok()?;
-            return Some(type_body_value(&body));
+            staple_syntax::parse_type_body_fragment(syntax, next_syntax_id).ok()?;
+            return Some(MatchedValue::Structured);
         }
         MetaType::Delimited(_, _) => {
-            return delimiter_argument_value(expected, syntax, next_syntax_id).map(Value::Syntax);
+            return delimiter_argument_value(expected, syntax, next_syntax_id).map(MatchedValue::Syntax);
         }
         _ => {}
     }
-    match_syntax_leaf(expected, syntax, next_syntax_id).map(Value::Syntax)
+    match_syntax_leaf(expected, syntax, next_syntax_id).map(MatchedValue::Syntax)
 }
 
 /// Matches `syntax` against a category that is one fragment, not a product,
@@ -11678,7 +7062,6 @@ fn match_syntax_leaf(
             }
             SyntaxValue::Modifier(OpaqueModifier {
                 invocation,
-                enclosing: None,
             })
         }
         MetaType::Visibility => {
@@ -11694,16 +7077,14 @@ fn match_syntax_leaf(
         MetaType::SlottedProduct(_)
         | MetaType::Product(_)
         | MetaType::Optional(_)
-        | MetaType::Nominal(_, _)
         | MetaType::Sequence(_)
         | MetaType::Delimited(_, _) => unreachable!("structured syntax is matched as a whole"),
         MetaType::TypeBody | MetaType::TypeParameter | MetaType::TypeParameters => {
             unreachable!("declaration syntax is matched before expression parsing")
         }
         MetaType::MacroCallMetadata => unreachable!(),
-        // Only built from a declaration's clause or a product type's fields;
-        // they have no syntax to parse.
-        MetaType::ResourceDependency | MetaType::ProductTypeField => return None,
+        // Only built from a product type's fields; it has no syntax to parse.
+        MetaType::ProductTypeField => return None,
     };
     Some(syntax_value)
 }
@@ -11715,68 +7096,6 @@ fn type_category_matches(expected: &MetaType, ty: &Type) -> bool {
         MetaType::UnstructuredType => !is_structured_product_type(ty),
         _ => true,
     }
-}
-
-/// The `Sequence<ProductTypeField>` exposed by a structured product type.
-fn product_type_fields_value(product: &staple_syntax::ProductType) -> Value {
-    let fields = product
-        .elements
-        .iter()
-        .map(|element| {
-            let name = match &element.name {
-                Some(name) => {
-                    let mut syntax = element.syntax.clone();
-                    if let Some(index) = syntax.tokens().iter().position(|token| {
-                        token.kind == staple_syntax::TokenKind::Identifier && &token.text == name
-                    }) {
-                        let start = syntax.token_range.start + index;
-                        syntax.token_range = start..start + 1;
-                    }
-                    Value::Nominal(
-                        "Some".to_owned(),
-                        Box::new(Value::Syntax(SyntaxValue::Ident(
-                            staple_syntax::NameExpression {
-                                syntax,
-                                name: name.clone(),
-                            },
-                        ))),
-                    )
-                }
-                None => Value::Nominal(
-                    "None".to_owned(),
-                    Box::new(Value::Product(Vec::new().into(), false)),
-                ),
-            };
-            let default = match &element.default {
-                Some(default) => Value::Nominal(
-                    "Some".to_owned(),
-                    Box::new(Value::Syntax(SyntaxValue::from_expression(
-                        default.as_ref().clone(),
-                    ))),
-                ),
-                None => Value::Nominal(
-                    "None".to_owned(),
-                    Box::new(Value::Product(Vec::new().into(), false)),
-                ),
-            };
-            Value::Nominal(
-                "ProductTypeField".to_owned(),
-                Box::new(Value::Product(
-                    vec![
-                        (Some("name".to_owned()), name),
-                        (
-                            Some("field_type".to_owned()),
-                            Value::Syntax(SyntaxValue::Type(element.ty.clone())),
-                        ),
-                        (Some("default".to_owned()), default),
-                    ]
-                    .into(),
-                    false,
-                )),
-            )
-        })
-        .collect::<Vec<_>>();
-    Value::Sequence(fields.into())
 }
 
 fn structural_syntax_value(syntax: &Syntax, next_syntax_id: &mut usize) -> Option<SyntaxValue> {
@@ -11870,7 +7189,6 @@ fn match_macro_arguments(
     if definition.parameters.first() == Some(&MetaType::MacroCallMetadata) {
         matched.push(MacroArgument::Metadata(call_metadata.cloned().unwrap_or(
             MacroCallMetadata {
-                syntax: Syntax::compiler(),
                 modifiers: Vec::new(),
                 visibility: private_visibility(),
             },
@@ -12038,34 +7356,6 @@ fn modifier_argument_meta_type(declared: &MetaType) -> Option<&MetaType> {
     }
 }
 
-/// A modifier's explicit argument as the macro receives it: the whole
-/// parenthesized group, as for any `Parenthesized<X>` parameter, holding the
-/// contents parsed as the declared type.
-fn modifier_argument_group(contents: Value, argument: &ModifierArgument, ids: &mut usize) -> Value {
-    let contents = match contents {
-        Value::Separated {
-            elements,
-            separator,
-            trailing,
-        } => DelimitedValueContents::Separated {
-            elements,
-            separator,
-            trailing,
-        },
-        value => DelimitedValueContents::Slotted(vec![(None, value)]),
-    };
-    let expression = staple_syntax::parse_expression_fragment(&argument.syntax, ids)
-        .ok()
-        .map(Box::new);
-    Value::Syntax(SyntaxValue::Delimited(DelimitedSyntaxValue {
-        kind: DelimiterKind::Parenthesized,
-        syntax: argument.syntax.clone(),
-        contents,
-        generated: Vec::new(),
-        expression,
-    }))
-}
-
 fn modifier_argument_matches(expected: &MetaType, argument: &ModifierArgument) -> bool {
     parse_modifier_argument_value(expected, argument, &mut 0).is_some()
 }
@@ -12089,17 +7379,17 @@ fn parse_modifier_argument_value(
     expected: &MetaType,
     argument: &ModifierArgument,
     ids: &mut usize,
-) -> Option<Value> {
+) -> Option<MatchedValue> {
     match expected {
         MetaType::Type | MetaType::ProductType | MetaType::UnstructuredType => {
             staple_syntax::parse_type_fragment(&argument.syntax, true, ids)
                 .ok()
                 .filter(|value| type_category_matches(expected, value))
-                .map(|value| Value::Syntax(SyntaxValue::Type(value)))
+                .map(|value| MatchedValue::Syntax(SyntaxValue::Type(value)))
         }
         MetaType::Pattern => staple_syntax::parse_pattern_fragment(&argument.syntax, true, ids)
             .ok()
-            .map(|value| Value::Syntax(SyntaxValue::Pattern(value))),
+            .map(|value| MatchedValue::Syntax(SyntaxValue::Pattern(value))),
         MetaType::Modifier => {
             let tokens = argument.syntax.tokens();
             let first = tokens.iter().position(|token| !token.kind.is_trivia())?;
@@ -12116,26 +7406,15 @@ fn parse_modifier_argument_value(
             else {
                 return None;
             };
-            let DelimitedValueContents::Separated {
-                elements,
-                separator,
-                trailing,
-            } = value.contents
-            else {
-                return None;
-            };
-            Some(Value::Separated {
-                elements,
-                separator,
-                trailing,
-            })
+            matches!(value.contents, DelimitedValueContents::Separated { .. })
+                .then_some(MatchedValue::Structured)
         }
         _ if valid_modifier_argument(expected) => argument
             .expression
             .as_ref()
             .filter(|expression| meta_type_matches(expected, expression))
             .map(|expression| {
-                Value::Syntax(SyntaxValue::from_expression(
+                MatchedValue::Syntax(SyntaxValue::from_expression(
                     meta_argument_expression(expected, expression).clone(),
                 ))
             }),
@@ -12358,7 +7637,6 @@ fn format_meta_signature(parameters: &[MetaType]) -> String {
             MetaType::TypeBody => "TypeBody".to_owned(),
             MetaType::TypeParameter => "TypeParameter".to_owned(),
             MetaType::TypeParameters => "TypeParameters".to_owned(),
-            MetaType::ResourceDependency => "ResourceDependency".to_owned(),
             MetaType::UnstructuredItem => "UnstructuredItem".to_owned(),
             MetaType::Visibility => "Visibility".to_owned(),
             MetaType::MacroCallMetadata => "MacroCallMetadata".to_owned(),
@@ -12368,7 +7646,6 @@ fn format_meta_signature(parameters: &[MetaType]) -> String {
             MetaType::SlottedProduct(_)
             | MetaType::Product(_)
             | MetaType::Optional(_)
-            | MetaType::Nominal(_, _)
             | MetaType::Sequence(_) => format_meta_type(parameter),
             MetaType::Delimited(_, _) => format_meta_type(parameter),
         })
@@ -12469,7 +7746,6 @@ pub(crate) fn format_meta_type(meta: &MetaType) -> String {
         MetaType::TypeBody => "TypeBody".to_owned(),
         MetaType::TypeParameter => "TypeParameter".to_owned(),
         MetaType::TypeParameters => "TypeParameters".to_owned(),
-        MetaType::ResourceDependency => "ResourceDependency".to_owned(),
         MetaType::UnstructuredItem => "UnstructuredItem".to_owned(),
         MetaType::Visibility => "Visibility".to_owned(),
         MetaType::MacroCallMetadata => "MacroCallMetadata".to_owned(),
@@ -12480,18 +7756,6 @@ pub(crate) fn format_meta_type(meta: &MetaType) -> String {
         MetaType::Product(elements) => format_meta_elements(elements, ", "),
         MetaType::Optional(element) => format!("Option<{}>", format_meta_type(element)),
         MetaType::Sequence(element) => format!("Sequence<{}>", format_meta_type(element)),
-        MetaType::Nominal(name, arguments) => {
-            let arguments = arguments
-                .iter()
-                .map(format_meta_type)
-                .collect::<Vec<_>>()
-                .join(", ");
-            if arguments.is_empty() {
-                name.clone()
-            } else {
-                format!("{name}<{arguments}>")
-            }
-        }
         MetaType::Delimited(kind, contents) => {
             let name = match kind {
                 DelimiterKind::Parenthesized => "Parenthesized",
@@ -12530,106 +7794,6 @@ fn format_meta_elements(elements: &[MetaType], separator: &str) -> String {
     )
 }
 
-fn compile_type(ty: &Type) -> CompileType {
-    // A bare product is a value type even when every element is a syntax
-    // category: `(Expr; Expr)` is a slotted value, not one macro parameter
-    // shape. Macro signatures read product shapes through `meta_type`
-    // directly, so they are unaffected.
-    if let Some(meta) = meta_type(ty)
-        && !matches!(ty, Type::Product(_))
-    {
-        return CompileType::Meta(meta);
-    }
-    match ty {
-        Type::Named(named) => match named.name.as_str() {
-            "Never" => CompileType::Never,
-            "String" => CompileType::String,
-            "Integer" | "I8" | "I16" | "I32" | "I64" | "ISize" | "U8" | "U16" | "U32" | "U64"
-            | "USize" => CompileType::Integer,
-            "Float" | "F32" | "F64" => CompileType::Float,
-            "Bool" => CompileType::Bool,
-            "ParseStream" => CompileType::Stream,
-            name => CompileType::Named(name.to_owned()),
-        },
-        Type::NumberLiteral(_) => CompileType::Integer,
-        Type::StringLiteral(_) => CompileType::String,
-        Type::Inferred(_) | Type::Splice(_) => CompileType::Unknown,
-        Type::Forall(_) => CompileType::Error,
-        Type::Product(product) => {
-            let elements = product
-                .elements
-                .iter()
-                .map(|element| compile_type(&element.ty))
-                .collect();
-            if product.slotted {
-                CompileType::SlottedProduct(elements)
-            } else {
-                CompileType::Product(elements)
-            }
-        }
-        Type::Function(function) => CompileType::Function(
-            Box::new(compile_type(&function.parameter)),
-            Box::new(compile_type(&function.result)),
-        ),
-        Type::Application(application) => {
-            // `Result<T, E>` is `Ok<T> | E`, whose two sides are tracked apart.
-            if let Type::Application(inner) = application.callee.as_ref()
-                && let Type::Named(head) = inner.callee.as_ref()
-                && head.namespace.is_none()
-                && head.name == "Result"
-            {
-                return CompileType::Result(
-                    Box::new(compile_type(unwrap_singleton_product(&inner.argument))),
-                    Box::new(compile_type(unwrap_singleton_product(
-                        &application.argument,
-                    ))),
-                );
-            }
-            CompileType::Written(Box::new(ty.clone()))
-        }
-        Type::Sum(_) | Type::EffectApplication(_) | Type::Array(_) => {
-            CompileType::Written(Box::new(ty.clone()))
-        }
-    }
-}
-
-fn compile_pattern_annotation(pattern: &Pattern) -> Option<CompileType> {
-    match pattern {
-        Pattern::Binding(binding) if !matches!(binding.ty, Type::Inferred(_)) => {
-            Some(compile_type(&binding.ty))
-        }
-        Pattern::Wildcard(wildcard) if !matches!(wildcard.ty, Type::Inferred(_)) => {
-            Some(compile_type(&wildcard.ty))
-        }
-        Pattern::At(at) if !matches!(at.binding.ty, Type::Inferred(_)) => {
-            Some(compile_type(&at.binding.ty))
-        }
-        Pattern::At(at) => compile_pattern_annotation(&at.pattern),
-        Pattern::Product(product) => Some(if product.slotted {
-            CompileType::SlottedProduct(
-                product
-                    .elements
-                    .iter()
-                    .map(|element| {
-                        compile_pattern_annotation(element).unwrap_or(CompileType::Unknown)
-                    })
-                    .collect(),
-            )
-        } else {
-            CompileType::Product(
-                product
-                    .elements
-                    .iter()
-                    .map(|element| {
-                        compile_pattern_annotation(element).unwrap_or(CompileType::Unknown)
-                    })
-                    .collect(),
-            )
-        }),
-        _ => None,
-    }
-}
-
 /// A compile-time binding's declared type: its annotation, or for a
 /// value-defined function its parameter patterns' types, effect lower bounds,
 /// and innermost `T :: …` result ascription.
@@ -12662,130 +7826,6 @@ pub(crate) fn function_value_signature(expression: &Expression) -> Option<Type> 
     }))
 }
 
-fn helper_compile_type(binding: &Binding) -> CompileType {
-    binding_signature(binding)
-        .as_ref()
-        .map(compile_type)
-        .or_else(|| binding.value.as_ref().and_then(infer_compile_function_type))
-        .unwrap_or(CompileType::Unknown)
-}
-
-fn infer_compile_function_type(expression: &Expression) -> Option<CompileType> {
-    let Expression::Function(function) = expression else {
-        return None;
-    };
-    let parameter = compile_pattern_annotation(&function.pattern).unwrap_or(CompileType::Unknown);
-    let result = infer_compile_function_type(&function.body).unwrap_or(CompileType::Unknown);
-    Some(CompileType::Function(Box::new(parameter), Box::new(result)))
-}
-
-fn compile_builtin_name_type(name: &str) -> Option<CompileType> {
-    Some(match name {
-        "Private" | "Package" | "Public" | "PublicReprPackage" | "PublicRepr" => {
-            CompileType::Meta(MetaType::Visibility)
-        }
-        "Comma" => CompileType::Meta(MetaType::Comma),
-        "Equals" => CompileType::Meta(MetaType::Equals),
-        "FatArrow" => CompileType::Meta(MetaType::FatArrow),
-        "True" | "False" => CompileType::Bool,
-        "None" => CompileType::Named("None".to_owned()),
-        name if name.chars().next().is_some_and(char::is_uppercase) => {
-            CompileType::Named(name.to_owned())
-        }
-        _ => return None,
-    })
-}
-
-fn compile_constructor_type(name: &str, argument: CompileType) -> CompileType {
-    match name {
-        "Ident" => CompileType::Meta(MetaType::Ident(None)),
-        "CallExpr" => CompileType::Meta(MetaType::CallExpr),
-        "CharExpr" => CompileType::Meta(MetaType::CharExpr),
-        "StringExpr" => CompileType::Meta(MetaType::StringExpr),
-        "BindingPattern" => CompileType::Meta(MetaType::BindingPattern),
-        "NominalPattern" => CompileType::Meta(MetaType::NominalPattern),
-        "ModifierCall" => CompileType::Meta(MetaType::ModifierCall),
-        "UnstructuredModifier" => CompileType::Meta(MetaType::UnstructuredModifier),
-        "ModifiedItem" => CompileType::Meta(MetaType::ModifiedItem),
-        "TypeDeclarationItem" => CompileType::Meta(MetaType::TypeDeclarationItem),
-        "TypeBody" => CompileType::Meta(MetaType::TypeBody),
-        "TypeParameter" => CompileType::Meta(MetaType::TypeParameter),
-        "TypeParameters" => CompileType::Meta(MetaType::TypeParameters),
-        "ResourceDependency" => CompileType::Meta(MetaType::ResourceDependency),
-        "ProductTypeField" => CompileType::Meta(MetaType::ProductTypeField),
-        "UnstructuredItem" => CompileType::Meta(MetaType::UnstructuredItem),
-        "Parenthesized" => CompileType::Meta(MetaType::Delimited(
-            DelimiterKind::Parenthesized,
-            compile_delimited_contents(&argument),
-        )),
-        "Bracketed" => CompileType::Meta(MetaType::Delimited(
-            DelimiterKind::Bracketed,
-            compile_delimited_contents(&argument),
-        )),
-        "Angled" => CompileType::Meta(MetaType::Delimited(
-            DelimiterKind::Angled,
-            compile_delimited_contents(&argument),
-        )),
-        "Braced" => CompileType::Meta(MetaType::Delimited(
-            DelimiterKind::Braced,
-            compile_delimited_contents(&argument),
-        )),
-        "Sequence" => match argument {
-            CompileType::Product(elements) if elements.is_empty() => {
-                CompileType::Meta(MetaType::Sequence(Box::new(MetaType::SyntaxNode)))
-            }
-            CompileType::Product(mut elements) if !elements.is_empty() => {
-                let element = elements.remove(0);
-                let meta = compile_type_as_meta(&element).unwrap_or(MetaType::SyntaxNode);
-                CompileType::Meta(MetaType::Sequence(Box::new(meta)))
-            }
-            _ => CompileType::Meta(MetaType::Sequence(Box::new(MetaType::SyntaxNode))),
-        },
-        "Some" => match compile_type_as_meta(&argument) {
-            Some(meta) => CompileType::Meta(MetaType::Optional(Box::new(meta))),
-            None => CompileType::Named("Option".to_owned()),
-        },
-        "None" => CompileType::Named("Option".to_owned()),
-        "Ok" => CompileType::Result(
-            Box::new(match argument {
-                CompileType::Product(mut elements) if elements.len() == 1 => elements.remove(0),
-                other => other,
-            }),
-            Box::new(CompileType::Unknown),
-        ),
-        "True" | "False" => CompileType::Bool,
-        _ => CompileType::Named(name.to_owned()),
-    }
-}
-
-fn compile_delimited_contents(argument: &CompileType) -> DelimitedMetaContents {
-    match argument {
-        CompileType::Product(elements) | CompileType::SlottedProduct(elements) => {
-            DelimitedMetaContents::Slotted(
-                elements
-                    .iter()
-                    .map(|element| compile_type_as_meta(element).unwrap_or(MetaType::SyntaxNode))
-                    .collect(),
-            )
-        }
-        _ => DelimitedMetaContents::Slotted(vec![
-            compile_type_as_meta(argument).unwrap_or(MetaType::SyntaxNode),
-        ]),
-    }
-}
-
-fn compile_type_as_meta(ty: &CompileType) -> Option<MetaType> {
-    match ty {
-        CompileType::Meta(meta) => Some(meta.clone()),
-        CompileType::Product(elements) | CompileType::SlottedProduct(elements) => elements
-            .iter()
-            .map(compile_type_as_meta)
-            .collect::<Option<Vec<_>>>()
-            .map(MetaType::SlottedProduct),
-        _ => None,
-    }
-}
-
 /// The diagnostic for a `parse_quote` whose syntax type nothing determines.
 /// The type checker reports the same text for compiled macro code.
 pub(crate) const NO_PARSE_QUOTE_CONTEXT: &str = "`parse_quote` requires a contextual syntax type; annotate the binding, use `T :: expression`, or declare the macro's result type";
@@ -12793,1204 +7833,6 @@ pub(crate) const NO_PARSE_QUOTE_CONTEXT: &str = "`parse_quote` requires a contex
 /// The diagnostic for a `Parse.parse` or `Parse.parse_all` with no target type.
 /// The type checker reports the same text for compiled macro code.
 pub(crate) const NO_PARSE_TARGET: &str = "`Parse.parse` requires a contextual `Result<T, ParseError>` type or an explicit type argument";
-
-fn compile_types_compatible(actual: &CompileType, expected: &CompileType) -> bool {
-    if let (CompileType::Result(ao, ae), CompileType::Result(eo, ee)) = (actual, expected) {
-        return compile_types_compatible(ao, eo) && compile_types_compatible(ae, ee);
-    }
-    if matches!(
-        actual,
-        CompileType::Error | CompileType::Unknown | CompileType::Never
-    ) || matches!(expected, CompileType::Error | CompileType::Unknown)
-        || compile_type_contains_unknown(actual)
-        || compile_type_contains_unknown(expected)
-    {
-        return true;
-    }
-    if format_compile_type(actual) == format_compile_type(expected) {
-        return true;
-    }
-    // The same slotted product may be represented as a value type or as a
-    // syntax shape, depending on where the annotation came from.
-    if let (Some(actual), Some(expected)) = (
-        compile_function_slots(actual),
-        compile_function_slots(expected),
-    ) {
-        return actual.len() == expected.len()
-            && actual
-                .iter()
-                .zip(&expected)
-                .all(|(a, e)| compile_types_compatible(a, e));
-    }
-    match (actual, expected) {
-        (CompileType::Meta(actual), CompileType::Meta(expected)) => {
-            actual == expected
-                || unslotted_meta_type(actual) == unslotted_meta_type(expected)
-                || matches!((actual, expected), (MetaType::Sequence(actual), MetaType::Sequence(expected))
-                    if **actual == MetaType::SyntaxNode || **expected == MetaType::SyntaxNode || actual == expected)
-                || *expected == MetaType::SyntaxNode
-                || (*expected == MetaType::Expr && actual.is_expression())
-                || (*expected == MetaType::Modifier
-                    && matches!(
-                        actual,
-                        MetaType::ModifierCall | MetaType::UnstructuredModifier
-                    ))
-                || (*expected == MetaType::Item
-                    && matches!(
-                        actual,
-                        MetaType::ModifiedItem
-                            | MetaType::TypeDeclarationItem
-                            | MetaType::UnstructuredItem
-                    ))
-                || (*expected == MetaType::Pattern
-                    && matches!(actual, MetaType::BindingPattern | MetaType::NominalPattern))
-                || matches!((actual, expected), (MetaType::Optional(actual), MetaType::Optional(expected))
-                if compile_types_compatible(
-                    &CompileType::Meta(actual.as_ref().clone()),
-                    &CompileType::Meta(expected.as_ref().clone()),
-                ))
-        }
-        // `None`, or a `Some` whose payload is not syntax, is still an `Option`.
-        (CompileType::Named(actual), CompileType::Meta(MetaType::Optional(_))) => {
-            matches!(actual.as_str(), "Option" | "None" | "Some")
-        }
-        (CompileType::Product(actual), CompileType::Product(expected)) => {
-            actual.len() == expected.len()
-                && actual
-                    .iter()
-                    .zip(expected)
-                    .all(|(a, e)| compile_types_compatible(a, e))
-        }
-        (CompileType::Function(ap, ar), CompileType::Function(ep, er)) => {
-            compile_types_compatible(ap, ep) && compile_types_compatible(ar, er)
-        }
-        // An empty `Sequence ()` is a sequence of whatever the annotation says.
-        (CompileType::Meta(MetaType::Sequence(element)), CompileType::Written(expected))
-            if **element == MetaType::SyntaxNode =>
-        {
-            let written = expected.to_string();
-            written.split('<').next().unwrap_or(&written).trim() == "Sequence"
-        }
-        (CompileType::Named(actual), CompileType::Written(expected)) => {
-            let written = expected.to_string();
-            let head = written.split('<').next().unwrap_or(&written).trim();
-            actual == head || (matches!(actual.as_str(), "None" | "Some") && head == "Option")
-        }
-        (CompileType::Named(actual), CompileType::Named(expected)) => {
-            // A compile-time value does not record its type arguments, so a
-            // bare generic type matches any application of it, and an
-            // alternative of a sum matches the sum. Two written applications
-            // still have to agree.
-            let head = expected.split('<').next().unwrap_or(expected);
-            actual == expected
-                || actual == head
-                || (matches!(actual.as_str(), "None" | "Some") && head == "Option")
-        }
-        _ => actual == expected,
-    }
-}
-
-/// Compile-time product values don't record whether they are slotted, so a
-/// constructed value is compared against its declared shape with slotted and
-/// comma-separated products treated alike.
-fn unslotted_meta_type(meta: &MetaType) -> MetaType {
-    let elements = |elements: &[MetaType]| elements.iter().map(unslotted_meta_type).collect();
-    match meta {
-        MetaType::SlottedProduct(values) | MetaType::Product(values) => {
-            MetaType::Product(elements(values))
-        }
-        MetaType::Optional(element) => MetaType::Optional(Box::new(unslotted_meta_type(element))),
-        MetaType::Sequence(element) => MetaType::Sequence(Box::new(unslotted_meta_type(element))),
-        MetaType::Delimited(kind, contents) => MetaType::Delimited(
-            *kind,
-            match contents {
-                DelimitedMetaContents::Slotted(values) | DelimitedMetaContents::Product(values) => {
-                    DelimitedMetaContents::Product(elements(values))
-                }
-                DelimitedMetaContents::Sequence(element) => {
-                    DelimitedMetaContents::Sequence(Box::new(unslotted_meta_type(element)))
-                }
-                DelimitedMetaContents::Separated { element, separator } => {
-                    DelimitedMetaContents::Separated {
-                        element: Box::new(unslotted_meta_type(element)),
-                        separator: Box::new(unslotted_meta_type(separator)),
-                    }
-                }
-            },
-        ),
-        meta => meta.clone(),
-    }
-}
-
-fn compile_type_contains_unknown(ty: &CompileType) -> bool {
-    match ty {
-        CompileType::Unknown => true,
-        CompileType::Product(elements) | CompileType::SlottedProduct(elements) => {
-            elements.iter().any(compile_type_contains_unknown)
-        }
-        CompileType::Function(parameter, result) => {
-            compile_type_contains_unknown(parameter) || compile_type_contains_unknown(result)
-        }
-        CompileType::Result(ok, err) => {
-            compile_type_contains_unknown(ok) || compile_type_contains_unknown(err)
-        }
-        _ => false,
-    }
-}
-
-fn join_compile_types(left: CompileType, right: CompileType) -> CompileType {
-    if left == CompileType::Never {
-        return right;
-    }
-    if right == CompileType::Never {
-        return left;
-    }
-    if left == CompileType::Error || right == CompileType::Error {
-        return CompileType::Error;
-    }
-    if compile_types_compatible(&left, &right) {
-        left
-    } else {
-        CompileType::Unknown
-    }
-}
-
-fn format_compile_type(ty: &CompileType) -> String {
-    match ty {
-        CompileType::Error => "<error>".to_owned(),
-        CompileType::Unknown => "_".to_owned(),
-        CompileType::Never => "Never".to_owned(),
-        CompileType::String => "String".to_owned(),
-        CompileType::Integer => "Integer".to_owned(),
-        CompileType::Float => "Float".to_owned(),
-        CompileType::Bool => "Bool".to_owned(),
-        CompileType::Named(name) => name.clone(),
-        CompileType::Meta(meta) => format_meta_type(meta),
-        CompileType::Stream => "ParseStream".to_owned(),
-        CompileType::Written(ty) => ty.to_string(),
-        CompileType::Result(ok, err) => {
-            let argument = |ty: &CompileType| {
-                let text = format_compile_type(ty);
-                if text.contains(' ') && !text.starts_with('(') {
-                    format!("({text})")
-                } else {
-                    text
-                }
-            };
-            format!("Result {} {}", argument(ok), argument(err))
-        }
-        CompileType::Product(elements) => format!(
-            "({})",
-            elements
-                .iter()
-                .map(format_compile_type)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        CompileType::SlottedProduct(elements) => format!(
-            "({})",
-            elements
-                .iter()
-                .map(format_compile_type)
-                .collect::<Vec<_>>()
-                .join("; ")
-        ),
-        CompileType::Function(parameter, result) => format!(
-            "{} -> {}",
-            format_compile_type(parameter),
-            format_compile_type(result)
-        ),
-    }
-}
-
-fn accessor_name(accessor: &Accessor) -> String {
-    match accessor {
-        Accessor::Name(name) | Accessor::Index(name) | Accessor::Method(name) => name.clone(),
-        Accessor::Representation => "representation".to_owned(),
-    }
-}
-
-/// The individual slots of a function parameter, when it is a slotted
-/// product. Compile-time functions with such a parameter are curried by
-/// juxtaposed calls, matching runtime functions.
-fn compile_function_slots(parameter: &CompileType) -> Option<Vec<CompileType>> {
-    match parameter {
-        CompileType::SlottedProduct(elements) => Some(elements.clone()),
-        CompileType::Meta(MetaType::SlottedProduct(elements)) => {
-            Some(elements.iter().cloned().map(CompileType::Meta).collect())
-        }
-        _ => None,
-    }
-}
-
-/// The function type left after `slots` have been filled. A partially applied
-/// slotted function is still a function value.
-fn compile_function_after_slots(mut slots: Vec<CompileType>, result: CompileType) -> CompileType {
-    match slots.len() {
-        0 => result,
-        1 => CompileType::Function(Box::new(slots.remove(0)), Box::new(result)),
-        _ => CompileType::Function(
-            Box::new(CompileType::SlottedProduct(slots)),
-            Box::new(result),
-        ),
-    }
-}
-
-/// Whether one argument supplies a whole slotted product for `slots`.
-/// Only a syntactically slotted product literal or a binding of a slotted
-/// product type fills every slot at once. If the first slot is itself a
-/// product of the same arity, the argument may be filling that one slot
-/// instead, so keep the ordinary one-slot interpretation.
-fn compile_argument_fills_slots(
-    expression: &Expression,
-    environment: &CompileEnvironment,
-    slots: &[CompileType],
-) -> bool {
-    let count = slots.len();
-    let fills_whole = match ungroup_expression(expression) {
-        Expression::Product(product) => {
-            product.slotted
-                && product.elements.len() == count
-                && product.elements.iter().all(|element| !element.spread)
-        }
-        Expression::Name(name) => environment.get(&name.name).is_some_and(|binding| {
-            matches!(&binding.ty, CompileType::SlottedProduct(elements) if elements.len() == count)
-        }),
-        _ => false,
-    };
-    let first_slot_is_product = match slots.first() {
-        Some(CompileType::Product(elements) | CompileType::SlottedProduct(elements)) => {
-            elements.len() == count
-        }
-        Some(CompileType::Meta(
-            MetaType::Product(elements) | MetaType::SlottedProduct(elements),
-        )) => elements.len() == count,
-        _ => false,
-    };
-    fills_whole && !first_slot_is_product
-}
-
-/// A parenthesized single element stands for the element itself.
-fn ungroup_expression(expression: &Expression) -> &Expression {
-    let mut current = expression;
-    while let Expression::Product(product) = current {
-        let [element] = product.elements.as_slice() else {
-            break;
-        };
-        if product.slotted || element.name.is_some() || element.spread || element.named_spread {
-            break;
-        }
-        current = &element.value;
-    }
-    current
-}
-
-fn compile_field_type(ty: &CompileType, accessor: &Accessor) -> Option<CompileType> {
-    let Accessor::Name(name) = accessor else {
-        return None;
-    };
-    if let CompileType::Written(ty) = ty
-        && let Some((element, separator)) = separated_meta_type(ty)
-    {
-        return match name.as_str() {
-            "elements" => Some(CompileType::Meta(MetaType::Sequence(Box::new(element)))),
-            "separator" => Some(CompileType::Meta(separator)),
-            "trailing" => Some(CompileType::Bool),
-            _ => None,
-        };
-    }
-    if let CompileType::Written(ty) = ty
-        && type_contains_named(ty, "Separated")
-    {
-        return match name.as_str() {
-            "elements" | "separator" => Some(CompileType::Unknown),
-            "trailing" => Some(CompileType::Bool),
-            _ => None,
-        };
-    }
-    match (ty, name.as_str()) {
-        (CompileType::Meta(MetaType::TypeParameters), "parameters") => Some(CompileType::Meta(
-            MetaType::Sequence(Box::new(MetaType::TypeParameter)),
-        )),
-        (CompileType::Meta(MetaType::TypeParameter), "name") => {
-            Some(CompileType::Meta(MetaType::Ident(None)))
-        }
-        (CompileType::Meta(MetaType::TypeParameter), "default") => Some(CompileType::Meta(
-            MetaType::Optional(Box::new(MetaType::Type)),
-        )),
-        (CompileType::Meta(MetaType::TypeParameter), "argument")
-        | (CompileType::Meta(MetaType::ResourceDependency), "resource_type") => {
-            Some(CompileType::Meta(MetaType::Type))
-        }
-        (CompileType::Meta(MetaType::ResourceDependency), "mutable") => Some(CompileType::Bool),
-        (CompileType::Meta(MetaType::ProductTypeField), "name") => Some(CompileType::Meta(
-            MetaType::Optional(Box::new(MetaType::Ident(None))),
-        )),
-        (CompileType::Meta(MetaType::ProductTypeField), "field_type") => {
-            Some(CompileType::Meta(MetaType::Type))
-        }
-        (CompileType::Meta(MetaType::ProductTypeField), "default") => Some(CompileType::Meta(
-            MetaType::Optional(Box::new(MetaType::Expr)),
-        )),
-        (CompileType::Meta(MetaType::TypeParameter | MetaType::TypeParameters), "declaration")
-        | (CompileType::Meta(MetaType::TypeParameters), "arguments" | "bounds") => {
-            Some(CompileType::Meta(MetaType::Syntax))
-        }
-
-        (CompileType::Meta(MetaType::ModifierCall), "namespace") => Some(CompileType::Meta(
-            MetaType::Sequence(Box::new(MetaType::Ident(None))),
-        )),
-        (CompileType::Meta(MetaType::ModifierCall), "name") => {
-            Some(CompileType::Meta(MetaType::Ident(None)))
-        }
-        (CompileType::Meta(MetaType::ModifierCall), "argument") => Some(CompileType::Meta(
-            MetaType::Optional(Box::new(MetaType::Syntax)),
-        )),
-        (CompileType::Meta(MetaType::CallExpr), "callee" | "argument") => {
-            Some(CompileType::Meta(MetaType::Expr))
-        }
-        (CompileType::Meta(MetaType::MacroCallMetadata), "modifiers") => Some(CompileType::Meta(
-            MetaType::Sequence(Box::new(MetaType::Modifier)),
-        )),
-        (CompileType::Meta(MetaType::MacroCallMetadata), "visibility") => {
-            Some(CompileType::Meta(MetaType::Visibility))
-        }
-        _ => None,
-    }
-}
-
-fn compile_product_fields(ty: &CompileType, length: usize) -> Vec<CompileType> {
-    match ty {
-        CompileType::Product(elements) | CompileType::SlottedProduct(elements) => elements.clone(),
-        CompileType::Meta(MetaType::SlottedProduct(elements) | MetaType::Product(elements)) => {
-            elements.iter().cloned().map(CompileType::Meta).collect()
-        }
-        CompileType::Meta(MetaType::MacroCallMetadata) if length == 2 => vec![
-            CompileType::Meta(MetaType::Sequence(Box::new(MetaType::Modifier))),
-            CompileType::Meta(MetaType::Visibility),
-        ],
-        CompileType::Meta(MetaType::Sequence(element)) if length == 2 => vec![
-            CompileType::Meta(element.as_ref().clone()),
-            CompileType::Meta(MetaType::Sequence(element.clone())),
-        ],
-        _ => vec![CompileType::Unknown; length],
-    }
-}
-
-fn compile_constructor_representation(ty: &CompileType, name: &str) -> Option<CompileType> {
-    match (ty, name) {
-        (CompileType::Meta(MetaType::Nominal(kind, arguments)), "Separated")
-            if kind == "Separated" && arguments.len() == 2 =>
-        {
-            Some(CompileType::Product(vec![
-                CompileType::Meta(arguments[1].clone()),
-                CompileType::Meta(MetaType::Sequence(Box::new(arguments[0].clone()))),
-                CompileType::Bool,
-            ]))
-        }
-        (CompileType::Meta(MetaType::TypeParameter), "TypeParameter") => {
-            Some(CompileType::Product(vec![
-                CompileType::Meta(MetaType::Ident(None)),
-                CompileType::Meta(MetaType::Optional(Box::new(MetaType::Type))),
-                CompileType::Meta(MetaType::Syntax),
-                CompileType::Meta(MetaType::Type),
-            ]))
-        }
-        (CompileType::Meta(MetaType::ResourceDependency), "ResourceDependency") => {
-            Some(CompileType::Product(vec![
-                CompileType::Meta(MetaType::Type),
-                CompileType::Bool,
-            ]))
-        }
-        (CompileType::Meta(MetaType::ProductTypeField), "ProductTypeField") => {
-            Some(CompileType::Product(product_type_field_types()))
-        }
-        (CompileType::Meta(MetaType::Type | MetaType::ProductType), "ProductType") => Some(
-            CompileType::Meta(MetaType::Sequence(Box::new(MetaType::ProductTypeField))),
-        ),
-        (CompileType::Meta(MetaType::Type | MetaType::UnstructuredType), "UnstructuredType") => {
-            Some(CompileType::Product(Vec::new()))
-        }
-        (CompileType::Meta(MetaType::TypeParameters), "TypeParameters") => {
-            Some(CompileType::Product(vec![
-                CompileType::Meta(MetaType::Sequence(Box::new(MetaType::TypeParameter))),
-                CompileType::Meta(MetaType::Syntax),
-                CompileType::Meta(MetaType::Syntax),
-                CompileType::Meta(MetaType::Syntax),
-            ]))
-        }
-        (CompileType::Result(ok, _), "Ok") => Some(ok.as_ref().clone()),
-        (CompileType::Result(_, error), "ParseError") if matches!(error.as_ref(), CompileType::Named(name) if name == "ParseError") => {
-            Some(CompileType::Product(vec![CompileType::String]))
-        }
-        (CompileType::Named(named), "ParseError") if named == "ParseError" => {
-            Some(CompileType::Product(vec![CompileType::String]))
-        }
-        (CompileType::Meta(MetaType::Optional(element)), "Some") => {
-            Some(CompileType::Meta(element.as_ref().clone()))
-        }
-        (CompileType::Meta(MetaType::Optional(_)), "None") => {
-            Some(CompileType::Product(Vec::new()))
-        }
-        (CompileType::Meta(MetaType::Sequence(element)), "Sequence") => {
-            Some(CompileType::Product(vec![
-                CompileType::Meta(element.as_ref().clone()),
-                CompileType::Meta(MetaType::Sequence(element.clone())),
-            ]))
-        }
-        (CompileType::Meta(MetaType::Modifier | MetaType::ModifierCall), "ModifierCall") => {
-            Some(CompileType::Product(modifier_call_field_types()))
-        }
-        (
-            CompileType::Meta(MetaType::Modifier | MetaType::UnstructuredModifier),
-            "UnstructuredModifier",
-        ) => Some(CompileType::Product(Vec::new())),
-        (CompileType::Meta(MetaType::ModifiedItem), "ModifiedItem")
-        | (CompileType::Meta(MetaType::Item), "ModifiedItem") => Some(CompileType::Product(vec![
-            CompileType::Meta(MetaType::Sequence(Box::new(MetaType::Modifier))),
-            CompileType::Meta(MetaType::Item),
-        ])),
-        (CompileType::Meta(MetaType::TypeDeclarationItem), "TypeDeclarationItem")
-        | (CompileType::Meta(MetaType::Item), "TypeDeclarationItem") => {
-            Some(CompileType::Product(vec![
-                CompileType::Meta(MetaType::Ident(None)),
-                CompileType::Meta(MetaType::Type),
-                CompileType::Meta(MetaType::Sequence(Box::new(MetaType::Ident(None)))),
-                CompileType::Meta(MetaType::Optional(Box::new(MetaType::TypeBody))),
-                CompileType::Meta(MetaType::Sequence(Box::new(MetaType::ResourceDependency))),
-            ]))
-        }
-        (CompileType::Meta(MetaType::TypeBody), "AliasBody") => {
-            Some(CompileType::Meta(MetaType::Type))
-        }
-        (CompileType::Meta(MetaType::TypeBody), "WrapperBody" | "FromBody") => {
-            Some(CompileType::Product(vec![
-                CompileType::Meta(MetaType::Visibility),
-                CompileType::Meta(MetaType::Type),
-            ]))
-        }
-        (CompileType::Meta(MetaType::TypeBody), "OpaqueBody") => {
-            Some(CompileType::Product(Vec::new()))
-        }
-        (CompileType::Meta(MetaType::CharExpr), "CharExpr")
-        | (CompileType::Meta(MetaType::Expr), "CharExpr") => {
-            Some(CompileType::Named("Char".to_owned()))
-        }
-        (CompileType::Meta(MetaType::Ident(_)), "Ident") => Some(CompileType::String),
-        (CompileType::Meta(MetaType::CallExpr), "CallExpr") => Some(CompileType::Product(vec![
-            CompileType::Meta(MetaType::Expr),
-            CompileType::Meta(MetaType::Expr),
-        ])),
-        _ => None,
-    }
-}
-
-fn product_type_field_types() -> Vec<CompileType> {
-    vec![
-        CompileType::Meta(MetaType::Optional(Box::new(MetaType::Ident(None)))),
-        CompileType::Meta(MetaType::Type),
-        CompileType::Meta(MetaType::Optional(Box::new(MetaType::Expr))),
-    ]
-}
-
-fn compile_coverage_pattern(pattern: &Pattern, ty: &CompileType) -> CompileCoveragePattern {
-    if let Pattern::Product(product) = pattern
-        && product.elements.len() == 1
-        && compile_product_fields(ty, 2).len() != 1
-    {
-        return compile_coverage_pattern(&product.elements[0], ty);
-    }
-    match pattern {
-        Pattern::At(at) => compile_coverage_pattern(&at.pattern, ty),
-        Pattern::Wildcard(_) => CompileCoveragePattern::Any,
-        Pattern::Binding(binding)
-            if !binding.name.chars().next().is_some_and(char::is_uppercase) =>
-        {
-            CompileCoveragePattern::Any
-        }
-        Pattern::Binding(binding) => {
-            CompileCoveragePattern::Constructor(binding.name.clone(), Vec::new())
-        }
-        Pattern::StringLiteral(pattern) => CompileCoveragePattern::Literal(
-            staple_syntax::string_literal::decode(&pattern.literal)
-                .unwrap_or_else(|_| pattern.literal.clone()),
-        ),
-        Pattern::CharLiteral(pattern) => CompileCoveragePattern::Literal(
-            staple_syntax::string_literal::decode_char(&pattern.literal)
-                .map(staple_syntax::string_literal::encode_char)
-                .unwrap_or_else(|_| pattern.literal.clone()),
-        ),
-        Pattern::Product(product) => CompileCoveragePattern::Constructor(
-            "$product".to_owned(),
-            product
-                .elements
-                .iter()
-                .zip(compile_product_fields(ty, product.elements.len()))
-                .map(|(pattern, ty)| compile_coverage_pattern(pattern, &ty))
-                .collect(),
-        ),
-        Pattern::Nominal(nominal) if nominal.name == "Sequence" => {
-            compile_sequence_coverage_pattern(&nominal.argument, ty)
-        }
-        Pattern::Nominal(nominal) => {
-            let representation = compile_constructor_representation(ty, &nominal.name)
-                .unwrap_or(CompileType::Unknown);
-            let argument = compile_coverage_pattern(&nominal.argument, &representation);
-            // A constructor whose payload is itself a product keeps that product
-            // as one argument; the coverage recursion then specializes its
-            // fields. Flattening it would disagree with the single payload
-            // argument `compile_type_constructors` reports.
-            let arguments = match (&representation, argument) {
-                (CompileType::Meta(MetaType::SlottedProduct(_) | MetaType::Product(_)), other) => {
-                    vec![other]
-                }
-                (_, CompileCoveragePattern::Constructor(name, arguments)) if name == "$product" => {
-                    arguments
-                }
-                (_, other) => vec![other],
-            };
-            CompileCoveragePattern::Constructor(nominal.name.clone(), arguments)
-        }
-        Pattern::Splice(_) => CompileCoveragePattern::Invalid,
-    }
-}
-
-fn compile_pattern_is_catch_all(pattern: &Pattern) -> bool {
-    match pattern {
-        Pattern::Wildcard(_) => true,
-        Pattern::At(at) => compile_pattern_is_catch_all(&at.pattern),
-        Pattern::Binding(binding) => {
-            !binding.name.chars().next().is_some_and(char::is_uppercase)
-                && matches!(binding.ty, Type::Inferred(_))
-        }
-        _ => false,
-    }
-}
-
-fn compile_pattern_is_useful(previous: &[&Pattern], candidate: &Pattern) -> bool {
-    if previous
-        .iter()
-        .any(|pattern| compile_pattern_is_catch_all(pattern))
-    {
-        return false;
-    }
-    !previous
-        .iter()
-        .any(|pattern| pattern.syntax().text() == candidate.syntax().text())
-}
-
-fn compile_patterns_are_exhaustive(ty: &CompileType, patterns: &[&Pattern]) -> bool {
-    if patterns
-        .iter()
-        .any(|pattern| compile_pattern_covers_type(pattern, ty))
-    {
-        return true;
-    }
-    match ty {
-        CompileType::Meta(MetaType::Nominal(name, _)) if name == "Separated" => compile_pattern_matrix_is_exhaustive(ty, patterns),
-        CompileType::Bool => ["True", "False"]
-            .iter()
-            .all(|name| patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some(*name))),
-        CompileType::Product(_)
-        | CompileType::SlottedProduct(_)
-        | CompileType::Meta(MetaType::SlottedProduct(_) | MetaType::Product(_)) => {
-            compile_pattern_matrix_is_exhaustive(ty, patterns)
-        }
-        CompileType::Meta(MetaType::Sequence(_)) => {
-            let empty = patterns.iter().any(|pattern| sequence_pattern_kind(pattern) == Some(false));
-            let all_non_empty = patterns.iter().any(|pattern| sequence_pattern_kind(pattern) == Some(true));
-            (empty && all_non_empty) || patterns.len() >= 2
-        }
-        CompileType::Meta(MetaType::Optional(_)) => {
-            ["None", "Some"].iter().all(|name| patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some(*name)))
-        }
-        CompileType::Named(name) if name == "Option" => {
-            ["None", "Some"].iter().all(|name| patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some(*name)))
-        }
-        CompileType::Result(_, error) => {
-            let has = |name: &str| {
-                patterns
-                    .iter()
-                    .any(|pattern| compile_pattern_constructor_name(pattern) == Some(name))
-            };
-            has("Ok")
-                && match error.as_ref() {
-                    CompileType::Named(name) => has(name),
-                    _ => patterns.len() >= 2,
-                }
-        }
-        CompileType::Meta(MetaType::Visibility) => ["Private", "Package", "Public"]
-            .iter()
-            .all(|name| patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some(*name))),
-        CompileType::Meta(MetaType::Modifier) => ["ModifierCall", "UnstructuredModifier"].iter().all(|name| patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some(*name))),
-        CompileType::Meta(MetaType::ModifierCall) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some("ModifierCall")),
-        CompileType::Meta(MetaType::UnstructuredModifier) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some("UnstructuredModifier")),
-        CompileType::Meta(MetaType::Item) => ["ModifiedItem", "TypeDeclarationItem", "UnstructuredItem"]
-            .iter()
-            .all(|name| patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some(*name))),
-        CompileType::Meta(MetaType::Expr) => ["Ident", "CallExpr", "CharExpr", "StringExpr", "UnstructuredExpr"]
-            .iter()
-            .all(|name| patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some(*name))),
-        CompileType::Meta(MetaType::Type) => ["ProductType", "UnstructuredType"]
-            .iter()
-            .all(|name| patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some(*name))),
-        CompileType::Meta(MetaType::ProductType) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some("ProductType")),
-        CompileType::Meta(MetaType::UnstructuredType) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some("UnstructuredType")),
-        CompileType::Meta(MetaType::Pattern) => ["BindingPattern", "NominalPattern", "UnstructuredPattern"]
-            .iter()
-            .all(|name| patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some(*name))),
-        CompileType::Meta(MetaType::Delimited(kind, contents)) => {
-            let expected = match kind {
-                DelimiterKind::Parenthesized => "Parenthesized",
-                DelimiterKind::Bracketed => "Bracketed",
-                DelimiterKind::Angled => "Angled",
-                DelimiterKind::Braced => "Braced",
-            };
-            patterns.iter().any(|pattern| {
-                let Pattern::Nominal(nominal) = strip_at_pattern(pattern) else { return false; };
-                let _ = contents;
-                nominal.name == expected
-            })
-        }
-        CompileType::Meta(MetaType::CharExpr) => patterns.iter().any(|pattern| {
-            let Pattern::Nominal(nominal) = strip_at_pattern(pattern) else { return false; };
-            nominal.name == "CharExpr" && compile_pattern_covers_type(&nominal.argument, &CompileType::Named("Char".to_owned()))
-        }),
-        CompileType::Meta(MetaType::CallExpr) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some("CallExpr")),
-        CompileType::Meta(MetaType::Ident(None)) => patterns.iter().any(|pattern| {
-            let Pattern::Nominal(nominal) = strip_at_pattern(pattern) else { return false; };
-            nominal.name == "Ident" && compile_pattern_is_catch_all(&nominal.argument)
-        }),
-        CompileType::Meta(MetaType::Ident(Some(spelling))) => patterns.iter().any(|pattern| {
-            let Pattern::Nominal(nominal) = strip_at_pattern(pattern) else { return false; };
-            nominal.name == "Ident" && matches!(nominal.argument.as_ref(), Pattern::StringLiteral(value) if staple_syntax::string_literal::decode(&value.literal).is_ok_and(|value| &value == spelling))
-        }),
-        CompileType::Meta(MetaType::ModifiedItem) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some("ModifiedItem")),
-        CompileType::Meta(MetaType::TypeParameter | MetaType::TypeParameters | MetaType::ResourceDependency | MetaType::ProductTypeField) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some(format_compile_type(ty).as_str())),
-        CompileType::Meta(MetaType::TypeDeclarationItem) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some("TypeDeclarationItem")),
-        CompileType::Meta(MetaType::TypeBody) => ["AliasBody", "WrapperBody", "FromBody", "OpaqueBody"]
-            .iter()
-            .all(|name| patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some(*name))),
-        CompileType::Meta(MetaType::UnstructuredItem) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some("UnstructuredItem")),
-        CompileType::Meta(MetaType::Comma) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some("Comma")),
-        CompileType::Meta(MetaType::Equals) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some("Equals")),
-        CompileType::Meta(MetaType::FatArrow) => patterns.iter().any(|pattern| compile_pattern_constructor_name(pattern) == Some("FatArrow")),
-        CompileType::Meta(MetaType::MacroCallMetadata) => patterns.iter().any(|pattern| matches!(strip_at_pattern(pattern), Pattern::Product(_))),
-        _ => false,
-    }
-}
-
-fn compile_pattern_matrix_is_exhaustive(ty: &CompileType, patterns: &[&Pattern]) -> bool {
-    let matrix = patterns
-        .iter()
-        .map(|pattern| vec![compile_coverage_pattern(pattern, ty)])
-        .collect::<Vec<_>>();
-    !compile_coverage_is_useful(
-        std::slice::from_ref(ty),
-        &matrix,
-        &[CompileCoveragePattern::Any],
-    )
-}
-
-fn compile_pattern_covers_type(pattern: &Pattern, ty: &CompileType) -> bool {
-    match strip_at_pattern(pattern) {
-        Pattern::Wildcard(wildcard) => {
-            matches!(wildcard.ty, Type::Inferred(_))
-                || compile_types_compatible(&compile_type(&wildcard.ty), ty)
-        }
-        Pattern::Binding(binding)
-            if !binding.name.chars().next().is_some_and(char::is_uppercase) =>
-        {
-            matches!(binding.ty, Type::Inferred(_))
-                || compile_types_compatible(&compile_type(&binding.ty), ty)
-        }
-        Pattern::Product(product) => {
-            let fields = compile_product_fields(ty, product.elements.len());
-            fields.len() == product.elements.len()
-                && product
-                    .elements
-                    .iter()
-                    .zip(fields)
-                    .all(|(pattern, ty)| compile_pattern_covers_type(pattern, &ty))
-        }
-        _ => false,
-    }
-}
-
-fn strip_at_pattern(mut pattern: &Pattern) -> &Pattern {
-    while let Pattern::At(at) = pattern {
-        pattern = &at.pattern;
-    }
-    pattern
-}
-
-fn strip_grouped_pattern(mut pattern: &Pattern) -> &Pattern {
-    loop {
-        pattern = strip_at_pattern(pattern);
-        match pattern {
-            Pattern::Product(product) if product.elements.len() == 1 => {
-                pattern = &product.elements[0];
-            }
-            _ => return pattern,
-        }
-    }
-}
-
-fn compile_pattern_constructor_name(pattern: &Pattern) -> Option<&str> {
-    match strip_at_pattern(pattern) {
-        Pattern::Binding(binding)
-            if binding.name.chars().next().is_some_and(char::is_uppercase) =>
-        {
-            Some(&binding.name)
-        }
-        Pattern::Nominal(nominal) => Some(&nominal.name),
-        _ => None,
-    }
-}
-
-/// `Some(true)` means a head/tail pattern covering every non-empty sequence;
-/// `Some(false)` means the empty constructor.
-fn sequence_pattern_kind(pattern: &Pattern) -> Option<bool> {
-    let text = pattern.syntax().text();
-    if text.trim_start().starts_with("Sequence") {
-        if text.contains("first:") && text.contains("rest:") {
-            return Some(true);
-        }
-        if text
-            .split_whitespace()
-            .collect::<String>()
-            .starts_with("Sequence()")
-        {
-            return Some(false);
-        }
-    }
-    let Pattern::Nominal(nominal) = strip_at_pattern(pattern) else {
-        return None;
-    };
-    if nominal.name != "Sequence" {
-        return None;
-    }
-    let Pattern::Product(product) = strip_grouped_pattern(&nominal.argument) else {
-        return None;
-    };
-    if product.elements.is_empty() {
-        return Some(false);
-    }
-    if product.elements.len() == 2 {
-        return Some(true);
-    }
-    None
-}
-
-fn compile_sequence_coverage_pattern(
-    pattern: &Pattern,
-    ty: &CompileType,
-) -> CompileCoveragePattern {
-    let CompileType::Meta(MetaType::Sequence(element)) = ty else {
-        return CompileCoveragePattern::Invalid;
-    };
-    let Pattern::Product(product) = pattern else {
-        return CompileCoveragePattern::Invalid;
-    };
-    if product.elements.is_empty() {
-        return CompileCoveragePattern::Constructor("Sequence.Empty".to_owned(), Vec::new());
-    }
-    if product.elements.len() == 2
-        && matches!(&product.elements[0], Pattern::Binding(binding) if binding.name == "first")
-        && matches!(&product.elements[1], Pattern::Binding(binding) if binding.name == "rest")
-    {
-        return CompileCoveragePattern::Constructor(
-            "Sequence.Cons".to_owned(),
-            vec![
-                compile_coverage_pattern(
-                    &product.elements[0],
-                    &CompileType::Meta(element.as_ref().clone()),
-                ),
-                compile_coverage_pattern(&product.elements[1], ty),
-            ],
-        );
-    }
-    let mut tail = CompileCoveragePattern::Constructor("Sequence.Empty".to_owned(), Vec::new());
-    for element_pattern in product.elements.iter().rev() {
-        tail = CompileCoveragePattern::Constructor(
-            "Sequence.Cons".to_owned(),
-            vec![
-                compile_coverage_pattern(
-                    element_pattern,
-                    &CompileType::Meta(element.as_ref().clone()),
-                ),
-                tail,
-            ],
-        );
-    }
-    tail
-}
-
-fn compile_type_constructors(ty: &CompileType) -> Option<Vec<(String, Vec<CompileType>)>> {
-    Some(match ty {
-        CompileType::Meta(MetaType::Nominal(name, _)) if name == "Separated" => {
-            let CompileType::Product(fields) = compile_constructor_representation(ty, name)? else {
-                return None;
-            };
-            vec![(name.clone(), fields)]
-        }
-        CompileType::Meta(
-            MetaType::TypeParameter
-            | MetaType::TypeParameters
-            | MetaType::ResourceDependency
-            | MetaType::ProductTypeField,
-        ) => {
-            let name = format_compile_type(ty);
-            let CompileType::Product(fields) = compile_constructor_representation(ty, &name)?
-            else {
-                return None;
-            };
-            vec![(name, fields)]
-        }
-        CompileType::Bool => vec![
-            ("True".to_owned(), Vec::new()),
-            ("False".to_owned(), Vec::new()),
-        ],
-        CompileType::Product(elements) | CompileType::SlottedProduct(elements) => {
-            vec![("$product".to_owned(), elements.clone())]
-        }
-        CompileType::Meta(MetaType::SlottedProduct(elements) | MetaType::Product(elements)) => {
-            vec![(
-                "$product".to_owned(),
-                elements.iter().cloned().map(CompileType::Meta).collect(),
-            )]
-        }
-        CompileType::Meta(MetaType::Sequence(element)) => vec![
-            ("Sequence.Empty".to_owned(), Vec::new()),
-            (
-                "Sequence.Cons".to_owned(),
-                vec![
-                    CompileType::Meta(element.as_ref().clone()),
-                    CompileType::Meta(MetaType::Sequence(element.clone())),
-                ],
-            ),
-        ],
-        CompileType::Meta(MetaType::Optional(element)) => vec![
-            ("None".to_owned(), Vec::new()),
-            (
-                "Some".to_owned(),
-                vec![CompileType::Meta(element.as_ref().clone())],
-            ),
-        ],
-        CompileType::Meta(MetaType::Visibility) => vec![
-            ("Private".to_owned(), Vec::new()),
-            ("Package".to_owned(), Vec::new()),
-            ("Public".to_owned(), Vec::new()),
-        ],
-        CompileType::Meta(MetaType::Item) => vec![
-            (
-                "ModifiedItem".to_owned(),
-                vec![
-                    CompileType::Meta(MetaType::Sequence(Box::new(MetaType::Modifier))),
-                    CompileType::Meta(MetaType::Item),
-                ],
-            ),
-            (
-                "TypeDeclarationItem".to_owned(),
-                vec![
-                    CompileType::Meta(MetaType::Ident(None)),
-                    CompileType::Meta(MetaType::Type),
-                    CompileType::Meta(MetaType::Sequence(Box::new(MetaType::Ident(None)))),
-                    CompileType::Meta(MetaType::Optional(Box::new(MetaType::TypeBody))),
-                    CompileType::Meta(MetaType::Sequence(Box::new(MetaType::ResourceDependency))),
-                ],
-            ),
-            ("UnstructuredItem".to_owned(), Vec::new()),
-        ],
-        CompileType::Meta(MetaType::Modifier) => vec![
-            ("ModifierCall".to_owned(), modifier_call_field_types()),
-            ("UnstructuredModifier".to_owned(), Vec::new()),
-        ],
-        CompileType::Meta(MetaType::ModifierCall) => {
-            vec![("ModifierCall".to_owned(), modifier_call_field_types())]
-        }
-        CompileType::Meta(MetaType::UnstructuredModifier) => {
-            vec![("UnstructuredModifier".to_owned(), Vec::new())]
-        }
-        CompileType::Meta(MetaType::ModifiedItem) => vec![(
-            "ModifiedItem".to_owned(),
-            vec![
-                CompileType::Meta(MetaType::Sequence(Box::new(MetaType::Modifier))),
-                CompileType::Meta(MetaType::Item),
-            ],
-        )],
-        CompileType::Meta(MetaType::TypeDeclarationItem) => vec![(
-            "TypeDeclarationItem".to_owned(),
-            vec![
-                CompileType::Meta(MetaType::Ident(None)),
-                CompileType::Meta(MetaType::Type),
-                CompileType::Meta(MetaType::Sequence(Box::new(MetaType::Ident(None)))),
-                CompileType::Meta(MetaType::Optional(Box::new(MetaType::TypeBody))),
-                CompileType::Meta(MetaType::Sequence(Box::new(MetaType::ResourceDependency))),
-            ],
-        )],
-        CompileType::Meta(MetaType::TypeBody) => vec![
-            (
-                "AliasBody".to_owned(),
-                vec![CompileType::Meta(MetaType::Type)],
-            ),
-            (
-                "WrapperBody".to_owned(),
-                vec![
-                    CompileType::Meta(MetaType::Visibility),
-                    CompileType::Meta(MetaType::Type),
-                ],
-            ),
-            (
-                "FromBody".to_owned(),
-                vec![
-                    CompileType::Meta(MetaType::Visibility),
-                    CompileType::Meta(MetaType::Type),
-                ],
-            ),
-            ("OpaqueBody".to_owned(), Vec::new()),
-        ],
-        CompileType::Meta(MetaType::UnstructuredItem) => {
-            vec![("UnstructuredItem".to_owned(), Vec::new())]
-        }
-        CompileType::Meta(MetaType::Ident(_)) => {
-            vec![("Ident".to_owned(), vec![CompileType::String])]
-        }
-        CompileType::Meta(MetaType::CharExpr) => vec![(
-            "CharExpr".to_owned(),
-            vec![CompileType::Named("Char".to_owned())],
-        )],
-        CompileType::Meta(MetaType::CallExpr) => vec![(
-            "CallExpr".to_owned(),
-            vec![
-                CompileType::Meta(MetaType::Expr),
-                CompileType::Meta(MetaType::Expr),
-            ],
-        )],
-        CompileType::Meta(MetaType::Expr) => vec![
-            ("Ident".to_owned(), vec![CompileType::String]),
-            (
-                "CallExpr".to_owned(),
-                vec![
-                    CompileType::Meta(MetaType::Expr),
-                    CompileType::Meta(MetaType::Expr),
-                ],
-            ),
-            (
-                "CharExpr".to_owned(),
-                vec![CompileType::Named("Char".to_owned())],
-            ),
-            ("StringExpr".to_owned(), vec![CompileType::String]),
-            ("UnstructuredExpr".to_owned(), Vec::new()),
-        ],
-        CompileType::Meta(MetaType::Type) => vec![
-            (
-                "ProductType".to_owned(),
-                vec![CompileType::Meta(MetaType::Sequence(Box::new(
-                    MetaType::ProductTypeField,
-                )))],
-            ),
-            ("UnstructuredType".to_owned(), Vec::new()),
-        ],
-        CompileType::Meta(MetaType::ProductType) => vec![(
-            "ProductType".to_owned(),
-            vec![CompileType::Meta(MetaType::Sequence(Box::new(
-                MetaType::ProductTypeField,
-            )))],
-        )],
-        CompileType::Meta(MetaType::UnstructuredType) => {
-            vec![("UnstructuredType".to_owned(), Vec::new())]
-        }
-        CompileType::Meta(MetaType::Pattern) => vec![
-            (
-                "BindingPattern".to_owned(),
-                vec![CompileType::Meta(MetaType::Ident(None))],
-            ),
-            (
-                "NominalPattern".to_owned(),
-                vec![
-                    CompileType::Meta(MetaType::Ident(None)),
-                    CompileType::Meta(MetaType::Pattern),
-                ],
-            ),
-            ("UnstructuredPattern".to_owned(), Vec::new()),
-        ],
-        CompileType::Meta(MetaType::Delimited(kind, contents)) => {
-            let name = match kind {
-                DelimiterKind::Parenthesized => "Parenthesized",
-                DelimiterKind::Bracketed => "Bracketed",
-                DelimiterKind::Angled => "Angled",
-                DelimiterKind::Braced => "Braced",
-            };
-            let contents = match contents {
-                DelimitedMetaContents::Slotted(elements)
-                | DelimitedMetaContents::Product(elements) => {
-                    CompileType::Product(elements.iter().cloned().map(CompileType::Meta).collect())
-                }
-                DelimitedMetaContents::Sequence(element) => {
-                    CompileType::Meta(MetaType::Sequence(element.clone()))
-                }
-                DelimitedMetaContents::Separated { element, separator } => {
-                    CompileType::Product(vec![
-                        CompileType::Meta(separator.as_ref().clone()),
-                        CompileType::Meta(MetaType::Sequence(element.clone())),
-                        CompileType::Bool,
-                    ])
-                }
-            };
-            vec![(
-                name.to_owned(),
-                match contents {
-                    CompileType::Product(elements) => elements,
-                    other => vec![other],
-                },
-            )]
-        }
-        CompileType::Meta(MetaType::MacroCallMetadata) => vec![(
-            "$product".to_owned(),
-            vec![
-                CompileType::Meta(MetaType::Sequence(Box::new(MetaType::Modifier))),
-                CompileType::Meta(MetaType::Visibility),
-            ],
-        )],
-        CompileType::Meta(MetaType::Comma) => vec![("Comma".to_owned(), Vec::new())],
-        CompileType::Meta(MetaType::Equals) => vec![("Equals".to_owned(), Vec::new())],
-        CompileType::Meta(MetaType::FatArrow) => vec![("FatArrow".to_owned(), Vec::new())],
-        _ => return None,
-    })
-}
-
-fn compile_coverage_is_useful(
-    types: &[CompileType],
-    matrix: &[Vec<CompileCoveragePattern>],
-    candidate: &[CompileCoveragePattern],
-) -> bool {
-    compile_coverage_is_useful_with_fuel(types, matrix, candidate, 256)
-}
-
-fn compile_coverage_is_useful_with_fuel(
-    types: &[CompileType],
-    matrix: &[Vec<CompileCoveragePattern>],
-    candidate: &[CompileCoveragePattern],
-    fuel: usize,
-) -> bool {
-    if fuel == 0 {
-        // Recursive syntax types can describe an unbounded constructor
-        // space. Conservatively retain the candidate rather than overflowing
-        // while proving usefulness.
-        return true;
-    }
-    if matrix.is_empty() {
-        return true;
-    }
-    if matrix.iter().any(|row| {
-        row.len() == candidate.len()
-            && row
-                .iter()
-                .all(|pattern| matches!(pattern, CompileCoveragePattern::Any))
-    }) {
-        return false;
-    }
-    if types.is_empty() {
-        return !matrix.iter().any(Vec::is_empty);
-    }
-    let first = &candidate[0];
-    if matches!(first, CompileCoveragePattern::Any)
-        && matrix
-            .iter()
-            .all(|row| matches!(row.first(), Some(CompileCoveragePattern::Any)))
-    {
-        let reduced_matrix = matrix
-            .iter()
-            .map(|row| row[1..].to_vec())
-            .collect::<Vec<_>>();
-        return compile_coverage_is_useful_with_fuel(
-            &types[1..],
-            &reduced_matrix,
-            &candidate[1..],
-            fuel - 1,
-        );
-    }
-    if let Some(constructors) = compile_type_constructors(&types[0]) {
-        let selected = match first {
-            CompileCoveragePattern::Any => constructors,
-            CompileCoveragePattern::Constructor(name, _) => constructors
-                .into_iter()
-                .filter(|(constructor, _)| constructor == name)
-                .collect(),
-            CompileCoveragePattern::Literal(_) | CompileCoveragePattern::Invalid => return false,
-        };
-        return selected.into_iter().any(|(name, arguments)| {
-            let specialized_matrix = matrix
-                .iter()
-                .filter_map(|row| specialize_compile_coverage_row(row, &name, arguments.len()))
-                .collect::<Vec<_>>();
-            let Some(specialized_candidate) =
-                specialize_compile_coverage_row(candidate, &name, arguments.len())
-            else {
-                return false;
-            };
-            let mut specialized_types = arguments;
-            specialized_types.extend_from_slice(&types[1..]);
-            compile_coverage_is_useful_with_fuel(
-                &specialized_types,
-                &specialized_matrix,
-                &specialized_candidate,
-                fuel - 1,
-            )
-        });
-    }
-
-    match first {
-        CompileCoveragePattern::Literal(literal) => {
-            let specialized_matrix = matrix
-                .iter()
-                .filter(|row| matches!(&row[0], CompileCoveragePattern::Any) || matches!(&row[0], CompileCoveragePattern::Literal(value) if value == literal))
-                .map(|row| row[1..].to_vec())
-                .collect::<Vec<_>>();
-            compile_coverage_is_useful_with_fuel(
-                &types[1..],
-                &specialized_matrix,
-                &candidate[1..],
-                fuel - 1,
-            )
-        }
-        CompileCoveragePattern::Any => {
-            let specialized_matrix = matrix
-                .iter()
-                .filter(|row| matches!(row[0], CompileCoveragePattern::Any))
-                .map(|row| row[1..].to_vec())
-                .collect::<Vec<_>>();
-            compile_coverage_is_useful_with_fuel(
-                &types[1..],
-                &specialized_matrix,
-                &candidate[1..],
-                fuel - 1,
-            )
-        }
-        _ => false,
-    }
-}
-
-fn specialize_compile_coverage_row(
-    row: &[CompileCoveragePattern],
-    constructor: &str,
-    arity: usize,
-) -> Option<Vec<CompileCoveragePattern>> {
-    let mut result = match &row[0] {
-        CompileCoveragePattern::Any => vec![CompileCoveragePattern::Any; arity],
-        CompileCoveragePattern::Constructor(name, arguments) if name == constructor => {
-            if arguments.len() == arity {
-                arguments.clone()
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
-    };
-    result.extend_from_slice(&row[1..]);
-    Some(result)
-}
 
 /// Reads a macro annotation's parameter list and result. Multiple
 /// parameters are written juxtaposed (`(A; B) -> C`), a single
@@ -14642,656 +8484,9 @@ fn is_plain_identifier(name: &staple_syntax::NameExpression) -> bool {
         && tokens.next().is_none()
 }
 
-/// A parenthesized single element stands for the element itself.
-fn ungroup_value(value: Value) -> Value {
-    match value {
-        Value::Product(mut fields, _) if fields.len() == 1 && fields[0].0.is_none() => {
-            fields.remove(0).1
-        }
-        other => other,
-    }
-}
-
-/// Whether applying `callee` updates its argument in place.
-fn callee_takes_mut(callee: &Value) -> bool {
-    match callee {
-        Value::Function { function, .. } => mutable_parameter_name(&function.pattern).is_some(),
-        Value::Helper(_, binding) => matches!(&binding.value,
-            Some(Expression::Function(function)) if mutable_parameter_name(&function.pattern).is_some()),
-        Value::Intrinsic(intrinsic) => intrinsic.takes_mut(),
-        Value::TypeApplied(value, _) => callee_takes_mut(value),
-        _ => false,
-    }
-}
-
-/// The name a function's `mut` parameter binds, when its pattern is one.
-fn mutable_parameter_name(pattern: &Pattern) -> Option<&str> {
-    match pattern {
-        Pattern::Binding(binding) if binding.mutable => Some(&binding.name),
-        Pattern::At(at) if at.binding.mutable => Some(&at.binding.name),
-        _ => None,
-    }
-}
-
-fn bool_value(value: bool) -> Value {
-    Value::Nominal(
-        if value { "True" } else { "False" }.to_owned(),
-        Box::new(Value::Product(Vec::new().into(), false)),
-    )
-}
-
-fn bind_pattern(pattern: &Pattern, value: Value, environment: &mut Environment) -> bool {
-    match pattern {
-        Pattern::At(at) => {
-            if !matches_pattern_type(&at.binding.ty, &value) {
-                return false;
-            }
-            environment.insert(
-                at.binding.name.clone(),
-                EnvironmentBinding::new(value.clone(), at.binding.mutable),
-            );
-            bind_pattern(&at.pattern, value, environment)
-        }
-        Pattern::Wildcard(pattern) => matches_pattern_type(&pattern.ty, &value),
-        Pattern::StringLiteral(pattern) => {
-            let Value::String(value) = value else {
-                return false;
-            };
-            staple_syntax::string_literal::decode(&pattern.literal)
-                .is_ok_and(|literal| literal == value)
-        }
-        Pattern::CharLiteral(pattern) => {
-            let Value::Char(value) = value else {
-                return false;
-            };
-            staple_syntax::string_literal::decode_char(&pattern.literal)
-                .is_ok_and(|literal| literal == value)
-        }
-        Pattern::Binding(binding) => {
-            if binding.name == "UnstructuredModifier" {
-                return matches!(&value, Value::Syntax(SyntaxValue::Modifier(modifier)) if modifier.invocation.doc.is_some());
-            }
-            if let Value::Syntax(SyntaxValue::Visibility(visibility)) = &value
-                && matches!(
-                    binding.name.as_str(),
-                    "Private" | "Package" | "Public" | "PublicReprPackage" | "PublicRepr"
-                )
-            {
-                return visibility_pattern_matches(&binding.name, visibility.kind);
-            }
-            if binding.name == "Comma" && matches!(value, Value::Syntax(SyntaxValue::Comma(_))) {
-                return true;
-            }
-            if binding.name == "Equals" && matches!(value, Value::Syntax(SyntaxValue::Equals(_))) {
-                return true;
-            }
-            if binding.name == "FatArrow"
-                && matches!(value, Value::Syntax(SyntaxValue::FatArrow(_)))
-            {
-                return true;
-            }
-            if binding.name.chars().next().is_some_and(char::is_uppercase)
-                && let Value::Nominal(name, argument) = &value
-            {
-                return binding.name == *name
-                    && matches!(argument.as_ref(), Value::Product(values, _) if values.is_empty());
-            }
-            // A single unnamed, non-spread element in parentheses is
-            // grouping, not a genuine 1-element tuple, matching the
-            // transparency rule the type checker applies to the same shape
-            // (e.g. `typecheck.rs`'s `product.elements.len() == 1 &&
-            // !product.elements[0].spread` checks) — so a call argument
-            // like `f (a - b)` binds `f`'s plain parameter directly to the
-            // result of `a - b` rather than to a product wrapping it. Only
-            // a bare binding pattern unwraps this way; `Pattern::Product`
-            // still requires a genuine product/sequence value below.
-            let value = match value {
-                Value::Product(mut fields, _) if fields.len() == 1 && fields[0].0.is_none() => {
-                    fields.pop().expect("length checked above").1
-                }
-                other => other,
-            };
-            if !matches_pattern_type(&binding.ty, &value) {
-                return false;
-            }
-            environment.insert(
-                binding.name.clone(),
-                EnvironmentBinding::new(value, binding.mutable),
-            );
-            true
-        }
-        // A parenthesized single pattern is grouping, as in the type checker's
-        // `bind_pattern_types`, so `Some (WrapperBody _)` matches the payload.
-        // A genuine one-element product, as in `ParseError (message)`, still
-        // destructures below.
-        Pattern::Product(product)
-            if product.elements.len() == 1
-                && !matches!(&value, Value::Product(values, _) if values.len() == 1) =>
-        {
-            bind_pattern(&product.elements[0], value, environment)
-        }
-        Pattern::Product(product) => {
-            let values = match value {
-                Value::Product(values, _) => values,
-                Value::Sequence(values) => values.into_iter().map(|value| (None, value)).collect(),
-                _ => return false,
-            };
-            product.elements.len() == values.len()
-                && product
-                    .elements
-                    .iter()
-                    .zip(values)
-                    .all(|(pattern, (_, value))| bind_pattern(pattern, value, environment))
-        }
-        Pattern::Nominal(pattern) => {
-            if pattern.namespace.is_none()
-                && pattern.name == "Ident"
-                && let Value::Syntax(SyntaxValue::Ident(name)) = &value
-            {
-                return bind_pattern(
-                    &pattern.argument,
-                    Value::String(name.name.clone()),
-                    environment,
-                );
-            }
-            if pattern.namespace.is_none()
-                && let Value::Syntax(SyntaxValue::Type(ty)) = &value
-            {
-                return match (pattern.name.as_str(), ty) {
-                    ("ProductType", Type::Product(product)) if is_structured_product_type(ty) => {
-                        bind_pattern(
-                            &pattern.argument,
-                            product_type_fields_value(product),
-                            environment,
-                        )
-                    }
-                    ("UnstructuredType", ty) if !is_structured_product_type(ty) => bind_pattern(
-                        &pattern.argument,
-                        Value::Product(Vec::new().into(), false),
-                        environment,
-                    ),
-                    _ => false,
-                };
-            }
-            if pattern.namespace.is_none()
-                && pattern.name == "CallExpr"
-                && let Value::Syntax(SyntaxValue::Call(call)) = value
-            {
-                return bind_pattern(
-                    &pattern.argument,
-                    Value::Product(
-                        vec![
-                            (
-                                Some("callee".to_owned()),
-                                Value::Syntax(SyntaxValue::from_expression(*call.callee)),
-                            ),
-                            (
-                                Some("argument".to_owned()),
-                                Value::Syntax(SyntaxValue::from_expression(*call.argument)),
-                            ),
-                        ]
-                        .into(),
-                        false,
-                    ),
-                    environment,
-                );
-            }
-            if pattern.namespace.is_none()
-                && let Value::Syntax(SyntaxValue::Modifier(modifier)) = &value
-            {
-                if pattern.name == "ModifierCall" && modifier.invocation.doc.is_none() {
-                    return bind_pattern(
-                        &pattern.argument,
-                        modifier_call_value(&modifier.invocation),
-                        environment,
-                    );
-                }
-                if pattern.name == "UnstructuredModifier" && modifier.invocation.doc.is_some() {
-                    return bind_pattern(
-                        &pattern.argument,
-                        Value::Product(Vec::new().into(), false),
-                        environment,
-                    );
-                }
-            }
-            if pattern.namespace.is_none()
-                && pattern.name == "ModifiedItem"
-                && let Value::Syntax(SyntaxValue::Item(item)) = &value
-                && let Item::Modified(modified) = item.as_ref()
-            {
-                return bind_pattern(
-                    &pattern.argument,
-                    modified_item_value(modified),
-                    environment,
-                );
-            }
-            if pattern.namespace.is_none()
-                && let Value::Syntax(SyntaxValue::Parameters { kind, fields, .. }) = &value
-                && pattern.name == format_meta_type(kind)
-            {
-                return bind_pattern(
-                    &pattern.argument,
-                    Value::Product(fields.clone().into(), false),
-                    environment,
-                );
-            }
-            if pattern.namespace.is_none()
-                && pattern.name == "CharExpr"
-                && let Value::Syntax(SyntaxValue::Unstructured(Expression::Char(c))) = &value
-            {
-                let Ok(c) = staple_syntax::string_literal::decode_char(&c.literal) else {
-                    return false;
-                };
-                return bind_pattern(&pattern.argument, Value::Char(c), environment);
-            }
-            if pattern.namespace.is_none()
-                && pattern.name == "TypeDeclarationItem"
-                && let Value::Syntax(SyntaxValue::Item(item)) = &value
-                && let Item::TypeDeclaration(declaration) = item.as_ref()
-            {
-                return bind_pattern(
-                    &pattern.argument,
-                    type_declaration_item_value(declaration),
-                    environment,
-                );
-            }
-            if pattern.namespace.is_none()
-                && pattern.name == "UnstructuredItem"
-                && let Value::Syntax(SyntaxValue::Item(item)) = &value
-                && !matches!(item.as_ref(), Item::Modified(_) | Item::TypeDeclaration(_))
-            {
-                return bind_pattern(
-                    &pattern.argument,
-                    Value::Product(Vec::new().into(), false),
-                    environment,
-                );
-            }
-            if pattern.namespace.is_none()
-                && let Some(kind) = delimiter_kind(&pattern.name)
-                && let Value::Syntax(SyntaxValue::Delimited(delimited)) = &value
-                && delimited.kind == kind
-            {
-                let contents = match &delimited.contents {
-                    // One slot is the contents themselves, so
-                    // `Parenthesized (Ident "a")` matches `(a)`.
-                    DelimitedValueContents::Slotted(values)
-                        if matches!(values.as_slice(), [(None, _)]) =>
-                    {
-                        values[0].1.clone()
-                    }
-                    DelimitedValueContents::Slotted(values) => {
-                        Value::Product(values.clone().into(), true)
-                    }
-                    DelimitedValueContents::Product(values) => {
-                        Value::Product(values.clone().into(), false)
-                    }
-                    DelimitedValueContents::Sequence(values) => {
-                        Value::Sequence(values.clone().into())
-                    }
-                    DelimitedValueContents::Separated {
-                        elements,
-                        separator,
-                        trailing,
-                    } => Value::Separated {
-                        elements: elements.clone(),
-                        separator: separator.clone(),
-                        trailing: *trailing,
-                    },
-                };
-                let argument = match pattern.argument.as_ref() {
-                    Pattern::Product(product) if product.elements.len() == 1 => {
-                        &product.elements[0]
-                    }
-                    argument => argument,
-                };
-                return bind_pattern(argument, contents, environment);
-            }
-            if pattern.namespace.is_none()
-                && pattern.name == "Sequence"
-                && let Value::Sequence(values) = value
-            {
-                // Testing the empty arm must not materialize the entire tail.
-                if let Pattern::Product(product) = pattern.argument.as_ref()
-                    && product.elements.is_empty()
-                {
-                    return values.is_empty();
-                }
-                if let Pattern::Product(product) = pattern.argument.as_ref()
-                    && let [Pattern::Binding(first), Pattern::Binding(rest)] =
-                        product.elements.as_slice()
-                    && first.name == "first"
-                    && rest.name == "rest"
-                {
-                    let Some((head, _)) = values.split_first() else {
-                        return false;
-                    };
-                    return bind_pattern(
-                        &pattern.argument,
-                        Value::Product(
-                            vec![
-                                (Some("first".to_owned()), head.clone()),
-                                (Some("rest".to_owned()), Value::Sequence(values.tail())),
-                            ]
-                            .into(),
-                            false,
-                        ),
-                        environment,
-                    );
-                }
-                return bind_pattern(
-                    &pattern.argument,
-                    Value::Product(
-                        values.into_iter().map(|value| (None, value)).collect(),
-                        false,
-                    ),
-                    environment,
-                );
-            }
-            if pattern.namespace.is_none()
-                && pattern.name == "Separated"
-                && let Value::Separated {
-                    elements,
-                    separator,
-                    trailing,
-                } = value
-            {
-                let matched = bind_pattern(
-                    &pattern.argument,
-                    Value::Product(
-                        vec![
-                            (Some("separator".to_owned()), *separator),
-                            (
-                                Some("elements".to_owned()),
-                                Value::Sequence(elements.into()),
-                            ),
-                            (Some("trailing".to_owned()), bool_value(trailing)),
-                        ]
-                        .into(),
-                        false,
-                    ),
-                    environment,
-                );
-                return matched;
-            }
-            if pattern.namespace.is_none()
-                && pattern.name == "Comma"
-                && matches!(value, Value::Syntax(SyntaxValue::Comma(_)))
-            {
-                return bind_pattern(
-                    &pattern.argument,
-                    Value::Product(Vec::new().into(), false),
-                    environment,
-                );
-            }
-            if pattern.namespace.is_none()
-                && pattern.name == "Equals"
-                && matches!(value, Value::Syntax(SyntaxValue::Equals(_)))
-            {
-                return bind_pattern(
-                    &pattern.argument,
-                    Value::Product(Vec::new().into(), false),
-                    environment,
-                );
-            }
-            if pattern.namespace.is_none()
-                && pattern.name == "FatArrow"
-                && matches!(value, Value::Syntax(SyntaxValue::FatArrow(_)))
-            {
-                return bind_pattern(
-                    &pattern.argument,
-                    Value::Product(Vec::new().into(), false),
-                    environment,
-                );
-            }
-            if pattern.namespace.is_none()
-                && let Value::Syntax(SyntaxValue::Visibility(visibility)) = &value
-                && visibility_pattern_matches(&pattern.name, visibility.kind)
-            {
-                return bind_pattern(
-                    &pattern.argument,
-                    Value::Product(Vec::new().into(), false),
-                    environment,
-                );
-            }
-            let Value::Nominal(name, value) = value else {
-                return false;
-            };
-            pattern.name == name && bind_pattern(&pattern.argument, *value, environment)
-        }
-        Pattern::Splice(_) => false,
-    }
-}
-
-/// The structured compile-time value of one type declaration body.
-fn type_body_value(body: &staple_syntax::TypeBody) -> Value {
-    match body.kind {
-        staple_syntax::TypeBodyKind::Alias => Value::Nominal(
-            "AliasBody".to_owned(),
-            Box::new(Value::Syntax(SyntaxValue::Type(
-                body.underlying
-                    .clone()
-                    .expect("alias body has an underlying type"),
-            ))),
-        ),
-        staple_syntax::TypeBodyKind::Wrapper | staple_syntax::TypeBodyKind::From => Value::Nominal(
-            if body.kind == staple_syntax::TypeBodyKind::From {
-                "FromBody".to_owned()
-            } else {
-                "WrapperBody".to_owned()
-            },
-            Box::new(Value::Product(
-                vec![
-                    (
-                        None,
-                        Value::Syntax(SyntaxValue::Visibility(body.representation.clone())),
-                    ),
-                    (
-                        None,
-                        Value::Syntax(SyntaxValue::Type(
-                            body.underlying
-                                .clone()
-                                .expect("constructor body has an underlying type"),
-                        )),
-                    ),
-                ]
-                .into(),
-                false,
-            )),
-        ),
-        staple_syntax::TypeBodyKind::Opaque => Value::Nominal(
-            "OpaqueBody".to_owned(),
-            Box::new(Value::Product(Vec::new().into(), false)),
-        ),
-    }
-}
-
-fn type_declaration_item_value(declaration: &staple_syntax::TypeDeclaration) -> Value {
-    let identifier_syntax = |name: &str| {
-        let mut syntax = if name == declaration.name {
-            declaration.name_syntax.clone()
-        } else {
-            declaration.syntax.clone()
-        };
-        if let Some(index) = syntax.tokens().iter().position(|token| {
-            token.kind == staple_syntax::TokenKind::Identifier && token.text == name
-        }) {
-            let start = syntax.token_range.start + index;
-            syntax.token_range = start..start + 1;
-        } else {
-            // A quoted declaration can still carry template tokens such as
-            // `$variant` after its AST name has been substituted. Raw quotes
-            // must splice the actual identifier, retaining its hygiene.
-            syntax.tokens = staple_syntax::lex(name).into();
-            syntax.token_range = 0..syntax.tokens.len();
-        }
-        syntax
-    };
-    let identifier = |name: &str| {
-        Value::Syntax(SyntaxValue::Ident(staple_syntax::NameExpression {
-            syntax: identifier_syntax(name),
-            name: name.to_owned(),
-        }))
-    };
-    let parameters: Vec<_> = declaration
-        .type_parameters
-        .iter()
-        .flat_map(staple_syntax::TypeParameterPattern::names)
-        .map(identifier)
-        .collect();
-    let mut declared_type = Type::Named(staple_syntax::NamedType {
-        syntax: identifier_syntax(&declaration.name),
-        namespace: None,
-        name: declaration.name.clone(),
-    });
-    for parameter in &declaration.type_parameters {
-        let argument = type_parameter_pattern_type(parameter);
-        declared_type = Type::Application(staple_syntax::TypeApplication {
-            syntax: declaration.syntax.clone(),
-            callee: Box::new(declared_type),
-            argument: Box::new(argument),
-            bracketed: true,
-        });
-    }
-    let body = match &declaration.body {
-        Some(body) => Value::Nominal("Some".to_owned(), Box::new(type_body_value(body))),
-        None => Value::Nominal(
-            "None".to_owned(),
-            Box::new(Value::Product(Vec::new().into(), false)),
-        ),
-    };
-    let resource_dependencies = declaration
-        .resource_dependencies
-        .as_ref()
-        .map(|dependencies| {
-            dependencies
-                .resources
-                .iter()
-                .map(|resource| {
-                    Value::Nominal(
-                        "ResourceDependency".to_owned(),
-                        Box::new(Value::Product(
-                            vec![
-                                (
-                                    Some("resource_type".to_owned()),
-                                    Value::Syntax(SyntaxValue::Type(resource.value_type.clone())),
-                                ),
-                                (Some("mutable".to_owned()), bool_value(resource.mutable)),
-                            ]
-                            .into(),
-                            false,
-                        )),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    Value::Product(
-        vec![
-            (Some("name".to_owned()), identifier(&declaration.name)),
-            (
-                Some("declared_type".to_owned()),
-                Value::Syntax(SyntaxValue::Type(declared_type)),
-            ),
-            (
-                Some("type_parameters".to_owned()),
-                Value::Sequence(parameters.into()),
-            ),
-            (Some("body".to_owned()), body),
-            (
-                Some("resource_dependencies".to_owned()),
-                Value::Sequence(resource_dependencies.into()),
-            ),
-        ]
-        .into(),
-        false,
-    )
-}
-
-fn modified_item_value(modified: &staple_syntax::ModifiedItem) -> Value {
-    let modifiers: Vec<_> = modified
-        .modifiers
-        .iter()
-        .enumerate()
-        .map(|(index, invocation)| {
-            Value::Syntax(SyntaxValue::Modifier(OpaqueModifier {
-                invocation: invocation.clone(),
-                enclosing: (index == 0).then(|| modified.syntax.clone()),
-            }))
-        })
-        .collect();
-    Value::Product(
-        vec![
-            (
-                Some("modifiers".to_owned()),
-                Value::Sequence(modifiers.into()),
-            ),
-            (
-                Some("item".to_owned()),
-                Value::Syntax(SyntaxValue::Item(modified.item.clone())),
-            ),
-        ]
-        .into(),
-        false,
-    )
-}
-
-fn parameter_node(parameter: &staple_syntax::TypeParameter) -> Value {
-    let name = parameter
-        .pattern
-        .names()
-        .first()
-        .copied()
-        .unwrap_or("")
-        .to_owned();
-    let mut name_syntax = parameter.pattern.syntax().clone();
-    if let Some(index) = name_syntax
-        .tokens()
-        .iter()
-        .position(|token| token.text == name)
-    {
-        name_syntax.token_range =
-            name_syntax.token_range.start + index..name_syntax.token_range.start + index + 1;
-    }
-    let identifier = Value::Syntax(SyntaxValue::Ident(staple_syntax::NameExpression {
-        syntax: name_syntax.clone(),
-        name: name.clone(),
-    }));
-    let argument = Type::Named(staple_syntax::NamedType {
-        syntax: name_syntax,
-        namespace: None,
-        name,
-    });
-    let default = match &parameter.default {
-        Some(ty) => Value::Nominal(
-            "Some".into(),
-            Box::new(Value::Syntax(SyntaxValue::Type(ty.clone()))),
-        ),
-        None => Value::Nominal(
-            "None".into(),
-            Box::new(Value::Product(vec![].into(), false)),
-        ),
-    };
-    Value::Syntax(SyntaxValue::Parameters {
-        kind: MetaType::TypeParameter,
-        syntax: parameter.syntax.clone(),
-        fields: vec![
-            (Some("name".into()), identifier),
-            (Some("default".into()), default),
-            (
-                Some("declaration".into()),
-                Value::Syntax(SyntaxValue::Raw(parameter.syntax.clone())),
-            ),
-            (
-                Some("argument".into()),
-                Value::Syntax(SyntaxValue::Type(argument)),
-            ),
-        ],
-    })
-}
-
 /// A declaration header's arguments: its parameter names, effects first in
 /// braces and then the ordinary ones in angle brackets, without defaults or
-/// bounds. Both engines build `TypeParameters.arguments` from it.
+/// bounds. The compiled intrinsic builds `TypeParameters.arguments` from it.
 pub(crate) fn type_parameter_arguments(parameters: &staple_syntax::TypeParameters) -> Syntax {
     let mut argument_tokens = Vec::new();
     let tokens = parameters.syntax.tokens();
@@ -15363,565 +8558,24 @@ pub(crate) fn type_parameter_arguments(parameters: &staple_syntax::TypeParameter
     arguments
 }
 
-/// The `TypeParameters` value a parsed declaration header stands for. The
-/// `arguments` field holds only the ordinary parameters, without defaults or
-/// bounds, so rebuilding the header can apply the type.
-fn type_parameters_value(parameters: staple_syntax::TypeParameters) -> Value {
-    let arguments = type_parameter_arguments(&parameters);
-    let fields = vec![
-        (
-            Some("parameters".into()),
-            Value::Sequence(parameters.parameters.iter().map(parameter_node).collect()),
-        ),
-        (
-            Some("declaration".into()),
-            Value::Syntax(SyntaxValue::Raw(parameters.syntax.clone())),
-        ),
-        (
-            Some("arguments".into()),
-            Value::Syntax(SyntaxValue::Raw(arguments)),
-        ),
-        (
-            Some("bounds".into()),
-            Value::Syntax(SyntaxValue::Raw(parameters.bounds)),
-        ),
-    ];
-    Value::Syntax(SyntaxValue::Parameters {
-        kind: MetaType::TypeParameters,
-        syntax: parameters.syntax,
-        fields,
-    })
-}
-
 /// Parses a declaration header shaped as a macro argument.
 fn parse_parameter_syntax(
     expected: &MetaType,
     syntax: &Syntax,
     next: &mut usize,
-) -> Option<(Value, usize)> {
+) -> Option<(MatchedValue, usize)> {
     let kind = match expected {
         MetaType::TypeParameter => LeafKind::TypeParameter,
         MetaType::TypeParameters => LeafKind::TypeParameters,
         _ => return None,
     };
     let (leaf, consumed) = parse_leaf(kind, None, syntax, next).ok()?;
-    let value = match leaf {
-        ParsedLeaf::TypeParameter(parameter) => parameter_node(&parameter),
-        ParsedLeaf::TypeParameters(parameters) => type_parameters_value(parameters),
+    let syntax = match leaf {
+        ParsedLeaf::TypeParameter(parameter) => parameter.syntax,
+        ParsedLeaf::TypeParameters(parameters) => parameters.syntax,
         _ => return None,
     };
-    Some((value, consumed))
-}
-
-fn type_parameter_pattern_type(parameter: &staple_syntax::TypeParameterPattern) -> Type {
-    match parameter {
-        staple_syntax::TypeParameterPattern::Binding(binding) => {
-            Type::Named(staple_syntax::NamedType {
-                syntax: binding.syntax.clone(),
-                namespace: None,
-                name: binding.name.clone(),
-            })
-        }
-        staple_syntax::TypeParameterPattern::Effect(binding) => {
-            Type::Named(staple_syntax::NamedType {
-                syntax: binding.syntax.clone(),
-                namespace: None,
-                name: binding.name.clone(),
-            })
-        }
-        staple_syntax::TypeParameterPattern::Product(product) => {
-            Type::Product(staple_syntax::ProductType {
-                slotted: false,
-                syntax: product.syntax.clone(),
-                elements: product
-                    .elements
-                    .iter()
-                    .map(|element| staple_syntax::TypeElement {
-                        syntax: element.syntax().clone(),
-                        name: None,
-                        label: false,
-                        ty: type_parameter_pattern_type(element),
-                        default: None,
-                        spread: false,
-                        mutable: false,
-                        moved: false,
-                    })
-                    .collect(),
-                variadic: false,
-            })
-        }
-        staple_syntax::TypeParameterPattern::Splice(splice) => Type::Splice(splice.clone()),
-    }
-}
-
-fn visibility_pattern_matches(name: &str, kind: VisibilityKind) -> bool {
-    matches!(
-        (name, kind),
-        ("Private", VisibilityKind::Private)
-            | ("Package", VisibilityKind::Package)
-            | ("Public", VisibilityKind::Public)
-    )
-}
-
-fn matches_pattern_type(ty: &Type, value: &Value) -> bool {
-    match ty {
-        Type::Inferred(_) => true,
-        ty => meta_type(ty).is_none_or(|expected| meta_type_matches_value(&expected, value)),
-    }
-}
-
-fn meta_type_matches_value(expected: &MetaType, value: &Value) -> bool {
-    match (expected, value) {
-        (MetaType::Syntax, Value::Syntax(SyntaxValue::Raw(_))) => true,
-        (MetaType::SyntaxNode, Value::Syntax(value)) => !matches!(value, SyntaxValue::Raw(_)),
-        (MetaType::Expr, Value::Syntax(syntax)) => syntax.to_expression().is_some(),
-        (MetaType::Ident(spelling), Value::Syntax(SyntaxValue::Ident(name))) => spelling
-            .as_ref()
-            .is_none_or(|expected| expected == &name.name),
-        (MetaType::CallExpr, Value::Syntax(SyntaxValue::Call(_))) => true,
-        (MetaType::CharExpr, Value::Syntax(SyntaxValue::Unstructured(Expression::Char(_)))) => true,
-        (MetaType::StringExpr, Value::Syntax(SyntaxValue::Unstructured(Expression::String(_)))) => {
-            true
-        }
-        (MetaType::UnstructuredExpr, Value::Syntax(SyntaxValue::Unstructured(_))) => true,
-        (
-            MetaType::Type | MetaType::ProductType | MetaType::UnstructuredType,
-            Value::Syntax(SyntaxValue::Type(ty)),
-        ) => type_category_matches(expected, ty),
-        (MetaType::ProductTypeField, Value::Nominal(name, _)) => name == "ProductTypeField",
-        (MetaType::Pattern, Value::Syntax(SyntaxValue::Pattern(_))) => true,
-        (MetaType::BindingPattern, Value::Syntax(SyntaxValue::Pattern(Pattern::Binding(_)))) => {
-            true
-        }
-        (MetaType::NominalPattern, Value::Syntax(SyntaxValue::Pattern(Pattern::Nominal(_)))) => {
-            true
-        }
-        (MetaType::Item, Value::Syntax(SyntaxValue::Item(_))) => true,
-        (MetaType::Modifier, Value::Syntax(SyntaxValue::Modifier(_))) => true,
-        (MetaType::ModifierCall, Value::Syntax(SyntaxValue::Modifier(value))) => {
-            value.invocation.doc.is_none()
-        }
-        (MetaType::UnstructuredModifier, Value::Syntax(SyntaxValue::Modifier(value))) => {
-            value.invocation.doc.is_some()
-        }
-        (MetaType::ModifiedItem, Value::Syntax(SyntaxValue::Item(item))) => {
-            matches!(item.as_ref(), Item::Modified(_))
-        }
-        (MetaType::TypeDeclarationItem, Value::Syntax(SyntaxValue::Item(item))) => {
-            matches!(item.as_ref(), Item::TypeDeclaration(_))
-        }
-        (
-            MetaType::TypeParameter | MetaType::TypeParameters,
-            Value::Syntax(SyntaxValue::Parameters { kind, .. }),
-        ) => expected == kind,
-        (MetaType::ResourceDependency, Value::Nominal(name, _)) => name == "ResourceDependency",
-        (MetaType::TypeBody, Value::Nominal(name, _)) => {
-            matches!(
-                name.as_str(),
-                "AliasBody" | "WrapperBody" | "FromBody" | "OpaqueBody"
-            )
-        }
-        (MetaType::UnstructuredItem, Value::Syntax(SyntaxValue::Item(item))) => {
-            !matches!(item.as_ref(), Item::Modified(_) | Item::TypeDeclaration(_))
-        }
-        (MetaType::Comma, Value::Syntax(SyntaxValue::Comma(_))) => true,
-        (MetaType::Equals, Value::Syntax(SyntaxValue::Equals(_))) => true,
-        (MetaType::FatArrow, Value::Syntax(SyntaxValue::FatArrow(_))) => true,
-        (MetaType::SlottedProduct(expected), Value::Product(values, _))
-        | (MetaType::Product(expected), Value::Product(values, _)) => {
-            expected.len() == values.len()
-                && expected
-                    .iter()
-                    .zip(values)
-                    .all(|(expected, (_, value))| meta_type_matches_value(expected, value))
-        }
-        (
-            MetaType::SlottedProduct(expected) | MetaType::Product(expected),
-            Value::Sequence(values),
-        ) => {
-            expected.len() == values.len()
-                && expected
-                    .iter()
-                    .zip(values)
-                    .all(|(expected, value)| meta_type_matches_value(expected, value))
-        }
-        (MetaType::Optional(expected), Value::Nominal(name, value)) => match name.as_str() {
-            "None" => matches!(value.as_ref(), Value::Product(values, _) if values.is_empty()),
-            "Some" => meta_type_matches_value(expected, value),
-            _ => false,
-        },
-        (MetaType::Sequence(expected), Value::Sequence(values)) => values
-            .iter()
-            .all(|value| meta_type_matches_value(expected, value)),
-        (
-            MetaType::Delimited(expected_kind, expected_contents),
-            Value::Syntax(SyntaxValue::Delimited(value)),
-        ) => {
-            value.kind == *expected_kind
-                && match (&value.contents, expected_contents) {
-                    (
-                        DelimitedValueContents::Slotted(values),
-                        DelimitedMetaContents::Slotted(expected),
-                    )
-                    | (
-                        DelimitedValueContents::Product(values),
-                        DelimitedMetaContents::Product(expected),
-                    ) => {
-                        values.len() == expected.len()
-                            && values.iter().zip(expected).all(|((_, value), expected)| {
-                                meta_type_matches_value(expected, value)
-                            })
-                    }
-                    (
-                        DelimitedValueContents::Sequence(values),
-                        DelimitedMetaContents::Sequence(expected),
-                    ) => values
-                        .iter()
-                        .all(|value| meta_type_matches_value(expected, value)),
-                    (
-                        DelimitedValueContents::Separated {
-                            elements,
-                            separator,
-                            ..
-                        },
-                        DelimitedMetaContents::Separated {
-                            element,
-                            separator: expected_separator,
-                        },
-                    ) => {
-                        elements
-                            .iter()
-                            .all(|value| meta_type_matches_value(element, value))
-                            && meta_type_matches_value(expected_separator, separator)
-                    }
-                    _ => false,
-                }
-        }
-        (MetaType::Visibility, Value::Syntax(SyntaxValue::Visibility(_))) => true,
-        (MetaType::MacroCallMetadata, Value::Product(fields, _)) => {
-            let fields = fields.to_vec();
-            let [
-                (Some(modifiers), Value::Sequence(modifiers_value)),
-                (Some(visibility), Value::Syntax(SyntaxValue::Visibility(_))),
-            ] = fields.as_slice()
-            else {
-                return false;
-            };
-            modifiers == "modifiers"
-                && visibility == "visibility"
-                && modifiers_value
-                    .iter()
-                    .all(|value| meta_type_matches_value(&MetaType::Modifier, value))
-        }
-        _ => false,
-    }
-}
-
-fn match_pattern(pattern: &Pattern, value: &Value, environment: &mut Environment) -> bool {
-    bind_pattern(pattern, value.clone(), environment)
-}
-
-/// Appends a separator's token. A parsed separator keeps its own token. One
-/// built with `Comma` carries the syntax of that name instead, so write the
-/// separator's spelling.
-fn append_separator_tokens(
-    output: &mut Vec<staple_syntax::SyntaxToken>,
-    separator: &SyntaxValue,
-) {
-    let (kind, text) = match separator {
-        SyntaxValue::Comma(_) => (staple_syntax::TokenKind::Comma, ","),
-        SyntaxValue::Equals(_) => (staple_syntax::TokenKind::Equals, "="),
-        SyntaxValue::FatArrow(_) => (staple_syntax::TokenKind::FatArrow, "=>"),
-        _ => unreachable!("a `Separated` separator is a separator token"),
-    };
-    let syntax = separator.syntax().expect("a separator has syntax");
-    if matches_single_token(syntax, kind) {
-        append_syntax_tokens(output, syntax, root_hygiene(syntax));
-        return;
-    }
-    output.push(staple_syntax::SyntaxToken {
-        kind,
-        text: text.to_owned(),
-        span: 0..0,
-        origin: None,
-        hygiene: root_hygiene(syntax),
-    });
-}
-
-/// The interpreter splices a `Sequence` or `Separated` only into an item list
-/// or a type-parameter list.
-fn unsupported_list_splice(syntax: &Syntax, name: &str, position: &str) -> Diagnostic {
-    Diagnostic::new(
-        syntax.span.clone(),
-        format!(
-            "the macro interpreter cannot splice a `Sequence` or `Separated` \
-             in {position} position: `${name}`"
-        ),
-    )
-}
-
-fn substitute_splices(
-    expression: &Expression,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<Expression> {
-    if let Expression::Splice(splice) = expression {
-        return match environment.get(&splice.name).map(EnvironmentBinding::get) {
-            Some(Value::Sequence(_) | Value::Separated { .. }) => {
-                diagnostics.push(unsupported_list_splice(&splice.syntax, &splice.name, "expression"));
-                None
-            }
-            Some(Value::Syntax(expression)) => match expression.clone().into_expression() {
-                Some(expression) => Some(expression),
-                None => {
-                    diagnostics.push(Diagnostic::new(
-                        splice.syntax.span.clone(),
-                        format!(
-                            "splice `${}` contains {} syntax, not expression syntax",
-                            splice.name,
-                            syntax_category(&expression)
-                        ),
-                    ));
-                    None
-                }
-            },
-            Some(_) => {
-                diagnostics.push(Diagnostic::new(
-                    splice.syntax.span.clone(),
-                    format!("splice `${}` does not contain `Syntax`", splice.name),
-                ));
-                None
-            }
-            None => {
-                diagnostics.push(Diagnostic::new(
-                    splice.syntax.span.clone(),
-                    format!("unknown splice `${}`", splice.name),
-                ));
-                None
-            }
-        };
-    }
-    let mut result = expression.clone();
-    match &mut result {
-        Expression::Function(function) => {
-            if let Some(generics) = &mut function.generics {
-                substitute_generics(generics, environment, diagnostics)?;
-            }
-            substitute_pattern(&mut function.pattern, environment, diagnostics)?;
-            if let Some(effects) = &mut function.effect_lower_bound {
-                for resource in &mut effects.resources {
-                    substitute_type(&mut resource.value_type, environment, diagnostics)?;
-                }
-            }
-            *function.body = substitute_splices(&function.body, environment, diagnostics)?
-        }
-        Expression::TypeApplication(application) => {
-            *application.value = substitute_splices(&application.value, environment, diagnostics)?;
-            for argument in &mut application.arguments {
-                substitute_type(argument, environment, diagnostics)?;
-            }
-        }
-        Expression::TypeAscription(ascription) => {
-            *ascription.value = substitute_splices(&ascription.value, environment, diagnostics)?;
-            substitute_type(&mut ascription.ty, environment, diagnostics)?;
-        }
-        Expression::Match(match_) => {
-            *match_.subject = substitute_splices(&match_.subject, environment, diagnostics)?;
-            for arm in &mut match_.arms {
-                substitute_pattern(&mut arm.pattern, environment, diagnostics)?;
-                arm.body = substitute_splices(&arm.body, environment, diagnostics)?;
-            }
-        }
-        Expression::Loop(loop_) => {
-            substitute_item_list(&mut loop_.body.items, environment, diagnostics)?;
-        }
-        Expression::Coro(coro) => {
-            substitute_item_list(&mut coro.body.items, environment, diagnostics)?;
-        }
-        Expression::Await(await_) => {
-            *await_.operand = substitute_splices(&await_.operand, environment, diagnostics)?;
-        }
-        Expression::Try(try_) => {
-            *try_.operand = substitute_splices(&try_.operand, environment, diagnostics)?;
-        }
-        Expression::Conversion(conversion) => {
-            *conversion.value = substitute_splices(&conversion.value, environment, diagnostics)?;
-            substitute_type(&mut conversion.ty, environment, diagnostics)?;
-        }
-        Expression::Resource(resource) => {
-            substitute_type(&mut resource.resource, environment, diagnostics)?;
-        }
-        Expression::With(with) => {
-            substitute_type(&mut with.resource, environment, diagnostics)?;
-            *with.value = substitute_splices(&with.value, environment, diagnostics)?;
-            substitute_item_list(&mut with.body.items, environment, diagnostics)?;
-        }
-        Expression::Block(block) => {
-            substitute_item_list(&mut block.items, environment, diagnostics)?;
-        }
-        Expression::Product(product) => {
-            for element in &mut product.elements {
-                element.value = substitute_splices(&element.value, environment, diagnostics)?;
-            }
-        }
-        Expression::RepeatedProduct(repeated) => {
-            *repeated.value = substitute_splices(&repeated.value, environment, diagnostics)?;
-            substitute_type(&mut repeated.count, environment, diagnostics)?;
-        }
-        Expression::Call(call) => {
-            *call.callee = substitute_splices(&call.callee, environment, diagnostics)?;
-            *call.argument = substitute_splices(&call.argument, environment, diagnostics)?;
-        }
-        Expression::Access(access) => {
-            *access.value = substitute_splices(&access.value, environment, diagnostics)?
-        }
-        Expression::Index(index) => {
-            *index.value = substitute_splices(&index.value, environment, diagnostics)?;
-            *index.index = substitute_splices(&index.index, environment, diagnostics)?;
-        }
-        Expression::Unary(unary) => {
-            *unary.operand = substitute_splices(&unary.operand, environment, diagnostics)?;
-        }
-        Expression::Binary(binary) => {
-            *binary.left = substitute_splices(&binary.left, environment, diagnostics)?;
-            *binary.right = substitute_splices(&binary.right, environment, diagnostics)?;
-        }
-        Expression::Pipe(pipe) => {
-            *pipe.receiver = substitute_splices(&pipe.receiver, environment, diagnostics)?;
-            *pipe.stage = substitute_splices(&pipe.stage, environment, diagnostics)?;
-        }
-        Expression::Logical(logical) => {
-            *logical.left = substitute_splices(&logical.left, environment, diagnostics)?;
-            *logical.right = substitute_splices(&logical.right, environment, diagnostics)?;
-            substitute_type(&mut logical.bool_type, environment, diagnostics)?;
-        }
-        Expression::StringTemplate(template) => {
-            for part in &mut template.parts {
-                if let staple_syntax::StringTemplatePart::Interpolation(interpolation) = part {
-                    *interpolation.expression =
-                        substitute_splices(&interpolation.expression, environment, diagnostics)?;
-                }
-            }
-        }
-        Expression::Quote(_) => {}
-        Expression::SyntaxArgument(_) | Expression::VisibilityArgument(_) => {}
-        Expression::Splice(_)
-        | Expression::Name(_)
-        | Expression::String(_)
-        | Expression::CString(_)
-        | Expression::Char(_)
-        | Expression::Byte(_)
-        | Expression::Integer(_)
-        | Expression::Float(_) => {}
-    }
-    Some(result)
-}
-
-fn substitute_block_item(
-    item: &mut Item,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    match item {
-        Item::Binding(binding) => {
-            substitute_binding(binding, environment, diagnostics)?;
-        }
-        Item::PatternBinding(binding) => {
-            substitute_pattern(&mut binding.pattern, environment, diagnostics)?;
-            binding.value = substitute_splices(&binding.value, environment, diagnostics)?
-        }
-        Item::Assignment(assignment) => {
-            assignment.target = substitute_splices(&assignment.target, environment, diagnostics)?;
-            assignment.value = substitute_splices(&assignment.value, environment, diagnostics)?;
-        }
-        Item::Return(return_) => {
-            return_.value = substitute_splices(&return_.value, environment, diagnostics)?
-        }
-        Item::Break(break_) => {
-            if let Some(value) = &mut break_.value {
-                *value = substitute_splices(value, environment, diagnostics)?;
-            }
-        }
-        Item::Continue(_) => {}
-        Item::Expression(expression) => {
-            *expression = substitute_splices(expression, environment, diagnostics)?
-        }
-        Item::Submodule(submodule) => {
-            substitute_identifier(
-                &mut submodule.name,
-                &mut submodule.syntax,
-                environment,
-                diagnostics,
-            )?;
-            substitute_item_list(&mut submodule.module.items, environment, diagnostics)?;
-        }
-        Item::TypeDeclaration(declaration) => {
-            substitute_identifier(
-                &mut declaration.name,
-                &mut declaration.syntax,
-                environment,
-                diagnostics,
-            )?;
-            substitute_type_parameter_list(
-                &mut declaration.type_parameters,
-                environment,
-                diagnostics,
-            )?;
-            for bound in &mut declaration.trait_bounds {
-                substitute_trait_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut declaration.subtype_bounds {
-                substitute_subtype_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut declaration.equality_bounds {
-                substitute_equality_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut declaration.default_bounds {
-                substitute_default_bound(bound, environment, diagnostics)?;
-            }
-            if let Some(underlying) = declaration
-                .body
-                .as_mut()
-                .and_then(|body| body.underlying.as_mut())
-            {
-                substitute_type(underlying, environment, diagnostics)?;
-            }
-        }
-        Item::UseDeclaration(declaration) => {
-            for component in &mut declaration.path {
-                substitute_identifier(
-                    component,
-                    &mut declaration.syntax,
-                    environment,
-                    diagnostics,
-                )?;
-            }
-        }
-        _ => unreachable!("unsupported item reached item substitution"),
-    }
-    Some(())
-}
-
-fn item_output_supported(item: &Item) -> bool {
-    match item {
-        Item::Modified(modified) => item_output_supported(&modified.item),
-        Item::VisibilitySplice(splice) => item_output_supported(&splice.item),
-        Item::ItemSplice(_) => true,
-        Item::VisibilityMacroInvocation(_) => true,
-        Item::ExternBlock(_)
-        | Item::TypeDeclaration(_)
-        | Item::TraitDeclaration(_)
-        | Item::TraitImplementation(_)
-        | Item::Binding(_)
-        | Item::PatternBinding(_)
-        | Item::Assignment(_)
-        | Item::Return(_)
-        | Item::Break(_)
-        | Item::Continue(_)
-        | Item::Expression(_) => true,
-        Item::Submodule(_) | Item::UseDeclaration(_) => true,
-        Item::MacroDeclaration(_) => false,
-    }
+    Some((MatchedValue::Syntax(SyntaxValue::Parameters { syntax }), consumed))
 }
 
 fn modifier_target_supported(item: &Item) -> bool {
@@ -16003,62 +8657,6 @@ fn block_item_supported(item: &Item) -> bool {
     }
 }
 
-fn substitute_binding(
-    binding: &mut Binding,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    if let Some(generics) = &mut binding.companion_generics {
-        substitute_generics(generics, environment, diagnostics)?;
-    }
-    if let Some(target) = &mut binding.companion_target {
-        substitute_type(target, environment, diagnostics)?;
-    }
-    if let Some(annotation) = &mut binding.annotation {
-        substitute_type(annotation, environment, diagnostics)?;
-    }
-    if let Some(value) = &mut binding.value {
-        *value = substitute_splices(value, environment, diagnostics)?;
-    }
-    Some(())
-}
-
-fn substitute_trait_bound(
-    bound: &mut staple_syntax::TraitBound,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    for argument in &mut bound.arguments {
-        substitute_type(argument, environment, diagnostics)?;
-    }
-    Some(())
-}
-
-fn substitute_subtype_bound(
-    bound: &mut staple_syntax::SubtypeBound,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    substitute_type(&mut bound.supertype, environment, diagnostics)
-}
-
-fn substitute_equality_bound(
-    bound: &mut staple_syntax::EqualityBound,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    substitute_type(&mut bound.left, environment, diagnostics)?;
-    substitute_type(&mut bound.right, environment, diagnostics)
-}
-
-fn substitute_default_bound(
-    bound: &mut staple_syntax::DefaultTypeBound,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    substitute_type(&mut bound.default, environment, diagnostics)
-}
-
 fn qualified_macro_access_path(
     access: &staple_syntax::AccessExpression,
 ) -> Option<(String, String, Option<usize>)> {
@@ -16090,632 +8688,9 @@ fn qualified_macro_access_path(
     (!parts.is_empty()).then(|| (parts.join("."), item, definition_module))
 }
 
-fn substitute_type(
-    ty: &mut Type,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    if let Type::Splice(splice) = ty {
-        return match environment.get(&splice.name).map(EnvironmentBinding::get) {
-            Some(Value::Sequence(_) | Value::Separated { .. }) => {
-                diagnostics.push(unsupported_list_splice(&splice.syntax, &splice.name, "type"));
-                None
-            }
-            Some(Value::Syntax(SyntaxValue::Type(value))) => {
-                *ty = value;
-                Some(())
-            }
-            Some(Value::Syntax(SyntaxValue::Ident(identifier))) => {
-                *ty = Type::Named(staple_syntax::NamedType {
-                    syntax: identifier.syntax,
-                    namespace: None,
-                    name: identifier.name,
-                });
-                Some(())
-            }
-            Some(Value::Syntax(SyntaxValue::Delimited(delimited)))
-                if delimited.kind == DelimiterKind::Parenthesized =>
-            {
-                let values = match delimited.contents {
-                    DelimitedValueContents::Slotted(values)
-                    | DelimitedValueContents::Product(values) => {
-                        values.into_iter().map(|(_, value)| value).collect()
-                    }
-                    DelimitedValueContents::Sequence(values) => values.to_vec(),
-                    DelimitedValueContents::Separated { .. } => {
-                        diagnostics.push(Diagnostic::new(
-                            splice.syntax.span.clone(),
-                            "parenthesized type splice must contain identifiers",
-                        ));
-                        return None;
-                    }
-                };
-                let elements = values
-                    .into_iter()
-                    .map(|value| {
-                        let Value::Syntax(SyntaxValue::Ident(identifier)) = value else {
-                            return None;
-                        };
-                        Some(staple_syntax::TypeElement {
-                            syntax: identifier.syntax.clone(),
-                            name: None,
-                            label: false,
-                            ty: Type::Named(staple_syntax::NamedType {
-                                syntax: identifier.syntax,
-                                namespace: None,
-                                name: identifier.name,
-                            }),
-                            default: None,
-                            spread: false,
-                            mutable: false,
-                            moved: false,
-                        })
-                    })
-                    .collect::<Option<Vec<_>>>();
-                let Some(elements) = elements else {
-                    diagnostics.push(Diagnostic::new(
-                        splice.syntax.span.clone(),
-                        "parenthesized type splice must contain identifiers",
-                    ));
-                    return None;
-                };
-                *ty = Type::Product(staple_syntax::ProductType {
-                    slotted: false,
-                    syntax: delimited.syntax,
-                    elements,
-                    variadic: false,
-                });
-                Some(())
-            }
-            Some(Value::Syntax(value)) => {
-                diagnostics.push(Diagnostic::new(
-                    splice.syntax.span.clone(),
-                    format!(
-                        "type splice `${}` contains {} syntax",
-                        splice.name,
-                        syntax_category(&value)
-                    ),
-                ));
-                None
-            }
-            Some(_) => {
-                diagnostics.push(Diagnostic::new(
-                    splice.syntax.span.clone(),
-                    format!("type splice `${}` does not contain `Syntax`", splice.name),
-                ));
-                None
-            }
-            None => {
-                diagnostics.push(Diagnostic::new(
-                    splice.syntax.span.clone(),
-                    format!("unknown type splice `${}`", splice.name),
-                ));
-                None
-            }
-        };
-    }
-    match ty {
-        Type::Forall(ty) => {
-            substitute_generics(&mut ty.generics, environment, diagnostics)?;
-            substitute_type(&mut ty.body, environment, diagnostics)?;
-        }
-
-        Type::Product(product) => {
-            for element in &mut product.elements {
-                substitute_type(&mut element.ty, environment, diagnostics)?;
-            }
-        }
-        Type::Sum(sum) => {
-            let mut flattened = Vec::with_capacity(sum.alternatives.len());
-            for mut alternative in std::mem::take(&mut sum.alternatives) {
-                substitute_type(&mut alternative, environment, diagnostics)?;
-                if let Type::Sum(nested) = alternative {
-                    flattened.extend(nested.alternatives);
-                } else {
-                    flattened.push(alternative);
-                }
-            }
-            sum.alternatives = flattened;
-        }
-        Type::Function(function) => {
-            substitute_type(&mut function.parameter, environment, diagnostics)?;
-            for resource in &mut function.effects.resources {
-                substitute_type(&mut resource.value_type, environment, diagnostics)?;
-            }
-            substitute_type(&mut function.result, environment, diagnostics)?;
-        }
-        Type::Application(application) => {
-            substitute_type(&mut application.callee, environment, diagnostics)?;
-            substitute_type(&mut application.argument, environment, diagnostics)?;
-        }
-        Type::EffectApplication(application) => {
-            substitute_type(&mut application.callee, environment, diagnostics)?;
-            for resource in &mut application.effects.resources {
-                substitute_type(&mut resource.value_type, environment, diagnostics)?;
-            }
-        }
-        Type::Array(array) => {
-            substitute_type(&mut array.element, environment, diagnostics)?;
-            substitute_type(&mut array.count, environment, diagnostics)?;
-        }
-        Type::Named(named) => {
-            if let Some(namespace) = &mut named.namespace {
-                substitute_identifier(namespace, &mut named.syntax, environment, diagnostics)?;
-            }
-            substitute_identifier(&mut named.name, &mut named.syntax, environment, diagnostics)?;
-        }
-        Type::Inferred(_) | Type::NumberLiteral(_) | Type::StringLiteral(_) => {}
-        Type::Splice(_) => unreachable!(),
-    }
-    Some(())
-}
-
-fn substitute_pattern(
-    pattern: &mut Pattern,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    if let Pattern::Splice(splice) = pattern {
-        return match environment.get(&splice.name).map(EnvironmentBinding::get) {
-            Some(Value::Sequence(_) | Value::Separated { .. }) => {
-                diagnostics.push(unsupported_list_splice(&splice.syntax, &splice.name, "pattern"));
-                None
-            }
-            Some(Value::Syntax(SyntaxValue::Pattern(value))) => {
-                *pattern = value;
-                Some(())
-            }
-            Some(Value::Syntax(value)) => {
-                diagnostics.push(Diagnostic::new(
-                    splice.syntax.span.clone(),
-                    format!(
-                        "pattern splice `${}` contains {} syntax",
-                        splice.name,
-                        syntax_category(&value)
-                    ),
-                ));
-                None
-            }
-            Some(_) => {
-                diagnostics.push(Diagnostic::new(
-                    splice.syntax.span.clone(),
-                    format!(
-                        "pattern splice `${}` does not contain `Syntax`",
-                        splice.name
-                    ),
-                ));
-                None
-            }
-            None => {
-                diagnostics.push(Diagnostic::new(
-                    splice.syntax.span.clone(),
-                    format!("unknown pattern splice `${}`", splice.name),
-                ));
-                None
-            }
-        };
-    }
-    match pattern {
-        Pattern::At(at) => {
-            substitute_type(&mut at.binding.ty, environment, diagnostics)?;
-            substitute_pattern(&mut at.pattern, environment, diagnostics)?;
-        }
-        Pattern::Binding(binding) => substitute_type(&mut binding.ty, environment, diagnostics)?,
-        Pattern::Wildcard(wildcard) => substitute_type(&mut wildcard.ty, environment, diagnostics)?,
-        Pattern::Product(product) => {
-            for element in &mut product.elements {
-                substitute_pattern(element, environment, diagnostics)?;
-            }
-            if let Some(annotation) = &mut product.annotation {
-                substitute_type(annotation, environment, diagnostics)?;
-            }
-        }
-        Pattern::Nominal(nominal) => {
-            if let Some(annotation) = &mut nominal.annotation {
-                substitute_type(annotation, environment, diagnostics)?;
-            }
-            substitute_pattern(&mut nominal.argument, environment, diagnostics)?
-        }
-        Pattern::StringLiteral(_) | Pattern::CharLiteral(_) => {}
-        Pattern::Splice(_) => unreachable!(),
-    }
-    Some(())
-}
-
-fn substitute_item(
-    item: &mut Item,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    if let Item::VisibilitySplice(splice) = item {
-        let value = environment.get(&splice.name).map(EnvironmentBinding::get);
-        let Some(Value::Syntax(SyntaxValue::Visibility(visibility))) = value else {
-            diagnostics.push(Diagnostic::new(
-                splice.syntax.span.clone(),
-                match value {
-                    Some(Value::Syntax(value)) => format!(
-                        "visibility splice `${}` contains {} syntax",
-                        splice.name,
-                        syntax_category(&value)
-                    ),
-                    Some(_) => format!(
-                        "visibility splice `${}` does not contain `Syntax`",
-                        splice.name
-                    ),
-                    None => format!("unknown visibility splice `${}`", splice.name),
-                },
-            ));
-            return None;
-        };
-        let mut replacement = (*splice.item).clone();
-        apply_visibility_to_item(
-            &mut replacement,
-            visibility.kind,
-            splice.syntax.span.clone(),
-            diagnostics,
-        )?;
-        substitute_item(&mut replacement, environment, diagnostics)?;
-        *item = replacement;
-        return Some(());
-    }
-    match item {
-        Item::Modified(modified) => {
-            for modifier in &mut modified.modifiers {
-                if let Some(argument) = &mut modifier.argument
-                    && let Some(expression) = &mut argument.expression
-                {
-                    *expression = substitute_splices(expression, environment, diagnostics)?;
-                }
-            }
-            substitute_item(&mut modified.item, environment, diagnostics)?;
-        }
-        Item::VisibilityMacroInvocation(invocation) => {
-            for modifier in &mut invocation.modifiers {
-                if let Some(argument) = &mut modifier.argument
-                    && let Some(expression) = &mut argument.expression
-                {
-                    *expression = substitute_splices(expression, environment, diagnostics)?;
-                }
-            }
-            invocation.expression =
-                substitute_splices(&invocation.expression, environment, diagnostics)?;
-        }
-        Item::VisibilitySplice(_) => unreachable!(),
-        Item::ItemSplice(splice) => {
-            // A modifier's target is one item, rather than an item list.
-            match environment.get(&splice.name).map(EnvironmentBinding::get) {
-                Some(Value::Syntax(SyntaxValue::Item(replacement))) => *item = *replacement,
-                Some(
-                    Value::Sequence(_)
-                    | Value::Separated { .. }
-                    | Value::Syntax(SyntaxValue::Items(_)),
-                ) => {
-                    diagnostics.push(unsupported_list_splice(&splice.syntax, &splice.name, "nested item"));
-                    return None;
-                }
-                _ => {
-                    diagnostics.push(Diagnostic::new(
-                        splice.syntax.span.clone(),
-                        format!(
-                            "splice `${}` in nested item position requires `Item`",
-                            splice.name
-                        ),
-                    ));
-                    return None;
-                }
-            }
-        }
-        Item::ExternBlock(block) => {
-            for binding in &mut block.bindings {
-                substitute_binding(binding, environment, diagnostics)?;
-            }
-        }
-        Item::TraitDeclaration(declaration) => {
-            for prerequisite in &mut declaration.prerequisites {
-                substitute_trait_bound(prerequisite, environment, diagnostics)?;
-            }
-            for bound in &mut declaration.subtype_bounds {
-                substitute_subtype_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut declaration.equality_bounds {
-                substitute_equality_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut declaration.default_bounds {
-                substitute_default_bound(bound, environment, diagnostics)?;
-            }
-            for associated in &mut declaration.associated_types {
-                for bound in &mut associated.trait_bounds {
-                    substitute_trait_bound(bound, environment, diagnostics)?;
-                }
-                for bound in &mut associated.subtype_bounds {
-                    substitute_subtype_bound(bound, environment, diagnostics)?;
-                }
-                for bound in &mut associated.equality_bounds {
-                    substitute_equality_bound(bound, environment, diagnostics)?;
-                }
-            }
-            for member in &mut declaration.members {
-                substitute_type(&mut member.annotation, environment, diagnostics)?;
-                if let Some(default) = &mut member.default {
-                    *default = substitute_splices(default, environment, diagnostics)?;
-                }
-            }
-        }
-        Item::TraitImplementation(implementation) => {
-            substitute_type_parameter_list(
-                &mut implementation.type_parameters,
-                environment,
-                diagnostics,
-            )?;
-            for bound in &mut implementation.trait_bounds {
-                substitute_trait_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut implementation.subtype_bounds {
-                substitute_subtype_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut implementation.equality_bounds {
-                substitute_equality_bound(bound, environment, diagnostics)?;
-            }
-            for argument in &mut implementation.arguments {
-                substitute_type(argument, environment, diagnostics)?;
-            }
-            for associated in &mut implementation.associated_types {
-                substitute_type(&mut associated.value, environment, diagnostics)?;
-            }
-            for member in &mut implementation.members {
-                member.value = substitute_splices(&member.value, environment, diagnostics)?;
-            }
-        }
-        item @ (Item::Binding(_)
-        | Item::PatternBinding(_)
-        | Item::Assignment(_)
-        | Item::Return(_)
-        | Item::Break(_)
-        | Item::Continue(_)
-        | Item::Expression(_)) => {
-            substitute_block_item(item, environment, diagnostics)?;
-        }
-        Item::TypeDeclaration(declaration) => {
-            substitute_identifier(
-                &mut declaration.name,
-                &mut declaration.syntax,
-                environment,
-                diagnostics,
-            )?;
-            substitute_type_parameter_list(
-                &mut declaration.type_parameters,
-                environment,
-                diagnostics,
-            )?;
-            for bound in &mut declaration.trait_bounds {
-                substitute_trait_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut declaration.subtype_bounds {
-                substitute_subtype_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut declaration.equality_bounds {
-                substitute_equality_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut declaration.default_bounds {
-                substitute_default_bound(bound, environment, diagnostics)?;
-            }
-            if let Some(underlying) = declaration
-                .body
-                .as_mut()
-                .and_then(|body| body.underlying.as_mut())
-            {
-                substitute_type(underlying, environment, diagnostics)?;
-            }
-        }
-        Item::Submodule(submodule) => {
-            substitute_identifier(
-                &mut submodule.name,
-                &mut submodule.syntax,
-                environment,
-                diagnostics,
-            )?;
-            substitute_type_parameter_list(
-                &mut submodule.type_parameters,
-                environment,
-                diagnostics,
-            )?;
-            for bound in &mut submodule.trait_bounds {
-                substitute_trait_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut submodule.subtype_bounds {
-                substitute_subtype_bound(bound, environment, diagnostics)?;
-            }
-            for bound in &mut submodule.equality_bounds {
-                substitute_equality_bound(bound, environment, diagnostics)?;
-            }
-            if let Some(target) = &mut submodule.companion_target {
-                substitute_type(target, environment, diagnostics)?;
-            }
-            substitute_item_list(&mut submodule.module.items, environment, diagnostics)?;
-        }
-        Item::UseDeclaration(declaration) => {
-            for component in &mut declaration.path {
-                substitute_identifier(
-                    component,
-                    &mut declaration.syntax,
-                    environment,
-                    diagnostics,
-                )?;
-            }
-        }
-        Item::MacroDeclaration(_) => {
-            unreachable!("unsupported item output must be rejected before substitution")
-        }
-    }
-    Some(())
-}
-
-fn apply_visibility_to_item(
-    item: &mut Item,
-    kind: VisibilityKind,
-    span: Span,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    if let Item::Modified(modified) = item {
-        return apply_visibility_to_item(&mut modified.item, kind, span, diagnostics);
-    }
-    let visibility = match kind {
-        VisibilityKind::Private => Visibility::Private,
-        VisibilityKind::Package => Visibility::Package,
-        VisibilityKind::Public => Visibility::Public,
-    };
-    match item {
-        Item::ExternBlock(block) => block.visibility = visibility,
-        Item::Submodule(submodule) => submodule.visibility = visibility,
-        Item::UseDeclaration(declaration) => declaration.visibility = visibility,
-        Item::TypeDeclaration(declaration) => declaration.visibility = visibility,
-        Item::TraitDeclaration(declaration) => declaration.visibility = visibility,
-        Item::Binding(binding) => binding.visibility = visibility,
-        _ => {
-            diagnostics.push(Diagnostic::new(
-                span,
-                "visibility may only be spliced onto `let`, `def`, `type`, `extern`, or `trait` declarations",
-            ));
-            return None;
-        }
-    }
-    Some(())
-}
-
-fn substitute_item_list(
-    items: &mut Vec<Item>,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    let mut substituted = Vec::new();
-    for mut item in std::mem::take(items) {
-        if let Item::ItemSplice(splice) = item {
-            let value = environment.get(&splice.name).map(EnvironmentBinding::get);
-            let values = match value {
-                Some(Value::Syntax(SyntaxValue::Item(item))) => {
-                    substituted.push(*item);
-                    continue;
-                }
-                Some(Value::Sequence(values)) => values,
-                Some(Value::Syntax(SyntaxValue::Items(items))) => {
-                    substituted.extend(items);
-                    continue;
-                }
-                _ => {
-                    diagnostics.push(Diagnostic::new(
-                        splice.syntax.span,
-                        format!(
-                            "`${}` on its own line is an item splice \
-                             and requires `Item` or `Sequence<Item>`",
-                            splice.name
-                        ),
-                    ));
-                    return None;
-                }
-            };
-            for value in values {
-                let Value::Syntax(SyntaxValue::Item(item)) = value else {
-                    diagnostics.push(Diagnostic::new(
-                        splice.syntax.span.clone(),
-                        format!("item splice `${}` contains a non-item value", splice.name),
-                    ));
-                    return None;
-                };
-                substituted.push(*item);
-            }
-        } else {
-            substitute_item(&mut item, environment, diagnostics)?;
-            substituted.push(item);
-        }
-    }
-    *items = substituted;
-    Some(())
-}
-
-fn substitute_type_parameter_list(
-    parameters: &mut Vec<staple_syntax::TypeParameterPattern>,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    let mut substituted = Vec::new();
-    for parameter in std::mem::take(parameters) {
-        let staple_syntax::TypeParameterPattern::Splice(splice) = parameter else {
-            substituted.push(parameter);
-            continue;
-        };
-        let value = environment.get(&splice.name).map(EnvironmentBinding::get);
-        let values = match value {
-            Some(Value::Syntax(SyntaxValue::Ident(identifier))) => {
-                vec![Value::Syntax(SyntaxValue::Ident(identifier))]
-            }
-            Some(Value::Separated {
-                elements,
-                separator,
-                ..
-            }) if matches!(*separator, Value::Syntax(SyntaxValue::Comma(_))) => elements,
-            _ => {
-                diagnostics.push(Diagnostic::new(
-                    splice.syntax.span,
-                    format!(
-                        "type-parameter splice `${}` requires `Ident` \
-                         or `Separated<Ident<String>, Comma>`",
-                        splice.name
-                    ),
-                ));
-                return None;
-            }
-        };
-        for value in values {
-            let Value::Syntax(SyntaxValue::Ident(identifier)) = value else {
-                diagnostics.push(Diagnostic::new(
-                    splice.syntax.span.clone(),
-                    format!(
-                        "type-parameter splice `${}` contains a non-identifier value",
-                        splice.name
-                    ),
-                ));
-                return None;
-            };
-            substituted.push(staple_syntax::TypeParameterPattern::Binding(
-                staple_syntax::TypeParameterBinding {
-                    syntax: identifier.syntax,
-                    name: identifier.name,
-                },
-            ));
-        }
-    }
-    *parameters = substituted;
-    Some(())
-}
-
-fn substitute_identifier(
-    name: &mut String,
-    syntax: &mut Syntax,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    let Some(splice) = name.strip_prefix('$') else {
-        return Some(());
-    };
-    match environment.get(splice).map(EnvironmentBinding::get) {
-        Some(Value::Syntax(SyntaxValue::Ident(identifier))) => {
-            syntax.record_identifier_origin(identifier.name.clone(), &identifier.syntax);
-            *name = identifier.name;
-            Some(())
-        }
-        _ => {
-            diagnostics.push(Diagnostic::new(
-                Span::Compiler,
-                format!("identifier splice `${splice}` requires `Ident<String>`"),
-            ));
-            None
-        }
-    }
-}
-
 /// Which names a hygiene pass renames, and the mark each takes.
 enum Marks {
-    /// Every name, with one mark: a fragment the interpreter wrote.
+    /// Every name, with one mark: a fragment one expansion wrote.
     All(u64),
     /// Names a quotation of one compiled call wrote, each with its quotation's
     /// mark, which its tokens carry. A name spliced in from the caller keeps
@@ -17597,24 +9572,6 @@ fn forall_types(ty: &staple_syntax::ForallType) -> impl Iterator<Item = &Type> {
         )
 }
 
-fn substitute_generics(
-    generics: &mut staple_syntax::GenericParameters,
-    environment: &Environment,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<()> {
-    substitute_type_parameter_list(&mut generics.parameters, environment, diagnostics)?;
-    for bound in &mut generics.trait_bounds {
-        substitute_trait_bound(bound, environment, diagnostics)?;
-    }
-    for bound in &mut generics.subtype_bounds {
-        substitute_subtype_bound(bound, environment, diagnostics)?;
-    }
-    for bound in &mut generics.equality_bounds {
-        substitute_equality_bound(bound, environment, diagnostics)?;
-    }
-    Some(())
-}
-
 fn freshen_generics(
     expander: &mut MacroExpander,
     generics: &mut staple_syntax::GenericParameters,
@@ -17686,87 +9643,6 @@ fn reject_compile_forall(ty: &Type, diagnostics: &mut Vec<Diagnostic>) {
         | Type::StringLiteral(_)
         | Type::Splice(_) => {}
     }
-}
-
-fn modifier_call_field_types() -> Vec<CompileType> {
-    vec![
-        CompileType::Meta(MetaType::Sequence(Box::new(MetaType::Ident(None)))),
-        CompileType::Meta(MetaType::Ident(None)),
-        CompileType::Meta(MetaType::Optional(Box::new(MetaType::Syntax))),
-    ]
-}
-
-fn modifier_call_value(invocation: &ModifierInvocation) -> Value {
-    // Each path segment gets the syntax of its own token so that splicing a
-    // name emits just that name, not the whole `@path(argument)` invocation.
-    let tokens = invocation.syntax.tokens();
-    let segments = tokens
-        .iter()
-        .enumerate()
-        .filter(|(_, token)| !token.kind.is_trivia())
-        .skip(1)
-        .take_while(|(_, token)| token.kind != staple_syntax::TokenKind::LParen)
-        .filter(|(_, token)| token.kind != staple_syntax::TokenKind::Dot)
-        .map(|(index, _)| syntax_slice(&invocation.syntax, index, index + 1))
-        .collect::<Vec<_>>();
-    let path = invocation
-        .namespace
-        .as_deref()
-        .map(|path| path.split('.').collect::<Vec<_>>())
-        .unwrap_or_default();
-    let ident = |index: usize, name: &str| {
-        let syntax = if segments.len() == path.len() + 1 {
-            segments[index].clone()
-        } else {
-            invocation.syntax.clone()
-        };
-        Value::Syntax(SyntaxValue::Ident(staple_syntax::NameExpression {
-            syntax,
-            name: name.to_owned(),
-        }))
-    };
-    let namespace = path
-        .iter()
-        .enumerate()
-        .map(|(index, name)| ident(index, name))
-        .collect::<Vec<_>>();
-    let argument = match &invocation.argument {
-        Some(argument) => {
-            let tokens = argument.syntax.tokens();
-            let first = tokens
-                .iter()
-                .position(|token| !token.kind.is_trivia())
-                .unwrap();
-            let last = tokens
-                .iter()
-                .rposition(|token| !token.kind.is_trivia())
-                .unwrap();
-            Value::Nominal(
-                "Some".to_owned(),
-                Box::new(Value::Syntax(SyntaxValue::Raw(syntax_slice(
-                    &argument.syntax,
-                    first + 1,
-                    last,
-                )))),
-            )
-        }
-        None => Value::Nominal(
-            "None".to_owned(),
-            Box::new(Value::Product(Vec::new().into(), false)),
-        ),
-    };
-    Value::Product(
-        vec![
-            (
-                Some("namespace".to_owned()),
-                Value::Sequence(namespace.into()),
-            ),
-            (Some("name".to_owned()), ident(path.len(), &invocation.name)),
-            (Some("argument".to_owned()), argument),
-        ]
-        .into(),
-        false,
-    )
 }
 
 fn vocabulary_argument_meta(ty: &Type) -> Option<MetaType> {

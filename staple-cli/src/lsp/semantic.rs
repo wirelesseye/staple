@@ -2004,7 +2004,7 @@ mod tests {
     #[test]
     fn classifies_outer_references_inside_a_macros_own_body() {
         // A macro's body is never resolved or type-checked as ordinary code
-        // (it is only interpreted by the macro expander), so a reference to
+        // (it runs as compiled macro code), so a reference to
         // an outer function made directly from within it (not inside a
         // `quote`/`parse_quote` template) used to have no symbol and no
         // checked type at all, leaving it classified as a plain unresolved

@@ -11,7 +11,7 @@ use staple_syntax::{Expression, ModifierArgument, Syntax, TypeBodyKind, Visibili
 use super::compiled_call::{trimmed, with_docs, written};
 use super::{
     DelimitedMetaContents, MacroArgument, MacroCallMetadata, MetaType, OpaqueModifier,
-    SyntaxValue, Value, candidate_ends, constructed_separator, delimiter_kind_matches,
+    SyntaxValue, MatchedValue, candidate_ends, constructed_separator, delimiter_kind_matches,
     find_top_level_separator, leading_doc_modifiers, match_syntax_leaf, matching_close,
     meta_argument_expression, parse_parameter_syntax, parse_pattern_argument, parse_type_argument,
     skip_trivia, structural_syntax_value, syntax_slice, trim_trailing_trivia, type_category_matches,
@@ -151,7 +151,7 @@ pub(super) fn syntax_tree(expected: &MetaType, syntax: &Syntax, ids: &mut usize)
             if skip_trivia(syntax.tokens(), consumed, length) != length {
                 return None;
             }
-            let Value::Syntax(value) = value else {
+            let MatchedValue::Syntax(value) = value else {
                 return None;
             };
             leaf_tree(value)
@@ -224,11 +224,9 @@ fn metadata_tree(metadata: &MacroCallMetadata) -> ArgTree {
     let modifiers = metadata
         .modifiers
         .iter()
-        .enumerate()
-        .filter_map(|(index, invocation)| {
+        .filter_map(|invocation| {
             leaf_tree(SyntaxValue::Modifier(OpaqueModifier {
                 invocation: invocation.clone(),
-                enclosing: (index == 0).then(|| metadata.syntax.clone()),
             }))
         })
         .collect();
@@ -291,8 +289,8 @@ fn delimited_tree(expected: &MetaType, syntax: &Syntax, ids: &mut usize) -> Opti
             separated_trees(syntax, first + 1, last, element, separator, ids)?
         }
     };
-    // The group's expression is parsed for the interpreter's value; parsing
-    // it here keeps fresh syntax ids in step.
+    // Argument matching parses the group's expression too; parsing it here
+    // keeps fresh syntax ids in step.
     let _ = staple_syntax::parse_expression_fragment(syntax, ids);
     Some(ArgTree::Group(trimmed(syntax), Box::new(contents)))
 }

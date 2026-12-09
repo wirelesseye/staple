@@ -15,7 +15,7 @@ use staple_syntax::{Diagnostic, Item, Span, Syntax, SyntaxId, TokenKind};
 use super::lower_quote::TemplateTable;
 use super::{
     MacroArgument, MacroDefinition, MacroExpander, MetaType, SyntaxValue,
-    Value, match_syntax_fragment, syntax_category,
+    MatchedValue, match_syntax_fragment, syntax_category,
 };
 use crate::codegen::UNKNOWN_CALLER_FILE;
 use crate::macro_runtime::args::ArgTree;
@@ -224,9 +224,8 @@ pub trait MacroBackend: Send {
         Vec::new()
     }
 
-    /// Executes one macro call through compiled code. Returning `None` leaves
-    /// the call to the interpreter (allowed only when strict compiled mode is
-    /// off, as in the comparison harness).
+    /// Executes one macro call through compiled code. `None` means the
+    /// backend couldn't make the call, which the expander reports.
     fn call(&mut self, call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>>;
 
     /// Runs the entry of a `const` through compiled code, returning the syntax
@@ -466,22 +465,9 @@ impl MacroExpander {
             .collect()
     }
 
-    /// A function-style call's argument trees, when compiled code makes calls.
-    pub(super) fn call_trees(
-        &mut self,
-        definition: &MacroDefinition,
-        arguments: &[MacroArgument],
-    ) -> Option<Vec<ArgTree>> {
-        if !compiling() {
-            return None;
-        }
-        self.argument_trees(definition, arguments)
-    }
-
-
-    /// Makes a call through compiled code, when it can take it. The outer
-    /// `None` leaves the call to the interpreter; the inner one is a call that
-    /// failed, with its diagnostic reported.
+    /// Makes a call through compiled code. The outer `None` is a call the
+    /// backend couldn't make; the inner one is a call that failed, with its
+    /// diagnostic reported.
     pub(super) fn call_compiled(
         &mut self,
         definition: &MacroDefinition,
@@ -509,8 +495,8 @@ impl MacroExpander {
         };
         Some(match result {
             Ok(ExpandedSyntax(mut value)) => {
-                // The names a quotation binds take its mark, as the
-                // interpreter renames them, and each node resolves where its
+                // The names a quotation binds take its mark, and each node
+                // resolves where its
                 // tokens were written: quoted ones in the macro's module,
                 // spliced ones at the caller.
                 let marks = super::Marks::Quoted(quotation_marks(&value, first_mark..self.next_mark));
@@ -594,9 +580,8 @@ impl MacroExpander {
 
     /// Records a modifier call: its argument, when it has one, and the item.
     ///
-    /// The interpreter binds a modifier's `Parenthesized<…>` argument to what
-    /// is inside the parentheses. Its declared type is the group, so the tree
-    /// is the group, around the argument's parenthesized syntax.
+    /// A modifier's `Parenthesized<…>` argument is declared as the group, so
+    /// its tree is the group, around the argument's parenthesized syntax.
     pub(super) fn record_modifier_call(
         &mut self,
         definition: &MacroDefinition,
@@ -629,11 +614,6 @@ impl MacroExpander {
             });
         })
     }
-}
-
-/// `trees`, when compiled code makes calls.
-pub(super) fn when_compiling(trees: Option<Vec<ArgTree>>) -> Option<Vec<ArgTree>> {
-    trees.filter(|_| compiling())
 }
 
 /// A modifier call's trees: its argument, when it has one, and the item. The
@@ -756,8 +736,7 @@ fn modified_syntax(item: &Item) -> Option<Syntax> {
 /// A quotation stamps every token it writes, and the identifiers and
 /// literals the call constructs share one more mark of the call. Only a
 /// quotation writes keywords and punctuation, so a mark one of those carries
-/// is a quotation's. The interpreter splices a constructed identifier without
-/// renaming it.
+/// is a quotation's. A constructed identifier is spliced without renaming.
 pub(super) fn quotation_marks(value: &SyntaxValue, marks: std::ops::Range<u64>) -> HashSet<u64> {
     let mut quoted = HashSet::new();
     let mut add = |syntax: &Syntax| {
@@ -825,9 +804,8 @@ pub(super) fn trimmed(syntax: &Syntax) -> Syntax {
 /// Reads a compiled macro's result by its declared category, with fresh ids.
 ///
 /// Raw `Syntax` stays a fragment, which the expander parses where it places
-/// it, as it does an interpreted one. A `Sequence<Item>` is a list of items.
-/// Every other category is parsed as the interpreter parses that category's
-/// arguments.
+/// it. A `Sequence<Item>` is a list of items. Every other category is parsed
+/// as argument matching parses that category's arguments.
 pub(crate) fn compiled_result(
     result: &MetaType,
     syntax: Syntax,
@@ -840,7 +818,7 @@ pub(crate) fn compiled_result(
                 .map_err(|error| error.message)?,
         ),
         result => match match_syntax_fragment(result, &syntax, next_syntax_id) {
-            Some(Value::Syntax(value)) => value,
+            Some(MatchedValue::Syntax(value)) => value,
             _ => {
                 return Err(format!(
                     "the macro produced `{}`, which is not `{}` syntax",

@@ -4,12 +4,11 @@
 //! template the compiler kept when it lowered the quotation, and `splices`
 //! holds one syntax value per distinct name the fragment splices, in order of
 //! first use. Compiled `__quote` hands the values to the host one at a time,
-//! and the host fills the template the same way the interpreter fills a raw
-//! quotation.
+//! and the host fills the template.
 //!
 //! The parent owns hygiene. A macro call carries a [`CallContext`] that says
-//! which expansion marks the call may use; each quotation takes the next one,
-//! as each interpreted quotation does. Quoted tokens are stamped with the
+//! which expansion marks the call may use; each quotation takes the next one.
+//! Quoted tokens are stamped with the
 //! module that wrote the quotation and that mark, and spliced tokens keep the
 //! hygiene they bring.
 
@@ -78,10 +77,9 @@ pub(crate) fn next_mark() -> u64 {
 
 /// The module, mark and span of an identifier the current call constructs.
 ///
-/// The interpreter gives each constructed identifier a mark of its own when
-/// it is built. Compiled code learns of one only when it is spliced, and may
-/// splice it more than once, so every identifier one call constructs shares a
-/// mark. That keeps `let $name = ...; $name` one binding.
+/// Compiled code learns of a constructed identifier only when it is spliced,
+/// and may splice it more than once, so every identifier one call constructs
+/// shares a mark. That keeps `let $name = ...; $name` one binding.
 pub(crate) fn constructed_identifier() -> (ModuleId, u64, Span) {
     let mark = CONTEXT.with(|current| current.borrow().identifier_mark);
     let mark = mark.unwrap_or_else(|| {
