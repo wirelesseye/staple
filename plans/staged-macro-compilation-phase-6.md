@@ -471,7 +471,7 @@ the standard library and the examples.
 | 8. One view of the standard library | done | | `std.syntax` has no stage markers: the interpreter-only items are gone, the compiled ones are unmarked, and `stage_items.rs` is deleted. The expanded program drops `std.syntax`'s bindings, implementations and intrinsics; every closure library carries the part of them the compiler and its traits need. The `ordinary_syntax_types` gates stay; see Findings. `verify.sh full`: workspace tests 2466 passed (one test of the stage modifiers was deleted), closure check clean. The macro-library tests failed in the run because their debug server binary was stale; `test-macro-libraries.sh` now builds it, and all 42 pass. The gate run showed four differences; after a fix that keeps the negative implementations, a rerun gives 230/232: the `conversions_as` rendering artifact, and `stdlib/syntax.sta`, whose expansion now also shows `MatchNode` and `FromMatch`. Line counts and test times under Measurements; see Findings. |
 | 9. Product impls over packs | done | | `std.syntax` parses and decodes products of any length with four rest impls in place of the 28 fixed-arity ones; `__match_rest` gives a product's tail. Every parse probe gives the message the fixed-arity impls gave, except `a, b,,`, which now reports the leftover at the first trailing comma. A CLI test decodes 9-element products on the macro server. `verify.sh quick`: workspace tests 2466 passed, macro-library tests 43 passed, expansion gate 228/232, closure check skipped (no change since `HEAD`). Of the four differences, `stdlib/fs.sta` and `stdlib/rand.sta` were timeouts under the gate's parallel load; each expands in about 4 seconds alone and matches the baseline. `stdlib/syntax.sta` shows `MatchNode` and `FromMatch`, as after task 8; the `HEAD` copy expands to the same output. The fourth is the `conversions_as` rendering artifact. See Findings. |
 | 10. Split the expander | done | | Matching moved to `macro_expand/matching.rs` (1,681 lines) and hygiene to `macro_expand/hygiene.rs` (1,094 lines); `macro_expand.rs` is 6,888 lines, down from 9,647. Moves only, with visibility narrowed to what other modules use. `verify.sh quick`: workspace tests 2466 passed, macro-library tests 43 passed, expansion gate 230/232 (the `conversions_as` rendering artifact, and `stdlib/syntax.sta` showing `MatchNode` and `FromMatch` as after task 8), closure check clean over 232 inputs. See Findings. |
-| 11. Language reference | not started | | |
+| 11. Language reference | done | | `Staple.md` describes compile-time code as ordinary compiled code, limited by the macro server's time limit and stack and 128 nested expansions, with effects under the ordinary rules; the run-time-only statements and every mention of the interpreter and step budget are gone. Every example was checked against the compiler and the failing ones fixed. Checking an unused macro whose body calls other macros failed with "unknown name"; fixed in `check_unchecked_code`, with a test. `verify.sh quick`: workspace tests 2467 passed, macro-library tests 43 passed, expansion gate 230/232 (the same two as after task 10), closure check clean over 232 inputs. See Findings. |
 | 12. Close out | not started | | |
 
 ## Measurements
@@ -1000,3 +1000,36 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
 - The worktree's disk filled during the task (`target/debug/deps` had grown
   to 112 GB of stale test binaries), which made a test link fail. Clearing
   `target/debug/incremental` freed enough to finish.
+
+### Task 11: language reference
+
+- The "Compile-time evaluation supports …" paragraph and its list are
+  replaced by the compile-time rules: macro bodies and their helpers are
+  type-checked and compiled like any function, so loops, recursion, ranges,
+  `List` and `String` work; effects follow the ordinary effect rules with the
+  compile-time restrictions; the limits are the macro server's time limit and
+  stack, and 128 nested expansions. "Compile-time phases" now says an unused
+  macro is checked at the end of expansion.
+- The statements that ranges, `to_list` and `collect` into `List` or
+  `String` are run-time only are gone, and so are the false ones that `with`,
+  `resource` and `?` are unavailable in macro code; all of these work. The
+  `Sequence` example is now a `count_names` macro that uses `filter_map`,
+  `collect` and `for`.
+- Checking the examples found several that no longer compiled. Macro
+  parameters are borrowed, so the identity examples and the modifier example
+  return their parameter with `move`. `Ident String` became `Ident<String>`,
+  the `Parse` impl example defines the `Pair` it uses, and `build_call`
+  passes an `Expr`. The at-pattern rule now says macro code follows it too:
+  an `@` pattern can't bind a syntax value, which isn't `Copy`.
+- The products bullet still described arities 2 to 8, which task 9 removed;
+  it now says products of any length are parsed.
+- Bug: the end-of-expansion check of an unused macro failed with "unknown
+  name `for`" when the macro's body called another macro. The module walk
+  leaves macro bodies and helpers as written, and the check compiled them
+  without expanding them. `check_unchecked_code` now settles each unused
+  macro's closure first, as making a macro ready does, in a soft stage so
+  that a cycle it closes is not reported. A real error in such a macro is
+  still reported. Test:
+  `an_unused_macro_has_its_macro_calls_expanded_before_the_check`.
+- A final search of `Staple.md` finds no mention of the interpreter, the
+  step budget, `--macro-engine` or run-time-only compile-time features.

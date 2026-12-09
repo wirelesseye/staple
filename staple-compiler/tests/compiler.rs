@@ -15199,6 +15199,33 @@ fn an_unused_macro_with_a_bad_macro_call_is_reported() {
 }
 
 #[test]
+fn an_unused_macro_has_its_macro_calls_expanded_before_the_check() {
+    let messages = expansion_messages(concat!(
+        "use std.syntax.*\n",
+        "use std.flow.(for, if)\n",
+        "macro count = move arguments: Sequence<Expr> => Expr :: {\n",
+        "    let mut total = 0\n",
+        "    for argument in arguments { total = total + 1 }\n",
+        "    if (total > 0) { Lift.lift total } else { Lift.lift 0 }\n",
+        "}\n",
+    ));
+    assert_eq!(messages, Vec::<String>::new());
+    let messages = expansion_messages(concat!(
+        "use std.syntax.*\n",
+        "use std.flow.for\n",
+        "macro count = move arguments: Sequence<Expr> => Expr :: {\n",
+        "    let mut total = 0\n",
+        "    for argument in arguments { total = total + \"one\" }\n",
+        "    Lift.lift total\n",
+        "}\n",
+    ));
+    assert!(
+        messages.iter().any(|message| message.contains("expected `I32`, found `String`")),
+        "{messages:?}"
+    );
+}
+
+#[test]
 fn a_call_that_fails_to_expand_is_reported_once() {
     let messages = expansion_messages(concat!(
         "use std.syntax.(Expr, parse_quote)\n",

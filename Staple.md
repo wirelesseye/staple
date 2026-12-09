@@ -87,9 +87,11 @@ inspection only: a `Type` value is spliced as written. A macro body is a compile
 whose parameters use a slotted list, followed by a single `=>` before the
 body — never a curried `a => b => body` chain. Every parameter consumes one
 atomic syntax unit, and every parameter needs a type, either from the macro's
-annotation (`macro identity: Expr -> Expr = expr => expr`) or written on the
-parameter (`macro identity = expr: Expr => expr`). A parameter with neither is
-an error:
+annotation (`macro identity: move Expr -> Expr = move expr => expr`) or
+written on the parameter (`macro identity = move expr: Expr => expr`). Returning
+a parameter moves it, so these take it with `move` (see
+[Move and borrow parameters](#move-and-borrow-parameters)). A parameter with
+neither type is an error:
 
 ```staple
 macro choose = (condition: Expr; then: Expr; else: Expr) => Expr :: parse_quote {
@@ -404,7 +406,7 @@ macro fields = body: Braced<Syntax> => {
 }
 
 let mut input = stream contents
-let name = Parse.parse.<Ident String> input?
+let name = Parse.parse.<Ident<String>> input?
 let comma = Parse.parse.<Comma> input?
 ```
 
@@ -443,12 +445,8 @@ The built-in nodes implement `Parse` with ordinary `impl` items in
   require them to be used up. The result keeps the group's original syntax.
 - Products `(A; B)` and `(A, B)`, `Sequence<T>` (until the stream ends or `T`
   stops parsing), and `Separated<T, Comma>` (an optional trailing comma).
-  Products have implementations for two through eight elements, slotted or
-  comma-separated. A larger product has no implementation, which the check
-  described in [Compile-time phases](#compile-time-phases) reports, whether it
-  is a `Parse` target or a product inside a macro parameter. Group its elements
-  into nested products or use a `Sequence` instead. A macro's own slots are
-  not a product and have no such limit.
+  Products of any length are parsed, slotted or comma-separated; a comma
+  product takes one optional trailing comma.
 
 A program adds its own implementations. They are ordinary Staple code that runs
 at compile time, may be generic, and recurse through `Parse.parse`:
@@ -464,6 +462,8 @@ impl Parse KeyValue {
         Ok (KeyValue (key: key, value: value))
     }
 }
+
+pub type Pair<T> wrap pub (first: T, second: T)
 
 impl<T where Parse T> Parse Pair<T> {
     parse = mut input => {
@@ -503,7 +503,7 @@ macro replace_argument = (value: CallExpr; move replacement: Expr) => {
 
 macro build_call = _: Expr => {
     let name = Ident "generated"
-    let call = CallExpr (callee: name, argument: quote { 1 })
+    let call = CallExpr (callee: name, argument: parse_quote { 1 })
     call
 }
 ```
@@ -564,7 +564,7 @@ Modifier macros are the item-input form. They are declared with `macro @name`
 and applied immediately before a resolver-safe definition:
 
 ```staple
-macro @identity: Item -> Item = item => item
+macro @identity: move Item -> Item = move item => item
 
 macro @replace: (Parenthesized<Expr>; Item) -> Item = (argument; item) => {
     let Parenthesized (value) = Clone.clone argument
@@ -790,23 +790,20 @@ from matching. Any syntax left after the shorter expansion is applied to its
 result as an ordinary call. Imports, renames, namespaces, and re-exports carry
 the whole overload set, but overload sets from unrelated imports do not merge.
 
-Compile-time evaluation supports pure functions, bindings, reassignable and
-mutable local cells, products, matches, literals, recursion, pure integer
-operations, and `loop` with `break`, `break value`, and `continue`. `return`
-and `?` inside a loop leave the enclosing function. It rejects external or runtime-only effects. Expansion is limited
-to 128 nested macros and each top-level invocation is limited to 1,000,000
-evaluation steps. A macro may expand to a call of itself, usually on fewer
+Compile-time code is ordinary code. A macro's body and the helpers it calls are
+type-checked and compiled like any other function (see
+[Compile-time phases](#compile-time-phases)), so whatever the language allows
+at run time is allowed there too, including loops, recursion, ranges, `List`
+and `String`. Its effects follow the ordinary effect rules, with the
+restrictions in [Compile-time effects](#compile-time-effects). The limits are
+the macro server's time limit and stack (see
+[Compiled macro code](#compiled-macro-code)), and expansion is limited to 128
+nested macros. A macro may expand to a call of itself, usually on fewer
 arguments, as `if` does for each `else if` arm; the nesting limit stops one
 that never finishes. A diagnostic from such a call is reported where the call
-that produced it was. Syntax
-values are compile-time-only. This release supports `parse_quote`-driven
-contextual expression, type, pattern, item, and item-sequence quotation;
-`quote`'s opaque fragments; structured identifier and call expressions;
-scalar splices; plain item-list and expression splices and delimited comma lists; streaming `Parse`
-of syntax; and ordinary trait and companion calls, including iterator pipes.
-It also supports opaque item input through modifier macros and atomic visibility
-syntax. Function-style item input, item inspection, and structured access to other
-expression forms remain future work.
+that produced it was. Syntax values are compile-time-only. Function-style item
+input, item inspection, and structured access to expression forms other than
+identifiers, calls, and string and character literals remain future work.
 
 Trait calls in macro code, such as `Iterator.next iter` or
 `let value: T = Default.default ()`, select their implementation by the
@@ -821,17 +818,23 @@ iterator companion operations. Pipes select nominal companions first, then
 applicable blanket companions, lexical helpers, and trait members.
 
 ```staple
-let names: Sequence<Ident> = fields |> map ((field: Field) => field.name) |> collect
-let count = names |> fold 0 ((total, _) => total + 1)
-for name in names { /* use name */ }
+macro count_names = move arguments: Sequence<Expr> => Expr :: {
+    let names: Sequence<Ident<String>> = arguments |> filter_map ((argument: Expr) => match argument {
+        name: Ident<String> => Some name,
+        _ => None,
+    }) |> collect
+    let mut count = 0
+    for name in names { count = count + 1 }
+    Lift.lift count
+}
 ```
 
-At compile time, `collect` needs an expected `Sequence<...>` type or explicit
-arguments such as `collect.<Sequence<Expr>, _>`. Sequence and comma-separated
-parsing use loops, so their length is bounded by the evaluation-step budget
-rather than recursive helper depth. Ranges, `to_list`, and collecting into
-`List<T>` or `String` remain runtime-only because their implementations need
-width-specific dispatch or runtime storage intrinsics.
+Iterating consumes the sequence, so the macro takes `arguments` with `move`;
+a borrowed parameter can't be consumed (see
+[Move and borrow parameters](#move-and-borrow-parameters)).
+
+As at run time, `collect` needs an expected type, such as `Sequence<...>`, or
+explicit arguments such as `collect.<Sequence<Expr>, _>`.
 
 Compiler-provided macros use typed bodyless contracts. `std.syntax` declares
 `pub macro quote: Braced<Syntax> -> Syntax` and
@@ -1011,8 +1014,9 @@ A `quote` result is `Syntax`, so such a macro needs no annotation. A
 
 A macro that the standard library doesn't define is checked this way before it
 first runs, and a macro whose code fails the check does not run. The standard
-library's own macros are checked with the library. The check does not change
-what macros do.
+library's own macros are checked with the library. A macro that nothing calls
+is checked too, at the end of expansion, so an error in it is reported even
+though it never runs. The check does not change what macros do.
 
 #### Compile-time effects
 
@@ -1159,8 +1163,8 @@ panic: expected a positive value at src/main.sta:7:9
 ```
 
 A binding that is modified only by `@doc` or `@track_caller` remains available
-to compile-time macro evaluation, so macro bodies can still call `panic`, which
-reports a compile-time diagnostic there.
+to macro code, so macro bodies can still call `panic`, which reports a
+compile-time diagnostic there.
 
 ## Source files
 
@@ -2792,10 +2796,10 @@ position; it does not select a sum alternative independently of the nested
 pattern. At-patterns are available in `let` bindings, function parameters,
 match arms, propagating bindings, and quoted or spliced patterns.
 
-At runtime, the complete value must be `Copy`, because the alias and nested
-bindings receive independent copies. This also means mutating a `mut` alias
-does not change its nested bindings. Compile-time syntax patterns use the
-compile-time evaluator's ordinary value-copying behavior instead. Product
+The complete value must be `Copy`, because the alias and nested bindings
+receive independent copies. This also means mutating a `mut` alias does not
+change its nested bindings. Macro code follows the same rule, so an `@`
+pattern can't bind a syntax value, which isn't `Copy`. Product
 function parameters retain their flattened calling convention; the callee
 reconstructs the complete product when the alias is used.
 
@@ -3544,9 +3548,9 @@ The runtime supplies a target-specific stdio bridge using length-based
 messages use a best-effort write and flush to standard error, including embedded
 NUL bytes, without recursively panicking if the diagnostic cannot be written.
 
-Macros may quote, splice, generate, and transform resource syntax. Attempting
-to evaluate `resource` or `with` as a compile-time macro operation is rejected;
-providers exist only in runtime lexical scopes.
+Macros may quote, splice, generate, and transform resource syntax. Macro code
+may also supply and use resources with `with` and `resource`, as ordinary code
+does.
 
 Nested providers continue to shadow by nominal resource type.
 
@@ -5001,7 +5005,7 @@ coroutine.
 **Where `await` may appear.** `await` is allowed only directly inside a `coro`
 body. An ordinary nested function does not inherit that permission, and `await`
 is rejected inside reactions, derived bindings, batching callbacks, and
-compile-time evaluation.
+compile-time code.
 
 Within the body, `await` must be a **statement** — `let x = await e` or a bare
 `await e` — including inside `match` arms and `loop` bodies, but not as a
@@ -6710,8 +6714,7 @@ the compiler joins the trailing value with every residual; `load` above infers
 `Ok<Tree> | IOError | ParseError`. `Option` and `Result` can share a function,
 which then returns `Ok<T> | None | E`. With a declared result, every residual
 must be contained in it. A `Try` type whose `Residual` is `Never`, such as
-`Ok<I32>`, adds nothing. `?` is only allowed inside a function and is not
-available during compile-time macro evaluation.
+`Ok<I32>`, adds nothing. `?` is only allowed inside a function.
 
 `?` ends the application on its left: `f a b ?` is `(f a b) ?`, and so is a
 `|>` pipeline so far, so `x |> parse ? |> check ?` is `((x |> parse) ? |> check) ?`.

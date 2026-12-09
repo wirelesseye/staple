@@ -486,7 +486,19 @@ impl MacroExpander {
         let mut wanted_items = std::collections::BTreeSet::new();
         let mut macros_used = std::collections::BTreeSet::new();
         for seed in &seeds {
-            let closure = self.macro_closure(*seed);
+            // The walk leaves macro bodies and helpers as written, so the
+            // closure is expanded here, as making a macro ready does. Nothing
+            // called this code, so a cycle it closes is not an error.
+            let seed_span = self.closure.items[seed].span.clone();
+            let saved = self.save_state();
+            self.soft_stage += 1;
+            let settled = self.settle(&seed_span, |expander| expander.macro_closure(*seed));
+            self.soft_stage -= 1;
+            self.restore_state(saved);
+            let closure = match settled {
+                Ok(closure) => closure,
+                Err(()) => self.macro_closure(*seed),
+            };
             wanted_items.extend(closure.items);
             macros_used.extend(closure.macros_used);
         }
