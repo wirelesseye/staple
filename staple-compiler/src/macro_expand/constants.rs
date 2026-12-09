@@ -337,7 +337,11 @@ impl MacroExpander {
         };
         let program_started = std::time::Instant::now();
         let reported = self.diagnostics.len();
-        let Ok(compiled_only) = self.compiled_only(span) else {
+        let reached = ready
+            .iter()
+            .flat_map(|constant| constant.closure.items.iter().copied())
+            .collect();
+        let Ok(mut wanted_items) = self.with_syntax_library(reached, span) else {
             for constant in &ready {
                 self.constant_failures.insert(constant.pending.binding.syntax.id);
             }
@@ -350,9 +354,8 @@ impl MacroExpander {
         };
         let module = first.pending.module;
         let name = first.pending.binding.name.clone();
-        let mut wanted_items = compiled_only.closure.clone();
         let mut macros_used = BTreeSet::new();
-        let mut added = compiled_only.items.clone();
+        let mut added = Vec::new();
         let mut entries = Vec::with_capacity(ready.len());
         for constant in &ready {
             self.checked_units

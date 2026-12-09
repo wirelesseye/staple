@@ -7,7 +7,7 @@
 //! so the closure is rescanned once the items are expanded.
 use super::scan::{RawRef, Scan};
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// The unit of expansion: the syntax id of a top-level item of some module.
 pub(crate) type ItemId = SyntaxId;
@@ -122,6 +122,9 @@ pub(super) struct ClosureIndex {
     companions: HashMap<ItemId, Rc<Vec<CompanionEntry>>>,
     /// The units that currently contain an implementation.
     impl_origins: BTreeSet<ItemId>,
+    /// Items every library carries with what they reach, so a closure that
+    /// reaches one doesn't follow it further.
+    pub(super) shared: HashSet<ItemId>,
     std_modules: StdModules,
 }
 
@@ -213,6 +216,7 @@ impl ClosureIndex {
             impls: HashMap::new(),
             companions: HashMap::new(),
             impl_origins: BTreeSet::new(),
+            shared: HashSet::new(),
             std_modules,
         };
         for module in program.modules() {
@@ -1035,7 +1039,7 @@ impl ClosureIndex {
         is_template: &dyn Fn(ItemId) -> bool,
     ) -> MacroClosure {
         let seed = self.resolved(lookup, start);
-        self.close(lookup, Some(start), seed, is_template)
+        self.close(lookup, Some(start), seed, is_template, true)
     }
 
     /// The closure of an expression written in `module` that compile-time code
@@ -1049,7 +1053,7 @@ impl ClosureIndex {
     ) -> MacroClosure {
         let scan = Scan::expression(expression, &[], self.std_modules);
         let seed = Rc::new(self.resolve_scan(lookup, module, None, &scan));
-        self.close(lookup, None, seed, is_template)
+        self.close(lookup, None, seed, is_template, true)
     }
 
     /// The shortest chain of items, each referring to the next, from what
@@ -1092,8 +1096,9 @@ impl ClosureIndex {
         None
     }
 
-    /// The closure items referenced by a list of `(module, item)` pairs
-    /// (such as `@compiled_only` items spliced into closure check programs).
+    /// The closure items referenced by a list of `(module, item)` pairs,
+    /// such as the items every closure library carries. It follows shared
+    /// items too.
     pub(super) fn closure_of_items(
         &mut self,
         lookup: &Lookup,
@@ -1112,7 +1117,7 @@ impl ClosureIndex {
             combined.unresolved.extend(resolved.unresolved);
             combined.methods.extend(resolved.methods);
         }
-        self.close(lookup, None, Rc::new(combined), is_template)
+        self.close(lookup, None, Rc::new(combined), is_template, false)
             .items
     }
 
@@ -1122,6 +1127,7 @@ impl ClosureIndex {
         start: Option<ItemId>,
         seed: Rc<Resolved>,
         is_template: &dyn Fn(ItemId) -> bool,
+        stop_at_shared: bool,
     ) -> MacroClosure {
         let mut closure = MacroClosure::default();
         let mut work = Vec::new();
@@ -1139,6 +1145,8 @@ impl ClosureIndex {
                 pending_impls.push((group.clone(), index));
             }
         }
+        let shared = if stop_at_shared { self.shared.clone() } else { HashSet::new() };
+        let follow = |item: &ItemId| !shared.contains(item);
         loop {
             while let Some(resolved) = pending
                 .pop()
@@ -1147,7 +1155,9 @@ impl ClosureIndex {
                 wanted.extend(resolved.methods.iter().cloned());
                 for target in &resolved.items {
                     if closure.items.insert(*target) {
-                        work.push(*target);
+                        if follow(target) {
+                            work.push(*target);
+                        }
                     }
                 }
                 let called = resolved.macros.iter().chain(&resolved.modifiers);
@@ -1157,7 +1167,9 @@ impl ClosureIndex {
                         let template = self.resolved(lookup, *target);
                         for item in &template.quoted {
                             if closure.items.insert(*item) {
-                                work.push(*item);
+                                if follow(item) {
+                                    work.push(*item);
+                                }
                             }
                         }
                     }
@@ -1177,7 +1189,9 @@ impl ClosureIndex {
                     || entry.selves.iter().all(|item| closure.items.contains(item));
                 if has_trait && has_self {
                     closure.items.insert(entry.origin);
-                    work.push(entry.origin);
+                    if follow(&entry.origin) {
+                        work.push(entry.origin);
+                    }
                     added = true;
                     return false;
                 }
@@ -1224,11 +1238,15 @@ impl ClosureIndex {
                     if reachable {
                         for bound in bounds {
                             if closure.items.insert(bound) {
-                                work.push(bound);
+                                if follow(&bound) {
+                                    work.push(bound);
+                                }
                             }
                         }
                         closure.items.insert(origin);
-                        work.push(origin);
+                        if follow(&origin) {
+                            work.push(origin);
+                        }
                         added = true;
                     }
                 }

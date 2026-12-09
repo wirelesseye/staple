@@ -57,8 +57,8 @@ pub(crate) struct CheckSnapshot {
     pub(crate) compile_time: HashMap<ItemId, Vec<Item>>,
     pub(crate) macros: Vec<CheckedMacro>,
     /// Items the caller adds to their modules after the program is built,
-    /// such as the `@compiled_only` items of a closure library. Imports of
-    /// their names are kept.
+    /// such as the entry functions of a constant library. Imports of their
+    /// names are kept.
     pub(crate) added: Vec<(ModuleId, Item)>,
 }
 

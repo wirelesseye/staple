@@ -14,7 +14,6 @@ mod fast_constants;
 pub(crate) mod lower_quote;
 mod parse;
 mod scan;
-mod stage_items;
 mod staged;
 pub(crate) mod syntax_ops;
 mod templates;
@@ -721,14 +720,6 @@ pub(crate) struct StdModules {
     pub drop: Option<ModuleId>,
     /// `std.coroutine`, defining the types `coro` and `await` work with.
     pub coroutine: Option<ModuleId>,
-}
-
-/// The `@compiled_only` items every closure library carries.
-pub(crate) struct CompiledOnlyItems {
-    /// The closure items they need.
-    closure: std::collections::BTreeSet<closure::ItemId>,
-    /// The items, expanded, with their modules.
-    items: Vec<(ModuleId, Item)>,
 }
 
 fn freshened_syntax(syntax: &Syntax, next_syntax_id: &mut usize) -> Syntax {
@@ -1524,7 +1515,6 @@ fn expand_program_with_backend(
     check_mode: Option<check_program::CheckMode>,
     run_check: bool,
 ) -> Result<(Program, MacroAnalysis, Vec<Diagnostic>), Vec<Diagnostic>> {
-    let stages = stage_items::separate(&mut program);
     let mut expander = MacroExpander::new(&program);
     // Dependency package libraries are ready before anything expands, so no
     // macro of a dependency needs a closure library of its own.
@@ -1535,8 +1525,7 @@ fn expand_program_with_backend(
             return Err(expander.diagnostics);
         }
     }
-    expander.compiled_only_items = stages.compiled.clone();
-    expander.interpreted_only_items = stages.interpreted.clone();
+    expander.collect_syntax_library(&program);
     expander.validate_definitions();
     for module in program.modules() {
         for item in &module.syntax.items {
@@ -1643,11 +1632,13 @@ fn expand_program_with_backend(
         // its closure itself, so their macro calls are expanded here, now that
         // every macro is ready. Dependencies are included whole; of the
         // program's own package, a check of the invoked macros holds only
-        // their closures.
+        // their closures, apart from `std.syntax`, whose compile-time items
+        // every closure may carry.
         for (module_index, parts) in &mut walked {
             let module = program.modules()[*module_index].id;
             if check_mode == Some(check_program::CheckMode::Invoked)
                 && program.package_of(module) == own_package
+                && Some(module) != expander.syntax_module
             {
                 continue;
             }
@@ -1658,14 +1649,6 @@ fn expand_program_with_backend(
                     expander.expand_macro_declaration_for_check(module, item);
                 }
             }
-        }
-    }
-    let mut compiled_items = vec![Vec::new(); program.modules().len()];
-    if check.is_some() {
-        for (module, mut item) in stages.compiled {
-            expander.expand_item(module, &mut item, 1);
-            expander.expand_compile_time_helper(module, &mut item);
-            compiled_items[module.0].push(item);
         }
     }
     expander.closure.release();
@@ -1689,26 +1672,28 @@ fn expand_program_with_backend(
                     None => snapshot.push(item.clone()),
                 }
             }
-            snapshot.retain(|item| !stages.interpreted.contains(&item.syntax().id));
             expander.expand_compile_time_items(module, &mut snapshot);
-            // Compiled `Parse` implementations go before the shared items.
-            // Appending them puts the generic `Option`, `Sequence`,
-            // `Separated` and product impls before the concrete leaf impls;
-            // obligations with inferred arguments then revisit the standard
-            // library's functions and the check becomes several times slower.
-            let mut compiled = std::mem::take(&mut compiled_items[module_index]);
-            let (mut parse_impls, rest): (Vec<_>, Vec<_>) = compiled.drain(..).partition(|item| {
-                matches!(item, Item::TraitImplementation(implementation)
-                    if implementation.trait_name.name == "Parse")
-            });
-            parse_impls.append(&mut snapshot);
-            parse_impls.extend(rest);
-            check.modules[module_index] = parse_impls;
+            if Some(module) == expander.syntax_module {
+                // `std.syntax`'s `Parse` implementations go first. After the
+                // generic `Option`, `Sequence`, `Separated` and product impls,
+                // obligations with inferred arguments revisit the standard
+                // library's functions and the check becomes several times
+                // slower.
+                let (mut parse_impls, rest): (Vec<_>, Vec<_>) =
+                    snapshot.into_iter().partition(|item| {
+                        matches!(item, Item::TraitImplementation(implementation)
+                            if implementation.trait_name.name == "Parse")
+                    });
+                parse_impls.extend(rest);
+                snapshot = parse_impls;
+            }
+            check.modules[module_index] = snapshot;
         }
         items.retain(|item| {
             !matches!(item,
                 Item::Binding(binding) if binding_is_compile_time_helper(binding)
             ) && !expander.is_compile_time_parse_item(module, item)
+                && !expander.is_syntax_library_item(module, item)
         });
         if Some(module) == expander.syntax_module {
             // The default `parse_all` calls intrinsics that no longer exist
@@ -1892,18 +1877,17 @@ struct MacroExpander {
     /// whether or not the library built. The code check after expansion
     /// skips them.
     checked_units: HashSet<closure::ItemId>,
-    /// `@compiled_only` items separated before the walk, spliced into closure
-    /// check programs when a [`MacroBackend`] is active.
-    compiled_only_items: Vec<(ModuleId, Item)>,
+    /// The items of `std.syntax` that only compile-time code runs, which
+    /// every closure library carries and the expanded program drops.
+    syntax_library_items: Vec<closure::ItemId>,
+    /// Their names, which the program may import though they are dropped.
+    syntax_library_names: HashSet<String>,
     /// Set while a check snapshot makes macros ready; their libraries are
     /// not built, since the check program checks them.
     readying_for_check: bool,
-    /// `@interpreted_only` item IDs separated before the walk, excluded from
-    /// closure check programs when a [`MacroBackend`] is active.
-    interpreted_only_items: HashSet<SyntaxId>,
-    /// `@compiled_only` items as expanded, with the closure items they
-    /// need, worked out for the first closure library and reused by the rest.
-    compiled_only_expanded: Option<Rc<CompiledOnlyItems>>,
+    /// The syntax library items with the closure items they need, worked
+    /// out for the first closure library and reused by the rest.
+    syntax_library_closure: Option<Rc<std::collections::BTreeSet<closure::ItemId>>>,
     /// What computed `const` bindings folded to, by binding.
     constant_values: HashMap<SyntaxId, Expression>,
     /// Computed `const` bindings that failed, whose failure is already
@@ -2845,10 +2829,10 @@ impl MacroExpander {
             program_shell: Some(Arc::new(program.clone())),
             prepared_macros: HashSet::new(),
             checked_units: HashSet::new(),
-            compiled_only_items: Vec::new(),
+            syntax_library_items: Vec::new(),
+            syntax_library_names: HashSet::new(),
             readying_for_check: false,
-            interpreted_only_items: HashSet::new(),
-            compiled_only_expanded: None,
+            syntax_library_closure: None,
             constant_values: HashMap::new(),
             constant_failures: HashSet::new(),
             constant_batches: Vec::new(),
@@ -2997,7 +2981,9 @@ impl MacroExpander {
                         .helpers
                         .values()
                         .filter(|helper| self.helper_intrinsic(helper).is_some())
-                        .map(|helper| (module, helper.binding.name.clone()))
+                        .map(|helper| helper.binding.name.clone())
+                        .chain(self.syntax_library_names.iter().cloned())
+                        .map(|name| (module, name))
                         .collect()
                 })
                 .unwrap_or_default(),

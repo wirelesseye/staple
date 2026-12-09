@@ -464,7 +464,7 @@ the standard library and the examples.
 | 5. The language server without the interpreter | done | | A server that can't set up builds leaves every call and `const` that needs a library unexpanded, with an information diagnostic that gives the reason. The server's tests resolve as its analyses do, after building the standard library's macros once; eight tests that need their own macros built use a building resolver. A test covers a server with no macro server binary. `verify.sh quick`: workspace tests 2467 passed, macro-library tests 46 passed, expansion gate 231/232 (the `conversions_as` rendering artifact), closure check clean. Test times under Measurements; see Findings. |
 | 6. Remove the engine switch and the comparison tools | done | | The engine switch, strict mode, the engine comparison, the tree dump, the test-source dump and the closure-check environment variable are gone. An expansion with no backend starts one. Check programs expand helper and macro bodies in every mode. A temporary panic in `eval_expression` never fired over a `verify.sh quick` run. `verify.sh quick`: workspace tests 2467 passed, macro-library tests 42 passed (four fewer, because the comparison tests were deleted), expansion gate 229/232, closure check clean. Two of the three differences, `stdlib/fs.sta` and `stdlib/rand.sta`, were timeouts under the gate's parallel load. Each expands in about a second alone and matches the baseline. The third is the `conversions_as` rendering artifact. After the run, a change kept package-library checks building libraries as before; the check-mode and macro-library tests pass with it. See Findings. |
 | 7. Delete the interpreter | done | | The evaluator, the static check, `CompileType`, `CompileBinding`, the coverage checker, the evaluation limits, `value_to_expression` and the `Parse` impl registry are gone, with every helper only they reached. `Value` is now `MatchedValue`, the matcher's record of a matched fragment. `traits.rs` keeps the trait declarations and `parse.rs` keeps the compile-time item checks; the `Parse`-default stripping stays, because the expanded program needs it. `verify.sh full`: workspace tests 2467 passed, macro-library tests 42 passed, expansion gate 229/232, closure check clean. Of the three differences, `stdlib/fs.sta` and `stdlib/rand.sta` were timeouts under the gate's parallel load; each expands in about a second alone and matches the baseline. The third is the `conversions_as` rendering artifact. Line counts and test times under Measurements; see Findings. |
-| 8. One view of the standard library | not started | | |
+| 8. One view of the standard library | done | | `std.syntax` has no stage markers: the interpreter-only items are gone, the compiled ones are unmarked, and `stage_items.rs` is deleted. The expanded program drops `std.syntax`'s bindings, implementations and intrinsics; every closure library carries the part of them the compiler and its traits need. The `ordinary_syntax_types` gates stay; see Findings. `verify.sh full`: workspace tests 2466 passed (one test of the stage modifiers was deleted), closure check clean. The macro-library tests failed in the run because their debug server binary was stale; `test-macro-libraries.sh` now builds it, and all 42 pass. The gate run showed four differences; after a fix that keeps the negative implementations, a rerun gives 230/232: the `conversions_as` rendering artifact, and `stdlib/syntax.sta`, whose expansion now also shows `MatchNode` and `FromMatch`. Line counts and test times under Measurements; see Findings. |
 | 9. Product impls over packs | not started | | |
 | 10. Split the expander | not started | | |
 | 11. Language reference | not started | | |
@@ -531,6 +531,23 @@ task 8.
 |---|---|
 | `staple-compiler` (unit and integration) | 3,319 s, of which unit 1,302 s and `compiler.rs` 1,246 s |
 | `staple-cli` (language server and CLI) | 1,728 s, of which unit 1,348 s |
+
+After task 8 (`verify.sh full`):
+
+| What | Lines | Change |
+|---|---|---|
+| `macro_expand.rs` | 9,647 | −14 |
+| `macro_expand/` | 10,624 | −16 |
+| `macro_runtime/` | 11,064 | −45 |
+| `std.syntax` | 3,108 | −610 |
+
+`stage_items.rs` (91 lines) is gone; `staged.rs` grew by 26 lines and
+`parse.rs` by 28 to collect and carry the syntax library.
+
+| Crate | Time |
+|---|---|
+| `staple-compiler` (unit and integration) | 3,659 s, of which unit 1,379 s and `compiler.rs` 1,479 s |
+| `staple-cli` (language server and CLI) | 1,656 s, of which unit 1,263 s |
 
 ## Findings
 
@@ -858,3 +875,62 @@ binary had filled, and the CLI keys its macro cache on the executable's hash.
 - The `@interpreted_only` and `@compiled_only` staging stays for task 8.
 - Warnings in the expander are back to the two from before the task:
   `MacroAnalysis`'s test-only fields and `IndexedItem.modifier`.
+
+### Task 8: one view of the standard library
+
+- `std.syntax` lost its 106 `@interpreted_only` items, and the 248
+  `@compiled_only` items are unmarked. `stage_items.rs` is gone, and so are
+  the modifiers. Twelve intrinsics only the interpreter's bodies used went
+  too: `__parse_primitive`, the four group readers, the four delimiter
+  constructors, `__splice_node` and `__splice_join`. So did the macro
+  runtime's stub entries for names that are now Staple functions (`is_empty`,
+  `error_at`, `compile_error`, `__sequence_push`, `__sequence_reverse`).
+- With no marker, the expander treats `std.syntax`'s bindings,
+  implementations and macro-runtime intrinsics as compile-time items. The
+  expanded program drops them all, not only those the name-based rule
+  catches: `compile_error`, `text_string` and `clone_option`, for example,
+  mention no syntax type. The program keeps the library's types, traits and
+  negative implementations. A first version dropped the negative
+  implementations too, which the gate caught. Two declarations that were
+  `@compiled_only`, `MatchNode` and `FromMatch`, now stay in the expanded
+  program, which is the one difference in `stdlib/syntax.sta`.
+  The resolver's `compile_time_items` now also lists the dropped names, so
+  `use std.syntax.(is_empty, error_at)` still resolves.
+- Every closure library carries the implementations, the macro-runtime
+  intrinsics and the functions the compiler names (`__quote`, `__lift_wrap`),
+  and what they reach. This replaces the `@compiled_only` splice. A first
+  try carried every binding of `std.syntax`. That put a broken helper in
+  every library: a harness test plants one, and the build of `when` failed
+  instead of the test's macro.
+- A closure now stops at `std.syntax`'s compile-time items. They used to be
+  invisible to closure scans, which saw the interpreter's externs instead.
+  Followed, `is_empty`, `error_at` and `compile_error` lead through
+  `String` and `Char.to_string` to `String.from_utf8`. That function uses
+  `when`, so `when`'s own closure needed `when`. A closure that reaches an
+  item the shared part doesn't carry brings that item's closure into its
+  library.
+- `CheckSnapshot.added` stays: constant libraries add their entry functions
+  through it. Only the compiled-only items stopped going through it.
+- A check of a standard-library file's invoked macros now expands
+  `std.syntax`'s helper bodies too. Before, the compiled-only items were
+  expanded separately for every check.
+- Fresh hygienic names in a standard-library module can number differently,
+  because `std.syntax`'s helper bodies now go through the same walk. Run alone,
+  `stdlib/fs.sta` showed `iterator__macro_302` for `iterator__macro_0`;
+  under the gate it matched.
+- `scripts/test-macro-libraries.sh` runs the library tests in a debug build,
+  which start `target/debug/staple-macro-server`. `cargo test --lib` doesn't
+  build that binary, so the tests ran a server from before this task's
+  intrinsic changes and every macro call failed the handshake checksum. The
+  expander reported that, but the harness drops expansion diagnostics, so the
+  tests failed later with "macro `when` must be invoked". The script now
+  builds the server first.
+- The `ordinary_syntax_types` gates stay, unlike what decision 8 planned.
+  The syntax-type ones (the alias stand-in, coverage unfolding, refined sum
+  alternatives and product narrowing) apply to any type. Turning them on for
+  normal builds would change how user programs type-check, such as a
+  recursive sum alias. The rest skip standard-library completeness checks
+  that a closure check program, which holds part of the library, can't pass.
+  None of them are needed for one view: normal builds drop `std.syntax`'s
+  compile-time items and register the syntax types as builtins, and the
+  name-based rule still keeps run-time code from syntax values.

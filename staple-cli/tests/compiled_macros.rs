@@ -875,7 +875,7 @@ let b: I32 = when { a > 1 => 3, True => keep 4 }
 }
 
 /// Programs compiled code once expanded differently from the interpreter:
-/// an item sequence after a bodyless type, an `@compiled_only` name imported
+/// an item sequence after a bodyless type, a `std.syntax` function imported
 /// by a closure, iteration (an import from a companion, and a blanket
 /// companion method), a generic `typegroup`, and the position of an error in
 /// syntax a macro produced inside another macro's code.
@@ -910,7 +910,7 @@ let same: Bool = Enabled == Enabled
 ",
         ),
         (
-            "compiled_only.sta",
+            "syntax_import.sta",
             "\
 use std.syntax.(Syntax, Expr, Braced, Parse, ParseError, stream, is_empty, parse_quote)
 macro first_of: move Braced<Syntax> -> Expr = move body => {

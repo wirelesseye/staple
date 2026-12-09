@@ -117,44 +117,82 @@ impl MacroExpander {
         Ok(())
     }
 
-    /// The `@compiled_only` items and the closure items they need. They are
-    /// the same for every closure library, so they are expanded once.
-    pub(super) fn compiled_only(&mut self, call_span: &Span) -> Result<Rc<CompiledOnlyItems>, ()> {
-        if let Some(cached) = &self.compiled_only_expanded {
+    /// The syntax library items and the closure items they need. They are
+    /// the same for every closure library, so they are worked out once.
+    pub(super) fn syntax_library(
+        &mut self,
+        call_span: &Span,
+    ) -> Result<Rc<std::collections::BTreeSet<ItemId>>, ()> {
+        if let Some(cached) = &self.syntax_library_closure {
             return Ok(cached.clone());
         }
-        let closure = if self.compiled_only_items.is_empty() {
-            std::collections::BTreeSet::new()
-        } else {
-            self.settle(call_span, |expander| {
-                let lookup = Lookup {
-                    scopes: &expander.scopes,
-                    parents: &expander.parent_modules,
-                    companions: &expander.companion_modules,
-                };
-                let templates = &expander.template_items;
-                MacroClosure {
-                    items: expander.closure.closure_of_items(
-                        &lookup,
-                        &expander.compiled_only_items,
-                        &|item| templates.contains(&item),
-                    ),
-                    macros_used: std::collections::BTreeSet::new(),
-                }
-            })?
-            .items
-        };
-        let mut items = Vec::with_capacity(self.compiled_only_items.len());
-        for (module, mut item) in self.compiled_only_items.clone() {
-            self.expand_item(module, &mut item, 1);
-            // They are compiled, so a compile-time helper's body is expanded
-            // too; `expand_item` skips it.
-            self.expand_compile_time_helper(module, &mut item);
-            items.push((module, item));
-        }
-        let cached = Rc::new(CompiledOnlyItems { closure, items });
-        self.compiled_only_expanded = Some(cached.clone());
+        let roots = self.syntax_library_items.clone();
+        let closure = self.closure_through(&roots, call_span)?;
+        let cached = Rc::new(closure);
+        self.syntax_library_closure = Some(cached.clone());
         Ok(cached)
+    }
+
+    /// `items` with the syntax library. A closure stops at the standard
+    /// library's compile-time items, so one it reached that the syntax
+    /// library doesn't carry brings what it needs here.
+    pub(super) fn with_syntax_library(
+        &mut self,
+        mut items: std::collections::BTreeSet<ItemId>,
+        call_span: &Span,
+    ) -> Result<std::collections::BTreeSet<ItemId>, ()> {
+        let library = self.syntax_library(call_span)?;
+        let beyond = items
+            .iter()
+            .copied()
+            .filter(|id| self.closure.shared.contains(id) && !library.contains(id))
+            .collect::<Vec<_>>();
+        items.extend(library.iter().copied());
+        if !beyond.is_empty() {
+            items.extend(self.closure_through(&beyond, call_span)?);
+        }
+        Ok(items)
+    }
+
+    /// `roots` and every closure item they reach, shared items included,
+    /// expanded.
+    fn closure_through(
+        &mut self,
+        roots: &[ItemId],
+        call_span: &Span,
+    ) -> Result<std::collections::BTreeSet<ItemId>, ()> {
+        let closure = self.settle(call_span, |expander| {
+            let lookup = Lookup {
+                scopes: &expander.scopes,
+                parents: &expander.parent_modules,
+                companions: &expander.companion_modules,
+            };
+            let items = roots
+                .iter()
+                .filter_map(|id| {
+                    let module = expander.closure.items.get(id)?.module;
+                    Some(
+                        expander
+                            .closure
+                            .group_of(*id)
+                            .iter()
+                            .map(|item| (module, item.clone()))
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .flatten()
+                .collect::<Vec<_>>();
+            let templates = &expander.template_items;
+            let mut items = expander
+                .closure
+                .closure_of_items(&lookup, &items, &|item| templates.contains(&item));
+            items.extend(roots.iter().copied());
+            MacroClosure {
+                items,
+                macros_used: std::collections::BTreeSet::new(),
+            }
+        })?;
+        Ok(closure.items)
     }
 
     /// A hash of what a macro's library is built from: the macro's name and
@@ -167,7 +205,6 @@ impl MacroExpander {
         definition: &MacroDefinition,
         closure: &MacroClosure,
         wanted_items: &std::collections::BTreeSet<ItemId>,
-        compiled_only: &CompiledOnlyItems,
     ) -> u64 {
         use std::hash::{Hash, Hasher};
         // Item ids follow the source's layout, so the units are hashed in an
@@ -177,12 +214,6 @@ impl MacroExpander {
             if let Some(hash) = self.unit_hash(shell, *id) {
                 hashes.push(hash);
             }
-        }
-        for (module, item) in &compiled_only.items {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            shell.module_dotted_name(*module).hash(&mut hasher);
-            hash_item_text(&mut hasher, item);
-            hashes.push(hasher.finish());
         }
         hashes.sort_unstable();
         hashes.dedup();
@@ -243,10 +274,7 @@ impl MacroExpander {
         };
         self.checked_units.extend(closure.items.iter().copied());
         let program_started = std::time::Instant::now();
-        let compiled_only = self.compiled_only(call_span)?;
-        let extra_items = compiled_only.closure.clone();
-        let mut wanted_items = closure.items.clone();
-        wanted_items.extend(extra_items);
+        let wanted_items = self.with_syntax_library(closure.items.clone(), call_span)?;
         let entry_name = super::check_program::entry_function_name(&definition.declaration);
         let entry = (definition.key.module, start, entry_name);
         // Only a backend that can reuse a library asks for the hash.
@@ -258,7 +286,6 @@ impl MacroExpander {
                     definition,
                     closure,
                     &wanted_items,
-                    &compiled_only,
                 );
                 inputs = Some(hash);
                 hash
@@ -273,7 +300,7 @@ impl MacroExpander {
             definition.key.name.clone(),
             wanted_items,
             closure.macros_used.clone(),
-            compiled_only.items.clone(),
+            Vec::new(),
         );
         let request = super::compiled_call::ClosureLibraryRequest {
             program: &shell,
@@ -336,8 +363,7 @@ impl MacroExpander {
                 continue;
             };
             let (module, position) = (indexed.module, indexed.position);
-            let mut items = self.closure.group_of(*id).as_ref().clone();
-            items.retain(|item| !self.interpreted_only_items.contains(&item.syntax().id));
+            let items = self.closure.group_of(*id).as_ref().clone();
             let mut expanded_items = Vec::with_capacity(items.len());
             for mut item in items {
                 if matches!(item, Item::Modified(_)) {
@@ -457,27 +483,27 @@ impl MacroExpander {
             (indexed.module, indexed.span.clone())
         };
         let start = self.diagnostics.len();
-        let Ok(compiled_only) = self.compiled_only(&span) else {
-            // What stopped the `@compiled_only` items stops every library,
-            // and was reported where one needed them. The standard library's
-            // macros may also still be being built; the check waits for them.
-            self.diagnostics.truncate(start);
-            return;
-        };
-        let mut wanted_items = compiled_only.closure.clone();
+        let mut wanted_items = std::collections::BTreeSet::new();
         let mut macros_used = std::collections::BTreeSet::new();
         for seed in &seeds {
             let closure = self.macro_closure(*seed);
             wanted_items.extend(closure.items);
             macros_used.extend(closure.macros_used);
         }
+        let Ok(wanted_items) = self.with_syntax_library(wanted_items, &span) else {
+            // What stopped the syntax library stops every library,
+            // and was reported where one needed them. The standard library's
+            // macros may also still be being built; the check waits for them.
+            self.diagnostics.truncate(start);
+            return;
+        };
         let (check_program, _) = self.closure_check_program(
             &shell,
             module,
             String::new(),
             wanted_items,
             macros_used,
-            compiled_only.items.clone(),
+            Vec::new(),
         );
         let request = super::compiled_call::CodeCheckRequest {
             program: &shell,

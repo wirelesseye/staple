@@ -12,20 +12,9 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SyntaxIntrinsic {
     Stream,
-    IsEmpty,
     Remaining,
-    ErrorAt,
-    /// `compile_error`: fails the macro being expanded with a message.
-    CompileError,
-    ParsePrimitive,
-    /// `__parenthesized_group`, `__bracketed_group`, `__braced_group`.
-    Group(DelimiterKind),
-    /// `__parenthesized`, `__bracketed`, `__braced`.
-    Delimited(DelimiterKind),
     TakeRest,
     Offset,
-    SequencePush,
-    SequenceReverse,
     CloneSyntax,
     /// A float companion intrinsic (`__f64_floor`, `__f32_from_bits`, ...),
     /// so `const` initializers fold them with the results LLVM produces at
@@ -45,23 +34,9 @@ impl SyntaxIntrinsic {
     pub(super) fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "stream" => Self::Stream,
-            "is_empty" => Self::IsEmpty,
             "remaining" => Self::Remaining,
-            "error_at" => Self::ErrorAt,
-            "compile_error" => Self::CompileError,
-            "__parse_primitive" => Self::ParsePrimitive,
-            "__parenthesized_group" => Self::Group(DelimiterKind::Parenthesized),
-            "__bracketed_group" => Self::Group(DelimiterKind::Bracketed),
-            "__angled_group" => Self::Group(DelimiterKind::Angled),
-            "__braced_group" => Self::Group(DelimiterKind::Braced),
-            "__parenthesized" => Self::Delimited(DelimiterKind::Parenthesized),
-            "__bracketed" => Self::Delimited(DelimiterKind::Bracketed),
-            "__angled" => Self::Delimited(DelimiterKind::Angled),
-            "__braced" => Self::Delimited(DelimiterKind::Braced),
             "__take_rest" => Self::TakeRest,
             "__offset" => Self::Offset,
-            "__sequence_push" => Self::SequencePush,
-            "__sequence_reverse" => Self::SequenceReverse,
             "__clone_syntax" => Self::CloneSyntax,
             _ => return None,
         })
@@ -109,6 +84,59 @@ impl MacroExpander {
                 .cloned(),
         };
         helper.is_some_and(|helper| self.is_parse_trait(&helper))
+    }
+
+    /// Records the names of `std.syntax`'s compile-time items, and the ones
+    /// every closure library carries: the implementations, which the code
+    /// compiled for a call reaches through its traits, the macro runtime's
+    /// intrinsics, and the functions the compiler names, as `__quote`. The
+    /// rest of the library is carried where a closure reaches it. Closures
+    /// stop at all of them; `with_syntax_library` brings what the ones a
+    /// closure reached need.
+    pub(super) fn collect_syntax_library(&mut self, program: &Program) {
+        let Some(module) = self.syntax_module else {
+            return;
+        };
+        for item in &program.modules()[module.0].syntax.items {
+            if !self.is_syntax_library_item(module, item) {
+                continue;
+            }
+            match super::traits::plain_item(item) {
+                // Each binding of an extern block is a closure item of its own.
+                Item::ExternBlock(block) => {
+                    for binding in &block.bindings {
+                        self.syntax_library_items.push(binding.syntax.id);
+                        self.syntax_library_names.insert(binding.name.clone());
+                    }
+                }
+                Item::Binding(binding) => {
+                    if binding.name.starts_with("__") {
+                        self.syntax_library_items.push(item.syntax().id);
+                    }
+                    self.closure.shared.insert(item.syntax().id);
+                    self.syntax_library_names.insert(binding.name.clone());
+                }
+                Item::TraitImplementation(implementation) if !implementation.negative => {
+                    self.syntax_library_items.push(item.syntax().id);
+                }
+                _ => {}
+            }
+        }
+        self.closure.shared.extend(self.syntax_library_items.iter().copied());
+    }
+
+    /// Whether `item` of `module` is one of `std.syntax`'s items that only
+    /// compile-time code runs: its bindings, its implementations and the
+    /// intrinsics the macro runtime provides. Its types, traits and negative
+    /// implementations the normal program keeps.
+    pub(super) fn is_syntax_library_item(&self, module: ModuleId, item: &Item) -> bool {
+        Some(module) == self.syntax_module
+            && match super::traits::plain_item(item) {
+                Item::Binding(_) => true,
+                Item::TraitImplementation(implementation) => !implementation.negative,
+                plain @ Item::ExternBlock(_) => self.is_compile_time_parse_item(module, plain),
+                _ => false,
+            }
     }
 
     /// Whether `item` exists only for compile-time parsing: a `Parse`

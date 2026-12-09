@@ -91,17 +91,10 @@ macro_rules! intrinsic {
 /// The closed list of host-provided syntax intrinsics.
 pub(crate) const INTRINSICS: &[Intrinsic] = &[
     intrinsic!("stream", "__staple_syntax_stream", stream),
-    // The interpreted `is_empty` and `error_at` have their own bodies; these
-    // entries keep the old names resolvable and mark them unimplemented for
-    // compiled code.
-    intrinsic!("is_empty", "__staple_syntax_is_empty"),
-    intrinsic!("error_at", "__staple_syntax_error_at"),
     intrinsic!("__is_empty", "__staple_syntax_is_empty", is_empty),
     intrinsic!("__error_at", "__staple_syntax_error_at", error_at),
     intrinsic!("remaining", "__staple_syntax_remaining", remaining),
-    intrinsic!("compile_error", "__staple_syntax_compile_error"),
     intrinsic!("__compile_error", "__staple_syntax_compile_error", compile_error_intrinsic),
-    intrinsic!("__parse_primitive", "__staple_syntax_parse_primitive"),
     intrinsic!("__parse_leaf", "__staple_syntax_parse_leaf", parse_leaf_intrinsic),
     intrinsic!("__parse_group", "__staple_syntax_parse_group", parse_group_intrinsic),
     intrinsic!(
@@ -134,17 +127,7 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
         "__staple_syntax_parse_result_error",
         parse_result_error
     ),
-    intrinsic!("__parenthesized_group", "__staple_syntax_parenthesized_group"),
-    intrinsic!("__bracketed_group", "__staple_syntax_bracketed_group"),
-    intrinsic!("__angled_group", "__staple_syntax_angled_group"),
-    intrinsic!("__braced_group", "__staple_syntax_braced_group"),
-    intrinsic!("__parenthesized", "__staple_syntax_parenthesized"),
-    intrinsic!("__bracketed", "__staple_syntax_bracketed"),
-    intrinsic!("__angled", "__staple_syntax_angled"),
-    intrinsic!("__braced", "__staple_syntax_braced"),
     intrinsic!("__take_rest", "__staple_syntax_take_rest", take_rest),
-    intrinsic!("__sequence_push", "__staple_syntax_sequence_push"),
-    intrinsic!("__sequence_reverse", "__staple_syntax_sequence_reverse"),
     intrinsic!("__offset", "__staple_syntax_offset", offset),
     intrinsic!("__stream_span", "__staple_syntax_stream_span", stream_span),
     // Compiled `__quote` is Staple code over these three.
@@ -156,8 +139,6 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
     intrinsic!("__match_syntax", "__staple_syntax_match_syntax", super::args::match_syntax),
     intrinsic!("__match_count", "__staple_syntax_match_count", super::args::match_count),
     intrinsic!("__match_child", "__staple_syntax_match_child", super::args::match_child),
-    intrinsic!("__splice_node", "__staple_syntax_splice_node"),
-    intrinsic!("__splice_join", "__staple_syntax_splice_join"),
     intrinsic!("__clone_syntax", "__staple_syntax_clone_syntax"),
     intrinsic!("__origin", "__staple_syntax_origin"),
     intrinsic!("__with_origin", "__staple_syntax_with_origin"),
@@ -548,14 +529,10 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
 pub(crate) fn symbol_name(name: &str) -> &'static str {
     match name {
         "stream" => "__staple_syntax_stream",
-        "is_empty" => "__staple_syntax_is_empty",
-        "error_at" => "__staple_syntax_error_at",
         "__is_empty" => "__staple_syntax_is_empty",
         "__error_at" => "__staple_syntax_error_at",
         "remaining" => "__staple_syntax_remaining",
-        "compile_error" => "__staple_syntax_compile_error",
         "__compile_error" => "__staple_syntax_compile_error",
-        "__parse_primitive" => "__staple_syntax_parse_primitive",
         "__parse_leaf" => "__staple_syntax_parse_leaf",
         "__parse_group" => "__staple_syntax_parse_group",
         "__parse_result_status" => "__staple_syntax_parse_result_status",
@@ -564,17 +541,7 @@ pub(crate) fn symbol_name(name: &str) -> &'static str {
         "__parse_result_stream" => "__staple_syntax_parse_result_stream",
         "__parse_result_next" => "__staple_syntax_parse_result_next",
         "__parse_result_error" => "__staple_syntax_parse_result_error",
-        "__parenthesized_group" => "__staple_syntax_parenthesized_group",
-        "__bracketed_group" => "__staple_syntax_bracketed_group",
-        "__angled_group" => "__staple_syntax_angled_group",
-        "__braced_group" => "__staple_syntax_braced_group",
-        "__parenthesized" => "__staple_syntax_parenthesized",
-        "__bracketed" => "__staple_syntax_bracketed",
-        "__angled" => "__staple_syntax_angled",
-        "__braced" => "__staple_syntax_braced",
         "__take_rest" => "__staple_syntax_take_rest",
-        "__sequence_push" => "__staple_syntax_sequence_push",
-        "__sequence_reverse" => "__staple_syntax_sequence_reverse",
         "__offset" => "__staple_syntax_offset",
         "__stream_span" => "__staple_syntax_stream_span",
         "__quote" => "__staple_syntax_quote",
@@ -585,8 +552,6 @@ pub(crate) fn symbol_name(name: &str) -> &'static str {
         "__match_syntax" => "__staple_syntax_match_syntax",
         "__match_count" => "__staple_syntax_match_count",
         "__match_child" => "__staple_syntax_match_child",
-        "__splice_node" => "__staple_syntax_splice_node",
-        "__splice_join" => "__staple_syntax_splice_join",
         "__clone_syntax" => "__staple_syntax_clone_syntax",
         "__origin" => "__staple_syntax_origin",
         "__with_origin" => "__staple_syntax_with_origin",
@@ -3456,15 +3421,6 @@ mod tests {
                 intrinsic.symbol
             );
         }
-        // An interpreter-only declaration listed before its compiled
-        // replacement doesn't shadow it.
-        for (symbol, name) in [
-            ("__staple_syntax_compile_error", "__compile_error"),
-            ("__staple_syntax_is_empty", "__is_empty"),
-            ("__staple_syntax_error_at", "__error_at"),
-        ] {
-            assert_eq!(binding_for(symbol).map(|binding| binding.name), Some(name));
-        }
     }
 
     #[test]
@@ -3498,7 +3454,6 @@ mod tests {
             "__join_fields_begin",
             "__join_push",
             "__join_end",
-            "__sequence_reverse",
         ] {
             assert!(lookup(name).is_some(), "{name}");
         }

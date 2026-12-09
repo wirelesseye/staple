@@ -21628,15 +21628,7 @@ def twice: move Token -> I32 = move value => Splice.splice value + Splice.splice
 }
 
 #[test]
-fn stage_modifiers_are_for_the_standard_library() {
-    for modifier in ["@compiled_only", "@interpreted_only"] {
-        let source = format!("{modifier} let answer: I32 = 42\n");
-        resolve_result(&source).expect_err_diagnostics("an unknown modifier outside the library");
-    }
-}
-
-#[test]
-fn an_interpreted_clone_is_a_separate_binding() {
+fn a_cloned_node_is_a_separate_binding() {
     type_check(
         r#"
 use std.syntax.*

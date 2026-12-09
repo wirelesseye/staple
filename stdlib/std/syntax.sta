@@ -281,23 +281,6 @@ extern "staple-intrinsic" {
     __take_rest: ParseStream -> (Syntax; ParseStream)
 }
 
-@interpreted_only
-pub extern "staple-intrinsic" {
-    /// `True` when only trivia remains.
-    is_empty: ParseStream -> Bool
-    /// A `ParseError` whose message names the stream's current position.
-    error_at: (ParseStream; String) -> ParseError
-    /// Fails the macro being expanded, reporting `message` at its call site.
-    compile_error: String -> Never
-}
-
-@interpreted_only
-extern "staple-intrinsic" {
-    __sequence_push: <T> (Sequence<T>, T) -> Sequence<T>
-    __sequence_reverse: <T> Sequence<T> -> Sequence<T>
-}
-
-@compiled_only
 extern "staple-intrinsic" {
     /// `1` when only trivia remains.
     __is_empty: ParseStream -> U8
@@ -337,11 +320,9 @@ extern "staple-intrinsic" {
 }
 
 /// `True` when only trivia remains.
-@compiled_only
 pub def is_empty = input: ParseStream => Bool :: __is_empty input == 1
 
 /// Builds a `String` from a text handle. The bytes move in one copy.
-@compiled_only
 def text_string = handle: U64 => String :: {
     let length = __text_length handle
     let buffer: Buffer<U8> = Buffer.with_capacity length
@@ -353,7 +334,6 @@ def text_string = handle: U64 => String :: {
 }
 
 /// A `ParseError` whose message names the stream's current position.
-@compiled_only
 pub def error_at = (input: ParseStream; message: String) => ParseError :: {
     let bytes = string_shared_bytes message
     let text = __error_at (input, SharedBuffer.unsafe_data bytes, SharedBuffer.length bytes)
@@ -361,7 +341,6 @@ pub def error_at = (input: ParseStream; message: String) => ParseError :: {
 }
 
 /// Fails the macro being expanded, reporting `message` at its call site.
-@compiled_only
 pub def compile_error = message: String => Never :: {
     let bytes = string_shared_bytes message
     __compile_error (SharedBuffer.unsafe_data bytes, SharedBuffer.length bytes)
@@ -369,14 +348,12 @@ pub def compile_error = message: String => Never :: {
 }
 
 /// Lexes a string into a lossless syntax fragment.
-@compiled_only
 pub def syntax_from_string = value: String => Syntax :: {
     let bytes = string_shared_bytes value
     __syntax_from_text (SharedBuffer.unsafe_data bytes, SharedBuffer.length bytes)
 }
 
 /// The lossless text of a syntax fragment.
-@compiled_only
 pub def string_from_syntax = value: Syntax => String :: text_string (__syntax_text value)
 
 /// Syntax that can be parsed from the front of a `ParseStream` at compile time.
@@ -404,15 +381,6 @@ pub trait Parse T {
 // Compiler building blocks for the implementations below. Like those
 // implementations, they exist only while macros expand.
 extern "staple-intrinsic" {
-    __parse_primitive: <T> mut ParseStream -> Result<T, ParseError>
-    __parenthesized_group: mut ParseStream -> Result<(Syntax; ParseStream), ParseError>
-    __bracketed_group: mut ParseStream -> Result<(Syntax; ParseStream), ParseError>
-    __angled_group: mut ParseStream -> Result<(Syntax; ParseStream), ParseError>
-    __braced_group: mut ParseStream -> Result<(Syntax; ParseStream), ParseError>
-    __parenthesized: <C> (Syntax, C) -> Parenthesized<C>
-    __bracketed: <C> (Syntax, C) -> Bracketed<C>
-    __angled: <C> (Syntax, C) -> Angled<C>
-    __braced: <C> (Syntax, C) -> Braced<C>
     __offset: ParseStream -> USize
 }
 
@@ -429,12 +397,7 @@ extern "staple-intrinsic" {
 // `__quote` (or `Parse.parse_quote`) with the id of its fragment and the values
 // it splices, one per distinct name in order of first use, each turned into
 // syntax by `Splice`.
-@interpreted_only
-extern "staple-intrinsic" {
-    __quote: (U64, Sequence<Syntax>) -> Syntax
-}
 
-@compiled_only
 extern "staple-intrinsic" {
     /// Starts filling the quotation fragment with this id.
     __quote_begin: U64 -> U64
@@ -444,7 +407,6 @@ extern "staple-intrinsic" {
     __quote_end: U64 -> Syntax
 }
 
-@compiled_only
 def __quote = (fragment: U64, move splices: Sequence<Syntax>) => Syntax :: {
     let quotation = __quote_begin fragment
     let mut cursor = splices
@@ -461,18 +423,14 @@ def __quote = (fragment: U64, move splices: Sequence<Syntax>) => Syntax :: {
 }
 
 extern "staple-intrinsic" {
-    __splice_node: <T> T -> Syntax
-    __splice_join: <T> Sequence<T> -> Syntax
     /// The hidden origin stored with a syntax node.
     __origin: <T> T -> Syntax
     /// The same syntax node value with a different hidden origin.
     __with_origin: <T> (T, Syntax) -> T
-    /// Copies a handle: `Syntax` or an unstructured node. Interpreted, it copies
-    /// any syntax value.
+    /// Copies a handle: `Syntax` or an unstructured node.
     __clone_syntax: <T> T -> T
 }
 
-@compiled_only
 extern "staple-intrinsic" {
     /// The `Expr` alternative a fragment names.
     __classify_expr: Syntax -> U8
@@ -583,94 +541,13 @@ pub trait Splice T {
 }
 
 impl Splice Syntax { splice = value => __clone_syntax value }
-@interpreted_only
-impl Splice SyntaxNode { splice = value => __splice_node.<SyntaxNode> value }
-@interpreted_only
-impl Splice Expr { splice = value => __splice_node.<Expr> value }
-@interpreted_only
-impl Splice CallExpr { splice = value => __splice_node.<CallExpr> value }
-@interpreted_only
-impl Splice StringExpr { splice = value => __splice_node.<StringExpr> value }
-@interpreted_only
-impl Splice CharExpr { splice = value => __splice_node.<CharExpr> value }
-@interpreted_only
-impl Splice UnstructuredExpr { splice = value => __splice_node.<UnstructuredExpr> value }
-@compiled_only
 impl Splice UnstructuredExpr { splice = value => __unstructured_expr_syntax value }
-@interpreted_only
-impl Splice Type { splice = value => __splice_node.<Type> value }
-@interpreted_only
-impl Splice ProductType { splice = value => __splice_node.<ProductType> value }
-@interpreted_only
-impl Splice UnstructuredType { splice = value => __splice_node.<UnstructuredType> value }
-@compiled_only
 impl Splice UnstructuredType { splice = value => __unstructured_type_syntax value }
-@interpreted_only
-impl Splice Pattern { splice = value => __splice_node.<Pattern> value }
-@interpreted_only
-impl Splice BindingPattern { splice = value => __splice_node.<BindingPattern> value }
-@interpreted_only
-impl Splice NominalPattern { splice = value => __splice_node.<NominalPattern> value }
-@interpreted_only
-impl Splice UnstructuredPattern { splice = value => __splice_node.<UnstructuredPattern> value }
-@compiled_only
 impl Splice UnstructuredPattern { splice = value => __unstructured_pattern_syntax value }
-@interpreted_only
-impl Splice Item { splice = value => __splice_node.<Item> value }
-@interpreted_only
-impl Splice ModifiedItem { splice = value => __splice_node.<ModifiedItem> value }
-@interpreted_only
-impl Splice TypeDeclarationItem { splice = value => __splice_node.<TypeDeclarationItem> value }
-@interpreted_only
-impl Splice UnstructuredItem { splice = value => __splice_node.<UnstructuredItem> value }
-@compiled_only
 impl Splice UnstructuredItem { splice = value => __unstructured_item_syntax value }
-@interpreted_only
-impl Splice Modifier { splice = value => __splice_node.<Modifier> value }
-@interpreted_only
-impl Splice ModifierCall { splice = value => __splice_node.<ModifierCall> value }
-@interpreted_only
-impl Splice UnstructuredModifier { splice = value => __splice_node.<UnstructuredModifier> value }
-@compiled_only
 impl Splice UnstructuredModifier { splice = value => __unstructured_modifier_syntax value }
-@interpreted_only
-impl Splice Visibility { splice = value => __splice_node.<Visibility> value }
-@interpreted_only
-impl Splice Comma { splice = value => __splice_node.<Comma> value }
-@interpreted_only
-impl Splice Equals { splice = value => __splice_node.<Equals> value }
-@interpreted_only
-impl Splice FatArrow { splice = value => __splice_node.<FatArrow> value }
-@interpreted_only
-impl Splice ProductTypeField { splice = value => __splice_node.<ProductTypeField> value }
-@interpreted_only
-impl Splice ResourceDependency { splice = value => __splice_node.<ResourceDependency> value }
-@interpreted_only
-impl<Element, Separator> Splice Separated<Element, Separator> { splice = value => __splice_node.<Separated<Element, Separator>> value }
-@interpreted_only
-impl Splice TypeParameter { splice = value => __splice_node.<TypeParameter> value }
-@interpreted_only
-impl Splice TypeParameters { splice = value => __splice_node.<TypeParameters> value }
-@interpreted_only
-impl Splice TypeBody { splice = value => __splice_node.<TypeBody> value }
-@interpreted_only
-impl<S where S <: String> Splice Ident<S> { splice = value => __splice_node.<Ident<S>> value }
-@interpreted_only
-impl<C> Splice Parenthesized<C> { splice = value => __splice_node.<Parenthesized<C>> value }
-@interpreted_only
-impl<C> Splice Bracketed<C> { splice = value => __splice_node.<Bracketed<C>> value }
-@interpreted_only
-impl<C> Splice Braced<C> { splice = value => __splice_node.<Braced<C>> value }
-@interpreted_only
-impl<C> Splice Angled<C> { splice = value => __splice_node.<Angled<C>> value }
 // A sequence splices its elements side by side with `$name`.
 // The bound is what makes splicing a sequence of anything else a type error.
-@interpreted_only
-impl<T where Splice T> Splice Sequence<T> {
-    splice = items => __splice_join.<T> items
-}
-
-@compiled_only
 impl<T where Splice T> Splice Sequence<T> {
     splice = value => {
         let origin = __origin value
@@ -702,7 +579,6 @@ impl<T where Splice T> Splice Sequence<T> {
     }
 }
 
-@compiled_only
 pub def separated_elements_syntax = <Element, Separator where Splice Element, Splice Separator> (move elements: Sequence<Element>; separator: Separator; trailing: Bool) => Syntax :: {
     let join = __join_begin (Splice.splice separator)
     let mut cursor: Sequence<Element> = elements
@@ -723,7 +599,6 @@ pub def separated_elements_syntax = <Element, Separator where Splice Element, Sp
 /// and, when `trailing`, after the last. Like the `Sequence` splice, it walks a
 /// copy of the top cell and moves down the original's cells, reading what it
 /// moves.
-@compiled_only
 def join_spliced = <T where Splice T> (elements: Sequence<T>; separator: Syntax; trailing: Bool) => Syntax :: {
     let join = __join_begin separator
     let mut cursor: Sequence<T> = __with_origin (elements, __origin elements)
@@ -740,7 +615,6 @@ def join_spliced = <T where Splice T> (elements: Sequence<T>; separator: Syntax;
     __join_end (join, flag)
 }
 
-@compiled_only
 impl<Element, Separator where Splice Element, Splice Separator> Splice Separated<Element, Separator> {
     splice = value => {
         let written = join_spliced ...(value.elements; Splice.splice value.separator; value.trailing)
@@ -748,7 +622,6 @@ impl<Element, Separator where Splice Element, Splice Separator> Splice Separated
     }
 }
 
-@compiled_only
 pub def expr_from_syntax = syntax: Syntax => Expr :: match (__classify_expr syntax == 0) {
     True => {
         let spelling: String = text_string (__ident_text syntax)
@@ -777,7 +650,6 @@ pub def expr_from_syntax = syntax: Syntax => Expr :: match (__classify_expr synt
     },
 }
 
-@compiled_only
 impl Splice Expr {
     splice = value => match value {
         node: Ident<String> => Splice.splice node,
@@ -788,12 +660,10 @@ impl Splice Expr {
     }
 }
 
-@compiled_only
 impl Splice CallExpr {
     splice = value => __call_syntax (__origin value, Splice.splice value.callee, Splice.splice value.argument)
 }
 
-@compiled_only
 impl<S where S <: String> Splice Ident<S> {
     splice = value => {
         let bytes = string_shared_bytes (__ident_spelling value.*)
@@ -805,7 +675,6 @@ impl<S where S <: String> Splice Ident<S> {
     }
 }
 
-@compiled_only
 impl Splice StringExpr {
     splice = value => {
         let bytes = string_shared_bytes value.*
@@ -813,18 +682,15 @@ impl Splice StringExpr {
     }
 }
 
-@compiled_only
 impl Splice CharExpr {
     splice = value => __char_expr_syntax (__origin value, Char.to_u32 value.*)
 }
 
-@compiled_only
 pub def ident_from_syntax = syntax: Syntax => Ident<String> :: {
     let spelling: String = text_string (__ident_text syntax)
     __with_origin (Ident<String> :: Ident spelling, syntax)
 }
 
-@compiled_only
 pub def product_type_field_from_syntax = syntax: Syntax => ProductTypeField :: {
     let name = __product_type_field_name syntax
     let field_type = __product_type_field_type syntax
@@ -840,7 +706,6 @@ pub def product_type_field_from_syntax = syntax: Syntax => ProductTypeField :: {
     ProductTypeField (name: name_value, field_type: type_from_syntax field_type, default: default_value)
 }
 
-@compiled_only
 pub def product_type_from_syntax = syntax: Syntax => ProductType :: {
     let count = __product_type_field_count syntax
     let mut fields: Sequence<ProductTypeField> = Sequence ()
@@ -858,13 +723,11 @@ pub def product_type_from_syntax = syntax: Syntax => ProductType :: {
     ProductType (__with_origin (fields, syntax))
 }
 
-@compiled_only
 pub def type_from_syntax = syntax: Syntax => Type :: match (__classify_type syntax == 0) {
     True => product_type_from_syntax syntax,
     False => __unstructured_type syntax,
 }
 
-@compiled_only
 impl Splice ProductTypeField {
     splice = value => {
         let name = match value.name {
@@ -880,7 +743,6 @@ impl Splice ProductTypeField {
     }
 }
 
-@compiled_only
 def product_type_fields_syntax = move fields: Sequence<ProductTypeField> => Syntax :: {
     let join = __join_fields_begin ()
     let mut cells = fields
@@ -896,39 +758,31 @@ def product_type_fields_syntax = move fields: Sequence<ProductTypeField> => Synt
     __join_end (join, 0)
 }
 
-@compiled_only
 def sequence_origin_of = <T> (value: Sequence<T>) => Syntax :: __origin value
 
-@compiled_only
 def product_type_syntax_of = (value: ProductType) => Syntax :: {
     let origin = sequence_origin_of value.*
     __product_type_syntax (origin, product_type_fields_syntax (Clone.clone value.*))
 }
 
-@compiled_only
 impl Splice ProductType {
     splice = value => product_type_syntax_of value
 }
 
 /// Whether two handles name the same syntax fragment. A round trip that
 /// returns its input keeps its original handle, not just its text.
-@compiled_only
 pub def same_syntax = (left: Syntax; right: Syntax) => Bool :: __same_syntax (left, right) == 1
 
 /// `value` with `origin` attached as its hidden origin. For macros that build
 /// syntax values by hand and want the rebuild to reuse the original fragment.
-@compiled_only
 pub def sequence_with_origin = <T> (value: Sequence<T>; origin: Syntax) => Sequence<T> :: __with_origin (value, origin)
 
 /// `value` with `origin` attached as its hidden origin.
-@compiled_only
 pub def separated_with_origin = <Element, Separator> (value: Separated<Element, Separator>; origin: Syntax) => Separated<Element, Separator> :: __with_origin (value, origin)
 
 /// `value` with `origin` attached as its hidden origin.
-@compiled_only
 pub def parenthesized_with_origin = (value: Parenthesized<Syntax>; origin: Syntax) => Parenthesized<Syntax> :: __with_origin (value, origin)
 
-@compiled_only
 impl Splice Type {
     splice = value => match value {
         node: ProductType => Splice.splice node,
@@ -936,18 +790,15 @@ impl Splice Type {
     }
 }
 
-@compiled_only
 pub def binding_pattern_from_syntax = syntax: Syntax => BindingPattern :: {
     __with_origin (BindingPattern (ident_from_syntax syntax), syntax)
 }
 
-@compiled_only
 pub def nominal_pattern_from_syntax = syntax: Syntax => NominalPattern :: {
     let (name; argument) = __nominal_pattern_parts syntax
     __with_origin (NominalPattern (name: ident_from_syntax name, argument: pattern_from_syntax argument), syntax)
 }
 
-@compiled_only
 pub def pattern_from_syntax = syntax: Syntax => Pattern :: match (__classify_pattern syntax == 0) {
     True => binding_pattern_from_syntax syntax,
     False => match (__classify_pattern syntax == 1) {
@@ -956,17 +807,14 @@ pub def pattern_from_syntax = syntax: Syntax => Pattern :: match (__classify_pat
     },
 }
 
-@compiled_only
 impl Splice BindingPattern {
     splice = value => __binding_pattern_syntax (__origin value, Splice.splice value.*)
 }
 
-@compiled_only
 impl Splice NominalPattern {
     splice = value => __nominal_pattern_syntax (__origin value, Splice.splice value.name, Splice.splice value.argument)
 }
 
-@compiled_only
 impl Splice Pattern {
     splice = value => match value {
         node: BindingPattern => Splice.splice node,
@@ -975,7 +823,6 @@ impl Splice Pattern {
     }
 }
 
-@compiled_only
 pub def visibility_from_syntax = syntax: Syntax => Visibility :: match (__visibility_kind syntax == 0) {
     True => Private,
     False => match (__visibility_kind syntax == 1) {
@@ -984,7 +831,6 @@ pub def visibility_from_syntax = syntax: Syntax => Visibility :: match (__visibi
     },
 }
 
-@compiled_only
 pub def modifier_call_from_syntax = syntax: Syntax => ModifierCall :: {
     let namespace_count = __modifier_call_namespace_count syntax
     let name = __modifier_call_name syntax
@@ -1008,13 +854,11 @@ pub def modifier_call_from_syntax = syntax: Syntax => ModifierCall :: {
     __with_origin (ModifierCall (namespace: namespace, name: ident_from_syntax name, argument: argument_value), syntax)
 }
 
-@compiled_only
 pub def modifier_from_syntax = syntax: Syntax => Modifier :: match (__classify_modifier syntax == 0) {
     True => modifier_call_from_syntax syntax,
     False => __unstructured_modifier syntax,
 }
 
-@compiled_only
 pub def type_body_from_syntax = syntax: Syntax => TypeBody :: match (__classify_type_body syntax == 0) {
     True => {
         let (_representation; underlying) = __type_body_parts syntax
@@ -1035,7 +879,6 @@ pub def type_body_from_syntax = syntax: Syntax => TypeBody :: match (__classify_
     },
 }
 
-@compiled_only
 pub def type_parameter_from_syntax = syntax: Syntax => TypeParameter :: {
     let name = __type_parameter_name syntax
     let default = __type_parameter_default syntax
@@ -1048,7 +891,6 @@ pub def type_parameter_from_syntax = syntax: Syntax => TypeParameter :: {
     __with_origin (TypeParameter (name: ident_from_syntax name, default: default_value, declaration: declaration, argument: type_from_syntax argument), syntax)
 }
 
-@compiled_only
 pub def type_parameters_from_syntax = syntax: Syntax => TypeParameters :: {
     let count = __type_parameters_count syntax
     let declaration = __type_parameters_declaration syntax
@@ -1073,7 +915,6 @@ pub def type_parameters_from_syntax = syntax: Syntax => TypeParameters :: {
 
 
 
-@compiled_only
 pub def type_declaration_from_syntax = syntax: Syntax => TypeDeclarationItem :: {
     let name = __type_declaration_name syntax
     let declared_type = __type_declaration_declared_type syntax
@@ -1112,7 +953,6 @@ pub def type_declaration_from_syntax = syntax: Syntax => TypeDeclarationItem :: 
     __with_origin (TypeDeclarationItem (name: ident_from_syntax name, declared_type: type_from_syntax declared_type, type_parameters: type_parameters, body: body_value, resource_dependencies: resources), syntax)
 }
 
-@compiled_only
 pub def modified_item_from_syntax = syntax: Syntax => ModifiedItem :: {
     let (count; item) = __modified_item_parts syntax
     let mut modifiers: Sequence<Modifier> = Sequence ()
@@ -1130,7 +970,6 @@ pub def modified_item_from_syntax = syntax: Syntax => ModifiedItem :: {
     __with_origin (ModifiedItem (modifiers: modifiers, item: item_from_syntax item), syntax)
 }
 
-@compiled_only
 pub def item_from_syntax = syntax: Syntax => Item :: match (__classify_item syntax == 0) {
     True => modified_item_from_syntax syntax,
     False => match (__classify_item syntax == 1) {
@@ -1139,7 +978,6 @@ pub def item_from_syntax = syntax: Syntax => Item :: match (__classify_item synt
     },
 }
 
-@compiled_only
 impl Splice Visibility {
     splice = value => match value {
         Private => __visibility_syntax 0,
@@ -1148,14 +986,10 @@ impl Splice Visibility {
     }
 }
 
-@compiled_only
 impl Splice Comma { splice = _ => __punctuation_syntax 0 }
-@compiled_only
 impl Splice Equals { splice = _ => __punctuation_syntax 1 }
-@compiled_only
 impl Splice FatArrow { splice = _ => __punctuation_syntax 2 }
 
-@compiled_only
 impl Splice ModifierCall {
     splice = value => {
         let argument = match value.argument {
@@ -1167,7 +1001,6 @@ impl Splice ModifierCall {
     }
 }
 
-@compiled_only
 impl Splice Modifier {
     splice = value => match value {
         node: ModifierCall => Splice.splice node,
@@ -1175,17 +1008,14 @@ impl Splice Modifier {
     }
 }
 
-@compiled_only
 impl Splice ModifiedItem {
     splice = value => __modified_item_syntax (__origin value, Splice.splice value.modifiers, Splice.splice value.item)
 }
 
-@compiled_only
 impl Splice ResourceDependency {
     splice = value => __resource_dependency_syntax (Splice.splice value.resource_type, match value.mutable { True => 1, False => 0 })
 }
 
-@compiled_only
 impl Splice TypeDeclarationItem {
     splice = value => {
         let body = match value.body {
@@ -1198,7 +1028,6 @@ impl Splice TypeDeclarationItem {
     }
 }
 
-@compiled_only
 impl Splice SyntaxNode {
     splice = value => match value {
         node: Ident<String> => Splice.splice node,
@@ -1229,7 +1058,6 @@ impl Splice SyntaxNode {
     }
 }
 
-@compiled_only
 impl Splice Item {
     splice = value => match value {
         node: ModifiedItem => Splice.splice node,
@@ -1238,27 +1066,22 @@ impl Splice Item {
     }
 }
 
-@compiled_only
 impl<Element where Splice Element> Splice AliasBody<Element> {
     splice = value => __alias_body_syntax (__origin value, Splice.splice value.*)
 }
 
-@compiled_only
 impl<Representation, Element where Splice Representation, Splice Element> Splice WrapperBody<Representation, Element> {
     splice = value => __wrapper_body_syntax (__origin value, Splice.splice value.0, Splice.splice value.1)
 }
 
-@compiled_only
 impl<Representation, Element where Splice Representation, Splice Element> Splice FromBody<Representation, Element> {
     splice = value => __from_body_syntax (__origin value, Splice.splice value.0, Splice.splice value.1)
 }
 
-@compiled_only
 impl Splice OpaqueBody {
     splice = _ => syntax_from_string "opaque"
 }
 
-@compiled_only
 impl Splice TypeBody {
     splice = value => match value {
         node: AliasBody<Type> => Splice.splice node,
@@ -1268,7 +1091,6 @@ impl Splice TypeBody {
     }
 }
 
-@compiled_only
 impl Splice TypeParameter {
     splice = value => {
         let default = match value.default {
@@ -1279,92 +1101,28 @@ impl Splice TypeParameter {
     }
 }
 
-@compiled_only
 impl Splice TypeParameters {
     splice = value => __type_parameters_syntax (__origin value, Splice.splice value.parameters, value.declaration, value.arguments, value.bounds)
 }
 
-@compiled_only
 impl<C where Splice C> Splice Parenthesized<C> {
     splice = value => __delimiter_syntax (__origin value, 0, Splice.splice value.*)
 }
 
-@compiled_only
 impl<C where Splice C> Splice Bracketed<C> {
     splice = value => __delimiter_syntax (__origin value, 1, Splice.splice value.*)
 }
 
-@compiled_only
 impl<C where Splice C> Splice Angled<C> {
     splice = value => __delimiter_syntax (__origin value, 2, Splice.splice value.*)
 }
 
-@compiled_only
 impl<C where Splice C> Splice Braced<C> {
     splice = value => __delimiter_syntax (__origin value, 3, Splice.splice value.*)
 }
 
 // Leaf syntax nodes: each consumes the longest node the grammar accepts from
-// the cursor and stops where the grammar stops. The interpreter reads them
-// through `__parse_primitive`; compiled code uses the host leaf parser.
-@interpreted_only
-impl Parse Expr { parse = mut input => __parse_primitive.<Expr> input }
-@interpreted_only
-impl Parse CallExpr { parse = mut input => __parse_primitive.<CallExpr> input }
-@interpreted_only
-impl Parse CharExpr { parse = mut input => __parse_primitive.<CharExpr> input }
-@interpreted_only
-impl Parse StringExpr { parse = mut input => __parse_primitive.<StringExpr> input }
-@interpreted_only
-impl Parse UnstructuredExpr { parse = mut input => __parse_primitive.<UnstructuredExpr> input }
-@interpreted_only
-impl Parse Type { parse = mut input => __parse_primitive.<Type> input }
-@interpreted_only
-impl Parse ProductType { parse = mut input => __parse_primitive.<ProductType> input }
-@interpreted_only
-impl Parse UnstructuredType { parse = mut input => __parse_primitive.<UnstructuredType> input }
-@interpreted_only
-impl Parse Pattern { parse = mut input => __parse_primitive.<Pattern> input }
-@interpreted_only
-impl Parse BindingPattern { parse = mut input => __parse_primitive.<BindingPattern> input }
-@interpreted_only
-impl Parse NominalPattern { parse = mut input => __parse_primitive.<NominalPattern> input }
-@interpreted_only
-impl Parse Item { parse = mut input => __parse_primitive.<Item> input }
-@interpreted_only
-impl Parse ModifiedItem { parse = mut input => __parse_primitive.<ModifiedItem> input }
-@interpreted_only
-impl Parse TypeDeclarationItem { parse = mut input => __parse_primitive.<TypeDeclarationItem> input }
-@interpreted_only
-impl Parse UnstructuredItem { parse = mut input => __parse_primitive.<UnstructuredItem> input }
-@interpreted_only
-impl Parse Modifier { parse = mut input => __parse_primitive.<Modifier> input }
-@interpreted_only
-impl Parse ModifierCall { parse = mut input => __parse_primitive.<ModifierCall> input }
-@interpreted_only
-impl Parse UnstructuredModifier { parse = mut input => __parse_primitive.<UnstructuredModifier> input }
-@interpreted_only
-impl Parse TypeBody { parse = mut input => __parse_primitive.<TypeBody> input }
-@interpreted_only
-impl Parse TypeParameter { parse = mut input => __parse_primitive.<TypeParameter> input }
-@interpreted_only
-impl Parse TypeParameters { parse = mut input => __parse_primitive.<TypeParameters> input }
-// One token, checked against the spelling the type names.
-@interpreted_only
-impl<S where S <: String> Parse Ident<S> { parse = mut input => __parse_primitive.<Ident<S>> input }
-@interpreted_only
-impl Parse Comma { parse = mut input => __parse_primitive.<Comma> input }
-@interpreted_only
-impl Parse Equals { parse = mut input => __parse_primitive.<Equals> input }
-@interpreted_only
-impl Parse FatArrow { parse = mut input => __parse_primitive.<FatArrow> input }
-// `pub` or `pub(package)`; with neither present, nothing is consumed and the
-// result is `Private`.
-@interpreted_only
-impl Parse Visibility { parse = mut input => __parse_primitive.<Visibility> input }
-// Exactly one shortest structural atom; a balanced group counts as one atom.
-@interpreted_only
-impl Parse SyntaxNode { parse = mut input => __parse_primitive.<SyntaxNode> input }
+// the cursor and stops where the grammar stops, through the host leaf parser.
 
 // The host's leaf codes, in the order the implementations below use them:
 // 1 `Expr`, 2 `CallExpr`, 3 `CharExpr`, 4 `StringExpr`, 5 `UnstructuredExpr`,
@@ -1374,21 +1132,17 @@ impl Parse SyntaxNode { parse = mut input => __parse_primitive.<SyntaxNode> inpu
 // `ModifierCall`, 18 `UnstructuredModifier`, 19 `TypeBody`, 20
 // `TypeParameter`, 21 `TypeParameters`, 22 `Ident`, 23 `Comma`, 24 `Equals`,
 // 25 `FatArrow`, 26 `Visibility`, 27 `SyntaxNode`.
-@compiled_only
 def call_expr_from_syntax = syntax: Syntax => CallExpr :: match (expr_from_syntax syntax) {
     node: CallExpr => node,
     _ => panic "a call parse produced syntax that is not a call",
 }
 
-@compiled_only
 def char_expr_from_syntax = syntax: Syntax => CharExpr ::
     __with_origin (CharExpr (Char.from_u32_unchecked (__char_expr_char syntax)), syntax)
 
-@compiled_only
 def string_expr_from_syntax = syntax: Syntax => StringExpr ::
     __with_origin (StringExpr (text_string (__string_expr_text syntax)), syntax)
 
-@compiled_only
 def syntax_node_from_syntax = (tag: U64; syntax: Syntax) => SyntaxNode :: {
     match (tag == 1) {
         True => {
@@ -1430,7 +1184,6 @@ def syntax_node_from_syntax = (tag: U64; syntax: Syntax) => SyntaxNode :: {
     }
 }
 
-@compiled_only
 impl Parse Expr {
     parse = mut input => {
         let result = __parse_leaf (input, 1, 0)
@@ -1445,7 +1198,6 @@ impl Parse Expr {
     }
 }
 
-@compiled_only
 impl Parse CallExpr {
     parse = mut input => {
         let result = __parse_leaf (input, 2, 0)
@@ -1460,7 +1212,6 @@ impl Parse CallExpr {
     }
 }
 
-@compiled_only
 impl Parse CharExpr {
     parse = mut input => {
         let result = __parse_leaf (input, 3, 0)
@@ -1475,7 +1226,6 @@ impl Parse CharExpr {
     }
 }
 
-@compiled_only
 impl Parse StringExpr {
     parse = mut input => {
         let result = __parse_leaf (input, 4, 0)
@@ -1490,7 +1240,6 @@ impl Parse StringExpr {
     }
 }
 
-@compiled_only
 impl Parse UnstructuredExpr {
     parse = mut input => {
         let result = __parse_leaf (input, 5, 0)
@@ -1505,7 +1254,6 @@ impl Parse UnstructuredExpr {
     }
 }
 
-@compiled_only
 impl Parse Type {
     parse = mut input => {
         let result = __parse_leaf (input, 6, 0)
@@ -1520,7 +1268,6 @@ impl Parse Type {
     }
 }
 
-@compiled_only
 impl Parse ProductType {
     parse = mut input => {
         let result = __parse_leaf (input, 7, 0)
@@ -1535,7 +1282,6 @@ impl Parse ProductType {
     }
 }
 
-@compiled_only
 impl Parse UnstructuredType {
     parse = mut input => {
         let result = __parse_leaf (input, 8, 0)
@@ -1550,7 +1296,6 @@ impl Parse UnstructuredType {
     }
 }
 
-@compiled_only
 impl Parse Pattern {
     parse = mut input => {
         let result = __parse_leaf (input, 9, 0)
@@ -1565,7 +1310,6 @@ impl Parse Pattern {
     }
 }
 
-@compiled_only
 impl Parse BindingPattern {
     parse = mut input => {
         let result = __parse_leaf (input, 10, 0)
@@ -1580,7 +1324,6 @@ impl Parse BindingPattern {
     }
 }
 
-@compiled_only
 impl Parse NominalPattern {
     parse = mut input => {
         let result = __parse_leaf (input, 11, 0)
@@ -1595,7 +1338,6 @@ impl Parse NominalPattern {
     }
 }
 
-@compiled_only
 impl Parse Item {
     parse = mut input => {
         let result = __parse_leaf (input, 12, 0)
@@ -1610,7 +1352,6 @@ impl Parse Item {
     }
 }
 
-@compiled_only
 impl Parse ModifiedItem {
     parse = mut input => {
         let result = __parse_leaf (input, 13, 0)
@@ -1625,7 +1366,6 @@ impl Parse ModifiedItem {
     }
 }
 
-@compiled_only
 impl Parse TypeDeclarationItem {
     parse = mut input => {
         let result = __parse_leaf (input, 14, 0)
@@ -1640,7 +1380,6 @@ impl Parse TypeDeclarationItem {
     }
 }
 
-@compiled_only
 impl Parse UnstructuredItem {
     parse = mut input => {
         let result = __parse_leaf (input, 15, 0)
@@ -1655,7 +1394,6 @@ impl Parse UnstructuredItem {
     }
 }
 
-@compiled_only
 impl Parse Modifier {
     parse = mut input => {
         let result = __parse_leaf (input, 16, 0)
@@ -1670,7 +1408,6 @@ impl Parse Modifier {
     }
 }
 
-@compiled_only
 impl Parse ModifierCall {
     parse = mut input => {
         let result = __parse_leaf (input, 17, 0)
@@ -1685,7 +1422,6 @@ impl Parse ModifierCall {
     }
 }
 
-@compiled_only
 impl Parse UnstructuredModifier {
     parse = mut input => {
         let result = __parse_leaf (input, 18, 0)
@@ -1700,7 +1436,6 @@ impl Parse UnstructuredModifier {
     }
 }
 
-@compiled_only
 impl Parse TypeBody {
     parse = mut input => {
         let result = __parse_leaf (input, 19, 0)
@@ -1715,7 +1450,6 @@ impl Parse TypeBody {
     }
 }
 
-@compiled_only
 impl Parse TypeParameter {
     parse = mut input => {
         let result = __parse_leaf (input, 20, 0)
@@ -1730,7 +1464,6 @@ impl Parse TypeParameter {
     }
 }
 
-@compiled_only
 impl Parse TypeParameters {
     parse = mut input => {
         let result = __parse_leaf (input, 21, 0)
@@ -1745,7 +1478,6 @@ impl Parse TypeParameters {
     }
 }
 
-@compiled_only
 impl Parse Comma {
     parse = mut input => {
         let result = __parse_leaf (input, 23, 0)
@@ -1760,7 +1492,6 @@ impl Parse Comma {
     }
 }
 
-@compiled_only
 impl Parse Equals {
     parse = mut input => {
         let result = __parse_leaf (input, 24, 0)
@@ -1775,7 +1506,6 @@ impl Parse Equals {
     }
 }
 
-@compiled_only
 impl Parse FatArrow {
     parse = mut input => {
         let result = __parse_leaf (input, 25, 0)
@@ -1790,7 +1520,6 @@ impl Parse FatArrow {
     }
 }
 
-@compiled_only
 impl Parse Visibility {
     parse = mut input => {
         let result = __parse_leaf (input, 26, 0)
@@ -1806,7 +1535,6 @@ impl Parse Visibility {
 }
 
 // One token, checked against the spelling the type names.
-@compiled_only
 impl<S where S <: String> Parse Ident<S> {
     parse = mut input => {
         let expected = __ident_type_spelling.<S> ()
@@ -1826,7 +1554,6 @@ impl<S where S <: String> Parse Ident<S> {
 }
 
 // Exactly one shortest structural atom; a balanced group counts as one atom.
-@compiled_only
 impl Parse SyntaxNode {
     parse = mut input => {
         let result = __parse_leaf (input, 27, 0)
@@ -1842,21 +1569,6 @@ impl Parse SyntaxNode {
     }
 }
 
-@interpreted_only
-impl<C where Parse C> Parse Parenthesized<C> {
-    parse = mut input => {
-        let (source, inner) = __parenthesized_group input?
-        let mut contents = inner
-        let value = Parse.parse.<C> contents?
-        if (is_empty contents) {
-            Ok (__parenthesized.<C> (source, value))
-        } else {
-            error_at ...(contents; "unexpected syntax")
-        }
-    }
-}
-
-@compiled_only
 impl<C where Parse C> Parse Parenthesized<C> {
     parse = mut input => {
         let result = __parse_group (input, 0)
@@ -1880,21 +1592,6 @@ impl<C where Parse C> Parse Parenthesized<C> {
     }
 }
 
-@interpreted_only
-impl<C where Parse C> Parse Bracketed<C> {
-    parse = mut input => {
-        let (source, inner) = __bracketed_group input?
-        let mut contents = inner
-        let value = Parse.parse.<C> contents?
-        if (is_empty contents) {
-            Ok (__bracketed.<C> (source, value))
-        } else {
-            error_at ...(contents; "unexpected syntax")
-        }
-    }
-}
-
-@compiled_only
 impl<C where Parse C> Parse Bracketed<C> {
     parse = mut input => {
         let result = __parse_group (input, 1)
@@ -1918,21 +1615,6 @@ impl<C where Parse C> Parse Bracketed<C> {
     }
 }
 
-@interpreted_only
-impl<C where Parse C> Parse Angled<C> {
-    parse = mut input => {
-        let (source, inner) = __angled_group input?
-        let mut contents = inner
-        let value = Parse.parse.<C> contents?
-        if (is_empty contents) {
-            Ok (__angled.<C> (source, value))
-        } else {
-            error_at ...(contents; "unexpected syntax")
-        }
-    }
-}
-
-@compiled_only
 impl<C where Parse C> Parse Angled<C> {
     parse = mut input => {
         let result = __parse_group (input, 2)
@@ -1956,21 +1638,6 @@ impl<C where Parse C> Parse Angled<C> {
     }
 }
 
-@interpreted_only
-impl<C where Parse C> Parse Braced<C> {
-    parse = mut input => {
-        let (source, inner) = __braced_group input?
-        let mut contents = inner
-        let value = Parse.parse.<C> contents?
-        if (is_empty contents) {
-            Ok (__braced.<C> (source, value))
-        } else {
-            error_at ...(contents; "unexpected syntax")
-        }
-    }
-}
-
-@compiled_only
 impl<C where Parse C> Parse Braced<C> {
     parse = mut input => {
         let result = __parse_group (input, 3)
@@ -2024,34 +1691,7 @@ impl<T where Parse T> Parse Option<T> {
 }
 
 // Slotted products parse bare, juxtaposed contents one element at a time.
-@interpreted_only
-impl<H, T where Parse H, Parse T> Parse (H; ...T) {
-    parse = mut input => {
-        let head = Parse.parse.<H> input?
-        // The tail is spread where it is read: binding a one-element product
-        // would unwrap it.
-        Ok (head; ...Parse.parse.<T> input?)
-    }
-}
 
-// Comma products parse bare contents separated by commas, with one optional
-// trailing comma.
-@interpreted_only
-impl<H, T where Parse H, Parse T> Parse (H, ...T) {
-    parse = mut input => {
-        let head = Parse.parse.<H> input?
-        if (is_empty input) {
-            Ok (head, ...Parse.parse.<T> input?)
-        } else {
-            let _ = Parse.parse.<Comma> input?
-            Ok (head, ...Parse.parse.<T> input?)
-        }
-    }
-}
-
-// Slotted products parse bare, juxtaposed contents one element at a time.
-
-@compiled_only
 impl<A, B where Parse A, Parse B> Parse (A; B) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2060,7 +1700,6 @@ impl<A, B where Parse A, Parse B> Parse (A; B) {
     }
 }
 
-@compiled_only
 impl<A, B, C where Parse A, Parse B, Parse C> Parse (A; B; C) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2070,7 +1709,6 @@ impl<A, B, C where Parse A, Parse B, Parse C> Parse (A; B; C) {
     }
 }
 
-@compiled_only
 impl<A, B, C, D where Parse A, Parse B, Parse C, Parse D> Parse (A; B; C; D) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2081,7 +1719,6 @@ impl<A, B, C, D where Parse A, Parse B, Parse C, Parse D> Parse (A; B; C; D) {
     }
 }
 
-@compiled_only
 impl<A, B, C, D, E where Parse A, Parse B, Parse C, Parse D, Parse E> Parse (A; B; C; D; E) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2093,7 +1730,6 @@ impl<A, B, C, D, E where Parse A, Parse B, Parse C, Parse D, Parse E> Parse (A; 
     }
 }
 
-@compiled_only
 impl<A, B, C, D, E, F where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F> Parse (A; B; C; D; E; F) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2106,7 +1742,6 @@ impl<A, B, C, D, E, F where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F
     }
 }
 
-@compiled_only
 impl<A, B, C, D, E, F, G where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F, Parse G> Parse (A; B; C; D; E; F; G) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2120,7 +1755,6 @@ impl<A, B, C, D, E, F, G where Parse A, Parse B, Parse C, Parse D, Parse E, Pars
     }
 }
 
-@compiled_only
 impl<A, B, C, D, E, F, G, H where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F, Parse G, Parse H> Parse (A; B; C; D; E; F; G; H) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2138,7 +1772,6 @@ impl<A, B, C, D, E, F, G, H where Parse A, Parse B, Parse C, Parse D, Parse E, P
 // Comma products parse bare contents separated by commas, with one optional
 // trailing comma.
 
-@compiled_only
 impl<A, B where Parse A, Parse B> Parse (A, B) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2159,7 +1792,6 @@ impl<A, B where Parse A, Parse B> Parse (A, B) {
     }
 }
 
-@compiled_only
 impl<A, B, C where Parse A, Parse B, Parse C> Parse (A, B, C) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2187,7 +1819,6 @@ impl<A, B, C where Parse A, Parse B, Parse C> Parse (A, B, C) {
     }
 }
 
-@compiled_only
 impl<A, B, C, D where Parse A, Parse B, Parse C, Parse D> Parse (A, B, C, D) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2222,7 +1853,6 @@ impl<A, B, C, D where Parse A, Parse B, Parse C, Parse D> Parse (A, B, C, D) {
     }
 }
 
-@compiled_only
 impl<A, B, C, D, E where Parse A, Parse B, Parse C, Parse D, Parse E> Parse (A, B, C, D, E) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2264,7 +1894,6 @@ impl<A, B, C, D, E where Parse A, Parse B, Parse C, Parse D, Parse E> Parse (A, 
     }
 }
 
-@compiled_only
 impl<A, B, C, D, E, F where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F> Parse (A, B, C, D, E, F) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2313,7 +1942,6 @@ impl<A, B, C, D, E, F where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F
     }
 }
 
-@compiled_only
 impl<A, B, C, D, E, F, G where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F, Parse G> Parse (A, B, C, D, E, F, G) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2369,7 +1997,6 @@ impl<A, B, C, D, E, F, G where Parse A, Parse B, Parse C, Parse D, Parse E, Pars
     }
 }
 
-@compiled_only
 impl<A, B, C, D, E, F, G, H where Parse A, Parse B, Parse C, Parse D, Parse E, Parse F, Parse G, Parse H> Parse (A, B, C, D, E, F, G, H) {
     parse = mut input => {
         let a = Parse.parse.<A> input?
@@ -2438,10 +2065,8 @@ impl<A, B, C, D, E, F, G, H where Parse A, Parse B, Parse C, Parse D, Parse E, P
 // `Parse`.
 
 /// A node of a matched macro call, as a handle.
-@compiled_only
 type MatchNode = U64
 
-@compiled_only
 extern "staple-intrinsic" {
     /// 0 for a fragment, 1 for a list, 2 for an absent option, 3 for a group.
     __match_kind: MatchNode -> U8
@@ -2453,108 +2078,76 @@ extern "staple-intrinsic" {
 }
 
 /// Syntax that can be decoded from a matched macro argument.
-@compiled_only
 trait FromMatch T {
     from_match: MatchNode -> T
 }
 
 /// A leaf is parsed from the fragment the compiler matched. The compiler has
 /// already checked that it is one, so a failure is the compiler's error.
-@compiled_only
 def match_leaf = <T where Parse T> node: MatchNode => T ::
     match (Parse.parse_all.<T> (__match_syntax node)) {
         Ok value => value,
         ParseError (message) => compile_error message,
     }
 
-@compiled_only
 impl FromMatch Expr { from_match = node => match_leaf.<Expr> node }
 
-@compiled_only
 impl FromMatch CallExpr { from_match = node => match_leaf.<CallExpr> node }
 
-@compiled_only
 impl FromMatch StringExpr { from_match = node => match_leaf.<StringExpr> node }
 
-@compiled_only
 impl FromMatch CharExpr { from_match = node => match_leaf.<CharExpr> node }
 
-@compiled_only
 impl FromMatch UnstructuredExpr { from_match = node => match_leaf.<UnstructuredExpr> node }
 
-@compiled_only
 impl FromMatch Type { from_match = node => match_leaf.<Type> node }
 
-@compiled_only
 impl FromMatch ProductType { from_match = node => match_leaf.<ProductType> node }
 
-@compiled_only
 impl FromMatch UnstructuredType { from_match = node => match_leaf.<UnstructuredType> node }
 
-@compiled_only
 impl FromMatch Pattern { from_match = node => match_leaf.<Pattern> node }
 
-@compiled_only
 impl FromMatch BindingPattern { from_match = node => match_leaf.<BindingPattern> node }
 
-@compiled_only
 impl FromMatch NominalPattern { from_match = node => match_leaf.<NominalPattern> node }
 
-@compiled_only
 impl FromMatch Item { from_match = node => match_leaf.<Item> node }
 
-@compiled_only
 impl FromMatch ModifiedItem { from_match = node => match_leaf.<ModifiedItem> node }
 
-@compiled_only
 impl FromMatch TypeDeclarationItem { from_match = node => match_leaf.<TypeDeclarationItem> node }
 
-@compiled_only
 impl FromMatch UnstructuredItem { from_match = node => match_leaf.<UnstructuredItem> node }
 
-@compiled_only
 impl FromMatch Modifier { from_match = node => match_leaf.<Modifier> node }
 
-@compiled_only
 impl FromMatch ModifierCall { from_match = node => match_leaf.<ModifierCall> node }
 
-@compiled_only
 impl FromMatch UnstructuredModifier { from_match = node => match_leaf.<UnstructuredModifier> node }
 
-@compiled_only
 impl FromMatch TypeBody { from_match = node => match_leaf.<TypeBody> node }
 
-@compiled_only
 impl FromMatch TypeParameter { from_match = node => match_leaf.<TypeParameter> node }
 
-@compiled_only
 impl FromMatch TypeParameters { from_match = node => match_leaf.<TypeParameters> node }
 
-@compiled_only
 impl FromMatch Visibility { from_match = node => match_leaf.<Visibility> node }
 
-@compiled_only
 impl FromMatch SyntaxNode { from_match = node => match_leaf.<SyntaxNode> node }
 
-@compiled_only
 impl<S where S <: String> FromMatch Ident<S> { from_match = node => match_leaf.<Ident<S>> node }
 
-@compiled_only
 impl FromMatch Syntax { from_match = node => __match_syntax node }
 
-@compiled_only
 impl FromMatch Comma { from_match = _ => Comma }
 
-@compiled_only
 impl FromMatch Equals { from_match = _ => Equals }
 
-@compiled_only
 impl FromMatch FatArrow { from_match = _ => FatArrow }
 
-@compiled_only
 impl FromMatch () { from_match = _ => () }
 
-@compiled_only
 impl FromMatch MacroCallMetadata {
     from_match = node => MacroCallMetadata (
         modifiers: FromMatch.from_match.<Sequence<Modifier>> (__match_child (node, 0)),
@@ -2562,7 +2155,6 @@ impl FromMatch MacroCallMetadata {
     )
 }
 
-@compiled_only
 impl<T where FromMatch T> FromMatch Option<T> {
     from_match = node => match (__match_kind node == 2) {
         True => {
@@ -2577,7 +2169,6 @@ impl<T where FromMatch T> FromMatch Option<T> {
 }
 
 // Built from the last element, so each cell is allocated once.
-@compiled_only
 impl<T where FromMatch T> FromMatch Sequence<T> {
     from_match = node => {
         let mut cells: Sequence<T> = Sequence ()
@@ -2597,7 +2188,6 @@ impl<T where FromMatch T> FromMatch Sequence<T> {
 
 // A list of the elements, the separator, and the trailing separator or an
 // absent node.
-@compiled_only
 impl<Element, Separator where FromMatch Element, FromMatch Separator> FromMatch Separated<Element, Separator> {
     from_match = node => {
         let list: Separated<Element, Separator> = Separated (
@@ -2609,29 +2199,24 @@ impl<Element, Separator where FromMatch Element, FromMatch Separator> FromMatch 
     }
 }
 
-@compiled_only
 impl<C where FromMatch C> FromMatch Parenthesized<C> {
     from_match = node => __with_origin (Parenthesized (FromMatch.from_match.<C> (__match_child (node, 0))), __match_syntax node)
 }
 
-@compiled_only
 impl<C where FromMatch C> FromMatch Bracketed<C> {
     from_match = node => __with_origin (Bracketed (FromMatch.from_match.<C> (__match_child (node, 0))), __match_syntax node)
 }
 
-@compiled_only
 impl<C where FromMatch C> FromMatch Angled<C> {
     from_match = node => __with_origin (Angled (FromMatch.from_match.<C> (__match_child (node, 0))), __match_syntax node)
 }
 
-@compiled_only
 impl<C where FromMatch C> FromMatch Braced<C> {
     from_match = node => __with_origin (Braced (FromMatch.from_match.<C> (__match_child (node, 0))), __match_syntax node)
 }
 
 // Products are lists with one child per element.
 
-@compiled_only
 impl<A, B where FromMatch A, FromMatch B> FromMatch (A; B) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0));
@@ -2639,7 +2224,6 @@ impl<A, B where FromMatch A, FromMatch B> FromMatch (A; B) {
     )
 }
 
-@compiled_only
 impl<A, B, C where FromMatch A, FromMatch B, FromMatch C> FromMatch (A; B; C) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0));
@@ -2648,7 +2232,6 @@ impl<A, B, C where FromMatch A, FromMatch B, FromMatch C> FromMatch (A; B; C) {
     )
 }
 
-@compiled_only
 impl<A, B, C, D where FromMatch A, FromMatch B, FromMatch C, FromMatch D> FromMatch (A; B; C; D) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0));
@@ -2658,7 +2241,6 @@ impl<A, B, C, D where FromMatch A, FromMatch B, FromMatch C, FromMatch D> FromMa
     )
 }
 
-@compiled_only
 impl<A, B, C, D, E where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E> FromMatch (A; B; C; D; E) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0));
@@ -2669,7 +2251,6 @@ impl<A, B, C, D, E where FromMatch A, FromMatch B, FromMatch C, FromMatch D, Fro
     )
 }
 
-@compiled_only
 impl<A, B, C, D, E, F where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F> FromMatch (A; B; C; D; E; F) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0));
@@ -2681,7 +2262,6 @@ impl<A, B, C, D, E, F where FromMatch A, FromMatch B, FromMatch C, FromMatch D, 
     )
 }
 
-@compiled_only
 impl<A, B, C, D, E, F, G where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F, FromMatch G> FromMatch (A; B; C; D; E; F; G) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0));
@@ -2694,7 +2274,6 @@ impl<A, B, C, D, E, F, G where FromMatch A, FromMatch B, FromMatch C, FromMatch 
     )
 }
 
-@compiled_only
 impl<A, B, C, D, E, F, G, H where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F, FromMatch G, FromMatch H> FromMatch (A; B; C; D; E; F; G; H) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0));
@@ -2708,7 +2287,6 @@ impl<A, B, C, D, E, F, G, H where FromMatch A, FromMatch B, FromMatch C, FromMat
     )
 }
 
-@compiled_only
 impl<A, B where FromMatch A, FromMatch B> FromMatch (A, B) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0)),
@@ -2716,7 +2294,6 @@ impl<A, B where FromMatch A, FromMatch B> FromMatch (A, B) {
     )
 }
 
-@compiled_only
 impl<A, B, C where FromMatch A, FromMatch B, FromMatch C> FromMatch (A, B, C) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0)),
@@ -2725,7 +2302,6 @@ impl<A, B, C where FromMatch A, FromMatch B, FromMatch C> FromMatch (A, B, C) {
     )
 }
 
-@compiled_only
 impl<A, B, C, D where FromMatch A, FromMatch B, FromMatch C, FromMatch D> FromMatch (A, B, C, D) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0)),
@@ -2735,7 +2311,6 @@ impl<A, B, C, D where FromMatch A, FromMatch B, FromMatch C, FromMatch D> FromMa
     )
 }
 
-@compiled_only
 impl<A, B, C, D, E where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E> FromMatch (A, B, C, D, E) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0)),
@@ -2746,7 +2321,6 @@ impl<A, B, C, D, E where FromMatch A, FromMatch B, FromMatch C, FromMatch D, Fro
     )
 }
 
-@compiled_only
 impl<A, B, C, D, E, F where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F> FromMatch (A, B, C, D, E, F) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0)),
@@ -2758,7 +2332,6 @@ impl<A, B, C, D, E, F where FromMatch A, FromMatch B, FromMatch C, FromMatch D, 
     )
 }
 
-@compiled_only
 impl<A, B, C, D, E, F, G where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F, FromMatch G> FromMatch (A, B, C, D, E, F, G) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0)),
@@ -2771,7 +2344,6 @@ impl<A, B, C, D, E, F, G where FromMatch A, FromMatch B, FromMatch C, FromMatch 
     )
 }
 
-@compiled_only
 impl<A, B, C, D, E, F, G, H where FromMatch A, FromMatch B, FromMatch C, FromMatch D, FromMatch E, FromMatch F, FromMatch G, FromMatch H> FromMatch (A, B, C, D, E, F, G, H) {
     from_match = node => (
         FromMatch.from_match.<A> (__match_child (node, 0)),
@@ -2833,10 +2405,6 @@ impl<T> Default (Sequence<T>) {
     default = () => Sequence ()
 }
 
-@interpreted_only
-def sequence_reverse = <T> (move sequence: Sequence<T>) => Sequence<T> :: __sequence_reverse sequence
-
-@compiled_only
 def sequence_reverse = <T> (move sequence: Sequence<T>) => Sequence<T> :: {
     let mut result: Sequence<T> = Sequence ()
     let mut cursor = sequence
@@ -2852,10 +2420,6 @@ def sequence_reverse = <T> (move sequence: Sequence<T>) => Sequence<T> :: {
     result
 }
 
-@interpreted_only
-def sequence_push = <T> (move sequence: Sequence<T>; move item: T) => Sequence<T> :: __sequence_push (sequence, item)
-
-@compiled_only
 def sequence_push = <T> (move sequence: Sequence<T>; move item: T) => Sequence<T> :: {
     let mut reversed: Sequence<T> = sequence_reverse sequence
     reversed = Sequence (first: item, rest: reversed)
@@ -2867,55 +2431,9 @@ impl<T> FromIterator Sequence<T> T {
         sequence_push ...(sequence; item)
 }
 
-// Elements until the stream ends or `T` stops parsing.
-@interpreted_only
-impl<T where Parse T> Parse Sequence<T> {
-    parse = mut input => {
-        let mut elements: Sequence<T> = Sequence<T> :: Sequence ()
-        loop {
-            if (is_empty input) { break }
-            let mut fork = input
-            let start = __offset fork
-            match (Parse.parse.<T> fork) {
-                Ok first => {
-                    if (__offset fork == start) { break }
-                    input = fork
-                    elements = Sequence (first: first, rest: elements)
-                },
-                ParseError _ => { break },
-            }
-        }
-        Ok (sequence_reverse elements)
-    }
-}
-
-// Comma-separated elements with an optional trailing comma.
-@interpreted_only
-impl<T where Parse T> Parse Separated<T, Comma> {
-    parse = mut input => {
-        let mut elements: Sequence<T> = Sequence<T> :: Sequence ()
-        let mut trailing: Bool = False
-        loop {
-            if (is_empty input) { break }
-            let mut fork = input
-            let start = __offset fork
-            let first = Parse.parse.<T> fork?
-            if (__offset fork == start) { break }
-            input = fork
-            elements = Sequence (first: first, rest: elements)
-            trailing = False
-            if (is_empty input) { break }
-            let _ = Parse.parse.<Comma> input?
-            trailing = True
-        }
-        Ok (Separated (separator: Comma, elements: sequence_reverse elements, trailing: trailing))
-    }
-}
-
-// Compiled, each cell keeps the span from its element to the end of the list
-// as its origin, so an unchanged list splices back as the text it was read
-// from, comments included.
-@compiled_only
+// Each cell keeps the span from its element to the end of the list as its
+// origin, so an unchanged list splices back as the text it was read from,
+// comments included.
 impl<T where Parse T> Parse Sequence<T> {
     parse = mut input => {
         let mut elements: Sequence<T> = Sequence<T> :: Sequence ()
@@ -2962,8 +2480,7 @@ impl<T where Parse T> Parse Sequence<T> {
     }
 }
 
-// Compiled, the list keeps the span it was read from as its origin.
-@compiled_only
+// The list keeps the span it was read from as its origin.
 impl<T where Parse T> Parse Separated<T, Comma> {
     parse = mut input => {
         let begin = input
@@ -3009,74 +2526,10 @@ impl Clone UnstructuredPattern { clone = value => __clone_syntax value }
 impl Clone UnstructuredItem { clone = value => __clone_syntax value }
 impl Clone UnstructuredModifier { clone = value => __clone_syntax value }
 
-// The interpreter's values are immutable and carry their source, so a clone is
-// the same value. Rebuilding one through its constructor would lose the source.
-@interpreted_only
-impl Clone CallExpr { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone StringExpr { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone CharExpr { clone = value => __clone_syntax value }
-@interpreted_only
-impl<T> Clone (Sequence<T>) { clone = value => __clone_syntax value }
-@interpreted_only
-impl<Element, Separator> Clone (Separated<Element, Separator>) { clone = value => __clone_syntax value }
-@interpreted_only
-impl<C> Clone (Parenthesized<C>) { clone = value => __clone_syntax value }
-@interpreted_only
-impl<C> Clone (Bracketed<C>) { clone = value => __clone_syntax value }
-@interpreted_only
-impl<C> Clone (Braced<C>) { clone = value => __clone_syntax value }
-@interpreted_only
-impl<C> Clone (Angled<C>) { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone TypeParameter { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone TypeParameters { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone ProductTypeField { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone ProductType { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone BindingPattern { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone NominalPattern { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone TypeDeclarationItem { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone ResourceDependency { clone = value => __clone_syntax value }
-@interpreted_only
-impl<Element> Clone (AliasBody<Element>) { clone = value => __clone_syntax value }
-@interpreted_only
-impl<Representation, Element> Clone (WrapperBody<Representation, Element>) { clone = value => __clone_syntax value }
-@interpreted_only
-impl<Representation, Element> Clone (FromBody<Representation, Element>) { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone ModifierCall { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone ModifiedItem { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone MacroCallMetadata { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone Expr { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone Type { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone Pattern { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone Item { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone Modifier { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone TypeBody { clone = value => __clone_syntax value }
-@interpreted_only
-impl Clone SyntaxNode { clone = value => __clone_syntax value }
+// A clone shares no box with the original apart from `Copy` nodes and handles,
+// so assigning to one leaves the other alone. Origins are kept, since an
+// unchanged clone must still rebuild to its original tokens.
 
-// Compiled, a clone shares no box with the original apart from `Copy` nodes and
-// handles, so assigning to one leaves the other alone. Origins are kept, since
-// an unchanged clone must still rebuild to its original tokens.
-
-@compiled_only
 def clone_option: <T where Clone T> Option<T> -> Option<T> = <T where Clone T> value => match value {
     None => None,
     Some item => Some (Clone.clone item),
@@ -3085,7 +2538,6 @@ def clone_option: <T where Clone T> Option<T> -> Option<T> = <T where Clone T> v
 // Loops rather than recursing, so a long sequence doesn't use deep stack. A
 // borrow can't be rebound, so the walk owns one copy of the top box and moves
 // down from there. It only reads what it moves, which the original still owns.
-@compiled_only
 impl<T where Clone T> Clone Sequence<T> {
     clone = value => {
         let mut cloned: Sequence<T> = Sequence ()
@@ -3119,7 +2571,6 @@ impl<T where Clone T> Clone Sequence<T> {
     }
 }
 
-@compiled_only
 impl<Element, Separator where Clone Element, Clone Separator> Clone Separated<Element, Separator> {
     clone = value => __with_origin (
         Separated (separator: Clone.clone (value.separator), elements: Clone.clone (value.elements), trailing: value.trailing),
@@ -3127,7 +2578,6 @@ impl<Element, Separator where Clone Element, Clone Separator> Clone Separated<El
     )
 }
 
-@compiled_only
 impl Clone CallExpr {
     clone = value => __with_origin (
         CallExpr (callee: Clone.clone (value.callee), argument: Clone.clone (value.argument)),
@@ -3135,7 +2585,6 @@ impl Clone CallExpr {
     )
 }
 
-@compiled_only
 impl Clone StringExpr {
     clone = value => __with_origin (
         StringExpr (value.*),
@@ -3143,7 +2592,6 @@ impl Clone StringExpr {
     )
 }
 
-@compiled_only
 impl Clone CharExpr {
     clone = value => __with_origin (
         CharExpr (value.*),
@@ -3151,7 +2599,6 @@ impl Clone CharExpr {
     )
 }
 
-@compiled_only
 impl<C where Clone C> Clone Parenthesized<C> {
     clone = value => __with_origin (
         Parenthesized (Clone.clone (value.*)),
@@ -3159,7 +2606,6 @@ impl<C where Clone C> Clone Parenthesized<C> {
     )
 }
 
-@compiled_only
 impl<C where Clone C> Clone Bracketed<C> {
     clone = value => __with_origin (
         Bracketed (Clone.clone (value.*)),
@@ -3167,7 +2613,6 @@ impl<C where Clone C> Clone Bracketed<C> {
     )
 }
 
-@compiled_only
 impl<C where Clone C> Clone Braced<C> {
     clone = value => __with_origin (
         Braced (Clone.clone (value.*)),
@@ -3175,7 +2620,6 @@ impl<C where Clone C> Clone Braced<C> {
     )
 }
 
-@compiled_only
 impl<C where Clone C> Clone Angled<C> {
     clone = value => __with_origin (
         Angled (Clone.clone (value.*)),
@@ -3183,7 +2627,6 @@ impl<C where Clone C> Clone Angled<C> {
     )
 }
 
-@compiled_only
 impl Clone TypeParameter {
     clone = value => __with_origin (
         TypeParameter (name: value.name, default: clone_option (value.default), declaration: Clone.clone (value.declaration), argument: Clone.clone (value.argument)),
@@ -3191,7 +2634,6 @@ impl Clone TypeParameter {
     )
 }
 
-@compiled_only
 impl Clone TypeParameters {
     clone = value => __with_origin (
         TypeParameters (parameters: Clone.clone (value.parameters), declaration: Clone.clone (value.declaration), arguments: Clone.clone (value.arguments), bounds: Clone.clone (value.bounds)),
@@ -3199,17 +2641,14 @@ impl Clone TypeParameters {
     )
 }
 
-@compiled_only
 impl Clone ProductTypeField {
     clone = value => ProductTypeField (name: value.name, field_type: Clone.clone (value.field_type), default: clone_option (value.default))
 }
 
-@compiled_only
 impl Clone ProductType {
     clone = value => ProductType (Clone.clone (value.*))
 }
 
-@compiled_only
 impl Clone BindingPattern {
     clone = value => __with_origin (
         BindingPattern (value.*),
@@ -3217,7 +2656,6 @@ impl Clone BindingPattern {
     )
 }
 
-@compiled_only
 impl Clone NominalPattern {
     clone = value => __with_origin (
         NominalPattern (name: value.name, argument: Clone.clone (value.argument)),
@@ -3225,7 +2663,6 @@ impl Clone NominalPattern {
     )
 }
 
-@compiled_only
 impl Clone TypeDeclarationItem {
     clone = value => __with_origin (
         TypeDeclarationItem (name: value.name, declared_type: Clone.clone (value.declared_type), type_parameters: Clone.clone.<Sequence<Ident<String>>> (value.type_parameters), body: clone_option (value.body), resource_dependencies: Clone.clone (value.resource_dependencies)),
@@ -3233,12 +2670,10 @@ impl Clone TypeDeclarationItem {
     )
 }
 
-@compiled_only
 impl Clone ResourceDependency {
     clone = value => ResourceDependency (resource_type: Clone.clone (value.resource_type), mutable: value.mutable)
 }
 
-@compiled_only
 impl<Element where Clone Element> Clone AliasBody<Element> {
     clone = value => __with_origin (
         AliasBody (Clone.clone (value.*)),
@@ -3246,7 +2681,6 @@ impl<Element where Clone Element> Clone AliasBody<Element> {
     )
 }
 
-@compiled_only
 impl<Representation, Element where Clone Representation, Clone Element> Clone WrapperBody<Representation, Element> {
     clone = value => __with_origin (
         WrapperBody (Clone.clone (value.0), Clone.clone (value.1)),
@@ -3254,7 +2688,6 @@ impl<Representation, Element where Clone Representation, Clone Element> Clone Wr
     )
 }
 
-@compiled_only
 impl<Representation, Element where Clone Representation, Clone Element> Clone FromBody<Representation, Element> {
     clone = value => __with_origin (
         FromBody (Clone.clone (value.0), Clone.clone (value.1)),
@@ -3262,7 +2695,6 @@ impl<Representation, Element where Clone Representation, Clone Element> Clone Fr
     )
 }
 
-@compiled_only
 impl Clone ModifierCall {
     clone = value => __with_origin (
         ModifierCall (namespace: Clone.clone.<Sequence<Ident<String>>> (value.namespace), name: value.name, argument: clone_option (value.argument)),
@@ -3270,7 +2702,6 @@ impl Clone ModifierCall {
     )
 }
 
-@compiled_only
 impl Clone ModifiedItem {
     clone = value => __with_origin (
         ModifiedItem (modifiers: Clone.clone (value.modifiers), item: Clone.clone (value.item)),
@@ -3278,12 +2709,10 @@ impl Clone ModifiedItem {
     )
 }
 
-@compiled_only
 impl Clone MacroCallMetadata {
     clone = value => MacroCallMetadata (modifiers: Clone.clone (value.modifiers), visibility: value.visibility)
 }
 
-@compiled_only
 impl Clone Expr {
     clone = value => match value {
         node: Ident<String> => Clone.clone.<Ident<String>> node,
@@ -3294,7 +2723,6 @@ impl Clone Expr {
     }
 }
 
-@compiled_only
 impl Clone Type {
     clone = value => match value {
         node: ProductType => Clone.clone.<ProductType> node,
@@ -3302,7 +2730,6 @@ impl Clone Type {
     }
 }
 
-@compiled_only
 impl Clone Pattern {
     clone = value => match value {
         node: BindingPattern => Clone.clone.<BindingPattern> node,
@@ -3311,7 +2738,6 @@ impl Clone Pattern {
     }
 }
 
-@compiled_only
 impl Clone Item {
     clone = value => match value {
         node: ModifiedItem => Clone.clone.<ModifiedItem> node,
@@ -3320,7 +2746,6 @@ impl Clone Item {
     }
 }
 
-@compiled_only
 impl Clone Modifier {
     clone = value => match value {
         node: ModifierCall => Clone.clone.<ModifierCall> node,
@@ -3328,7 +2753,6 @@ impl Clone Modifier {
     }
 }
 
-@compiled_only
 impl Clone TypeBody {
     clone = value => match value {
         node: AliasBody<Type> => Clone.clone.<AliasBody<Type>> node,
@@ -3338,7 +2762,6 @@ impl Clone TypeBody {
     }
 }
 
-@compiled_only
 impl Clone SyntaxNode {
     clone = value => match value {
         node: Ident<String> => Clone.clone.<Ident<String>> node,
@@ -3382,7 +2805,6 @@ pub trait Lift T {
 }
 
 /// Reads `text` as one expression.
-@compiled_only
 def lift_text = text: String => Expr :: match (Parse.parse_all.<Expr> (syntax_from_string text)) {
     Ok value => value,
     ParseError (message) => compile_error message,
@@ -3391,7 +2813,6 @@ def lift_text = text: String => Expr :: match (Parse.parse_all.<Expr> (syntax_fr
 /// A negative integer, written `0 - m - 1` with `m = -n - 1`, the zero carrying
 /// the type's suffix: a literal has no leading `-`, and subtracting one more
 /// keeps the smallest value of a narrow type spelled with a literal that fits.
-@compiled_only
 def lift_negative = (magnitude_minus_one: String; suffix: String) => Expr ::
     lift_text ("0" + suffix + " - " + magnitude_minus_one + " - 1")
 
@@ -3399,7 +2820,6 @@ def lift_negative = (magnitude_minus_one: String; suffix: String) => Expr ::
 /// NaN or an infinity is its bit pattern, which keeps a NaN's sign and payload
 /// and needs no arithmetic, and so is negative zero, since negating a literal
 /// subtracts it from zero.
-@compiled_only
 def lift_float = (text: String; by_bits: Bool; float_type: String; bits: String) => Expr :: {
     let suffix = if (float_type == "F32") { "f32" } else { "f64" }
     let bits_suffix = if (float_type == "F32") { "u32" } else { "u64" }
@@ -3412,7 +2832,6 @@ def lift_float = (text: String; by_bits: Bool; float_type: String; bits: String)
     }
 }
 
-@compiled_only
 impl Lift I8 {
     lift = value => if (value < 0) {
         lift_negative ...(ToString.to_string (0 - (value + 1)); "i8")
@@ -3421,7 +2840,6 @@ impl Lift I8 {
     }
 }
 
-@compiled_only
 impl Lift I16 {
     lift = value => if (value < 0) {
         lift_negative ...(ToString.to_string (0 - (value + 1)); "i16")
@@ -3430,7 +2848,6 @@ impl Lift I16 {
     }
 }
 
-@compiled_only
 impl Lift I32 {
     lift = value => if (value < 0) {
         lift_negative ...(ToString.to_string (0 - (value + 1)); "i32")
@@ -3439,7 +2856,6 @@ impl Lift I32 {
     }
 }
 
-@compiled_only
 impl Lift I64 {
     lift = value => if (value < 0) {
         lift_negative ...(ToString.to_string (0 - (value + 1)); "i64")
@@ -3448,7 +2864,6 @@ impl Lift I64 {
     }
 }
 
-@compiled_only
 impl Lift ISize {
     lift = value => if (value < 0) {
         lift_negative ...(ToString.to_string (0 - (value + 1)); "isize")
@@ -3457,22 +2872,16 @@ impl Lift ISize {
     }
 }
 
-@compiled_only
 impl Lift U8 { lift = value => lift_text (ToString.to_string value + "u8") }
 
-@compiled_only
 impl Lift U16 { lift = value => lift_text (ToString.to_string value + "u16") }
 
-@compiled_only
 impl Lift U32 { lift = value => lift_text (ToString.to_string value + "u32") }
 
-@compiled_only
 impl Lift U64 { lift = value => lift_text (ToString.to_string value + "u64") }
 
-@compiled_only
 impl Lift USize { lift = value => lift_text (ToString.to_string value + "usize") }
 
-@compiled_only
 impl Lift F32 {
     lift = value => lift_float ...(
         ToString.to_string value;
@@ -3482,7 +2891,6 @@ impl Lift F32 {
     )
 }
 
-@compiled_only
 impl Lift F64 {
     lift = value => lift_float ...(
         ToString.to_string value;
@@ -3492,24 +2900,18 @@ impl Lift F64 {
     )
 }
 
-@compiled_only
 impl Lift Char { lift = value => CharExpr value }
 
-@compiled_only
 impl Lift String { lift = value => StringExpr value }
 
-@compiled_only
 impl Lift True { lift = _ => lift_text "True" }
 
-@compiled_only
 impl Lift False { lift = _ => lift_text "False" }
 
-@compiled_only
 impl Lift None { lift = _ => lift_text "None" }
 
 // The payload is spliced as syntax, so a constructor it names keeps the
 // hygiene of the module that wrote it.
-@compiled_only
 impl<T where Lift T> Lift Some<T> {
     lift = value => {
         let payload = Lift.lift value.*
@@ -3517,7 +2919,6 @@ impl<T where Lift T> Lift Some<T> {
     }
 }
 
-@compiled_only
 impl<T where Lift T> Lift Ok<T> {
     lift = value => {
         let payload = Lift.lift value.*
@@ -3532,7 +2933,6 @@ impl<T where Lift T> Lift Ok<T> {
 // ascription can check element by element. Sums have a structural
 // implementation from the compiler, which lifts the alternative a sum holds.
 
-@compiled_only
 impl Lift () { lift = _ => lift_text "()" }
 
 /// The elements of a product with at least two positions, written as `Lift`
@@ -3545,7 +2945,6 @@ pub trait LiftElements T {
 
 /// `lifted` as the element `name` names, `name: lifted`, or `lifted` itself
 /// for an unnamed element, whose name is empty.
-@compiled_only
 def lift_element = (name: String, lifted: Expr) => Syntax :: if (name == "") {
     Splice.splice lifted
 } else {
@@ -3555,7 +2954,6 @@ def lift_element = (name: String, lifted: Expr) => Syntax :: if (name == "") {
     __join_end (join, 0)
 }
 
-@compiled_only
 impl<NA, NB, A, B where NA <: String, NB <: String, Lift A, Lift B> LiftElements ([NA]: A, [NB]: B) {
     lift_elements = (a, b) => {
         let first = lift_element (__label_text.<NA> (), Lift.lift a)
@@ -3564,7 +2962,6 @@ impl<NA, NB, A, B where NA <: String, NB <: String, Lift A, Lift B> LiftElements
     }
 }
 
-@compiled_only
 impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, Lift A, LiftElements ([NB]: B, [NC]: C, ...T)> LiftElements ([NA]: A, [NB]: B, [NC]: C, ...T) {
     lift_elements = (a, ...rest) => {
         let first = lift_element (__label_text.<NA> (), Lift.lift a)
@@ -3573,7 +2970,6 @@ impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, Lift
     }
 }
 
-@compiled_only
 impl<NA, NB, A, B where NA <: String, NB <: String, Lift A, Lift B> LiftElements ([NA]: A; [NB]: B) {
     lift_elements = (a; b) => {
         let first = lift_element (__label_text.<NA> (), Lift.lift a)
@@ -3582,7 +2978,6 @@ impl<NA, NB, A, B where NA <: String, NB <: String, Lift A, Lift B> LiftElements
     }
 }
 
-@compiled_only
 impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, Lift A, LiftElements ([NB]: B; [NC]: C; ...T)> LiftElements ([NA]: A; [NB]: B; [NC]: C; ...T) {
     lift_elements = (a; ...rest) => {
         let first = lift_element (__label_text.<NA> (), Lift.lift a)
@@ -3594,7 +2989,6 @@ impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, Lift
 // The product impls are labelled too, so their bound on `LiftElements` sees
 // the names.
 
-@compiled_only
 impl<NA, NB, A, B where NA <: String, NB <: String, LiftElements ([NA]: A, [NB]: B)> Lift ([NA]: A, [NB]: B) {
     lift = value => {
         let elements = LiftElements.lift_elements value
@@ -3602,7 +2996,6 @@ impl<NA, NB, A, B where NA <: String, NB <: String, LiftElements ([NA]: A, [NB]:
     }
 }
 
-@compiled_only
 impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, LiftElements ([NA]: A, [NB]: B, [NC]: C, ...T)> Lift ([NA]: A, [NB]: B, [NC]: C, ...T) {
     lift = value => {
         let elements = LiftElements.lift_elements value
@@ -3610,7 +3003,6 @@ impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, Lift
     }
 }
 
-@compiled_only
 impl<NA, NB, A, B where NA <: String, NB <: String, LiftElements ([NA]: A; [NB]: B)> Lift ([NA]: A; [NB]: B) {
     lift = value => {
         let elements = LiftElements.lift_elements value
@@ -3618,7 +3010,6 @@ impl<NA, NB, A, B where NA <: String, NB <: String, LiftElements ([NA]: A; [NB]:
     }
 }
 
-@compiled_only
 impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, LiftElements ([NA]: A; [NB]: B; [NC]: C; ...T)> Lift ([NA]: A; [NB]: B; [NC]: C; ...T) {
     lift = value => {
         let elements = LiftElements.lift_elements value
@@ -3629,7 +3020,6 @@ impl<NA, NB, NC, A, B, C, T where NA <: String, NB <: String, NC <: String, Lift
 /// `constructor (value)`, for a derived implementation. The constructor is the
 /// syntax its quotation wrote, so it keeps the hygiene of the module that
 /// declared the type and a private constructor still resolves.
-@compiled_only
 pub def __lift_wrap = (constructor: Syntax, value: Expr) => Expr :: {
     let join = __join_begin (syntax_from_string "")
     let _ = __join_push (join, constructor)
