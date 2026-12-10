@@ -588,33 +588,15 @@ impl CompiledMacroBackend {
         );
         let extension = super::shared_library_extension();
         // Another thread building the same library finishes first; this one
-        // then finds it in the cache.
+        // then finds it in the cache. An analysis builds nothing, so it
+        // doesn't wait.
         let lock = super::build_lock(&format!("{name}-{fingerprint}"));
-        let _building = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut bad_cache = false;
-        if let Some((library_path, object_path)) =
-            find_cached_library(&placement.read, &name, fingerprint, extension)
-        {
-            // `load_manifest` fails before it loads anything, so a manifest
-            // that doesn't read or doesn't resolve leaves nothing behind.
-            let loaded = LibraryManifest::read_beside(&library_path).is_ok_and(|manifest| {
-                self.load_manifest(program, &library_path, &manifest).is_ok()
-            });
-            if loaded {
-                self.note_library(&name, &library_path);
-                let mut registry = self.packages.lock().expect("macro package registry");
-                registry.objects.insert(name.clone(), object_path);
-                registry.libraries.insert(name.clone(), library_path);
-                drop(registry);
-                self.prepared_packages.insert(name);
-                return Ok(());
-            }
-            // A library whose manifest doesn't read or resolve is not
-            // trusted; a writable copy is replaced by the build below.
-            bad_cache = true;
-            let _ = std::fs::remove_file(&library_path);
-            let _ = std::fs::remove_file(library_path.with_extension("manifest"));
-            let _ = std::fs::remove_file(&object_path);
+        let _building = (!matches!(self.mode, BuildMode::Analysis(_)))
+            .then(|| lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        let mut cached =
+            self.load_cached_package(program, &name, fingerprint, &placement, extension);
+        if cached == CachedLibrary::Loaded {
+            return Ok(());
         }
 
         if matches!(self.mode, BuildMode::Analysis(_)) {
@@ -627,6 +609,14 @@ impl CompiledMacroBackend {
         let standard_library = program
             .standard_library_syntax()
             .and_then(|module| program.package_of(module));
+        // Nor does another process build it at the same time.
+        let _lock_file = cache::lock_build(&placement, &name, fingerprint);
+        if cached == CachedLibrary::Missing {
+            cached = self.load_cached_package(program, &name, fingerprint, &placement, extension);
+            if cached == CachedLibrary::Loaded {
+                return Ok(());
+            }
+        }
         if self.config.announce_standard_library && standard_library == Some(package) {
             eprintln!("staple: building the standard library's macros; later builds reuse them");
         }
@@ -651,7 +641,7 @@ impl CompiledMacroBackend {
                 return Err(unique);
             }
         };
-        let build_placement = if bad_cache {
+        let build_placement = if cached == CachedLibrary::Bad {
             Placement {
                 read: Vec::new(),
                 write: placement.write,
@@ -685,6 +675,70 @@ impl CompiledMacroBackend {
         self.changed = true;
         self.prepared_packages.insert(name);
         Ok(())
+    }
+
+    /// Loads the package library `name` from the cache, if it is there. One
+    /// whose manifest doesn't read or resolve isn't trusted and is removed;
+    /// the caller then builds a replacement.
+    fn load_cached_package(
+        &mut self,
+        program: &Program,
+        name: &str,
+        fingerprint: cache::Fingerprint,
+        placement: &Placement,
+        extension: &str,
+    ) -> CachedLibrary {
+        let Some((library_path, object_path)) =
+            find_cached_library(&placement.read, name, fingerprint, extension)
+        else {
+            return CachedLibrary::Missing;
+        };
+        // `load_manifest` fails before it loads anything, so a manifest
+        // that doesn't read or doesn't resolve leaves nothing behind.
+        let loaded = LibraryManifest::read_beside(&library_path)
+            .is_ok_and(|manifest| self.load_manifest(program, &library_path, &manifest).is_ok());
+        if !loaded {
+            let _ = std::fs::remove_file(&library_path);
+            let _ = std::fs::remove_file(library_path.with_extension("manifest"));
+            let _ = std::fs::remove_file(&object_path);
+            return CachedLibrary::Bad;
+        }
+        self.note_library(name, &library_path);
+        let mut registry = self.packages.lock().expect("macro package registry");
+        registry.objects.insert(name.to_owned(), object_path);
+        registry.libraries.insert(name.to_owned(), library_path);
+        drop(registry);
+        self.prepared_packages.insert(name.to_owned());
+        CachedLibrary::Loaded
+    }
+
+    /// Loads the closure library `name` from the cache, as
+    /// [`Self::load_cached_package`] does a package library.
+    fn load_cached_closure(
+        &mut self,
+        program: &Program,
+        name: &str,
+        fingerprint: cache::Fingerprint,
+        placement: &Placement,
+        extension: &str,
+        inputs: Option<u64>,
+    ) -> CachedLibrary {
+        let Some(path) = find_cached_closure_library(&placement.read, name, fingerprint, extension)
+        else {
+            return CachedLibrary::Missing;
+        };
+        let loaded = LibraryManifest::read_beside(&path)
+            .is_ok_and(|manifest| self.load_manifest(program, &path, &manifest).is_ok());
+        if !loaded {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_extension("manifest"));
+            return CachedLibrary::Bad;
+        }
+        self.note_library(name, &path);
+        if let Some(inputs) = inputs {
+            self.note_unchanged(name, inputs, &path);
+        }
+        CachedLibrary::Loaded
     }
 
     fn build_package(
@@ -1392,6 +1446,16 @@ impl CompiledMacroBackend {
     }
 }
 
+/// What the cache held of a library.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CachedLibrary {
+    Loaded,
+    /// One that couldn't be trusted. It may be in a directory this process
+    /// can't write, so its replacement isn't looked for there.
+    Bad,
+    Missing,
+}
+
 /// The file beside `library_path` that holds its binding types.
 fn binding_types_path(library_path: &Path) -> PathBuf {
     library_path.with_extension(cache::BINDING_TYPES_EXTENSION)
@@ -1466,25 +1530,18 @@ impl CompiledMacroBackend {
         );
 
         let lock = super::build_lock(&format!("{lib_name}-{fingerprint}"));
-        let _building = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut bad_cache = false;
-        if let Some(cached_path) =
-            find_cached_closure_library(&placement.read, &lib_name, fingerprint, extension)
-        {
-            let loaded = LibraryManifest::read_beside(&cached_path).is_ok_and(|manifest| {
-                self.load_manifest(request.program, &cached_path, &manifest)
-                    .is_ok()
-            });
-            if loaded {
-                self.note_library(&lib_name, &cached_path);
-                if let Some(inputs) = request.inputs {
-                    self.note_unchanged(&lib_name, inputs, &cached_path);
-                }
-                return Ok(request.entries.iter().map(|(_, id, _)| *id).collect());
-            }
-            bad_cache = true;
-            let _ = std::fs::remove_file(&cached_path);
-            let _ = std::fs::remove_file(cached_path.with_extension("manifest"));
+        let _building = (!matches!(self.mode, BuildMode::Analysis(_)))
+            .then(|| lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        let mut cached = self.load_cached_closure(
+            request.program,
+            &lib_name,
+            fingerprint,
+            &placement,
+            extension,
+            request.inputs,
+        );
+        if cached == CachedLibrary::Loaded {
+            return Ok(request.entries.iter().map(|(_, id, _)| *id).collect());
         }
 
         if matches!(self.mode, BuildMode::Analysis(_)) {
@@ -1496,6 +1553,20 @@ impl CompiledMacroBackend {
         if self.stale(&lib_name, fingerprint) {
             self.skipped = true;
             return Err(Vec::new());
+        }
+        let _lock_file = cache::lock_build(&placement, &lib_name, fingerprint);
+        if cached == CachedLibrary::Missing {
+            cached = self.load_cached_closure(
+                request.program,
+                &lib_name,
+                fingerprint,
+                &placement,
+                extension,
+                request.inputs,
+            );
+            if cached == CachedLibrary::Loaded {
+                return Ok(request.entries.iter().map(|(_, id, _)| *id).collect());
+            }
         }
         self.building = Some((lib_name.clone(), fingerprint));
         let mut steps = vec![("program", request.program_time)];
@@ -1618,7 +1689,7 @@ impl CompiledMacroBackend {
         step("runtime");
         let manifest = build_manifest(request.program, &manifest_entries, &request.templates)
             .map_err(internal)?;
-        let write_placement = if bad_cache {
+        let write_placement = if cached == CachedLibrary::Bad {
             Placement {
                 read: Vec::new(),
                 write: placement.write,

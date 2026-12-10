@@ -523,6 +523,65 @@ pub fn ensure_library(
     Err(last_error)
 }
 
+/// Held while this process builds one library, so that another process that
+/// needs it waits and then finds it in the cache.
+pub struct BuildLock {
+    path: PathBuf,
+    // Closing the file releases the lock, as the process ending does.
+    _file: std::fs::File,
+}
+
+impl Drop for BuildLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Waits until no other process is building `name`/`fingerprint` into the
+/// first directory it can be stored in. Without a lock the library is only
+/// built twice, so a directory or file system that can't hold one gives none.
+pub fn lock_build(
+    placement: &Placement,
+    name: &str,
+    fingerprint: Fingerprint,
+) -> Option<BuildLock> {
+    placement.write.iter().find_map(|destination| {
+        std::fs::create_dir_all(&destination.directory).ok()?;
+        let path = destination
+            .directory
+            .join(format!(".{name}-{fingerprint}.lock"));
+        loop {
+            let file = std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&path)
+                .ok()?;
+            file.lock().ok()?;
+            // The process that held the lock removed the file; another may
+            // have locked a new one since.
+            if same_file(&file, &path) {
+                return Some(BuildLock { path, _file: file });
+            }
+        }
+    })
+}
+
+#[cfg(unix)]
+fn same_file(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::metadata(path)) {
+        (Ok(open), Ok(named)) => (open.dev(), open.ino()) == (named.dev(), named.ino()),
+        _ => false,
+    }
+}
+
+/// An open file can't be removed, so the path still names it.
+#[cfg(not(unix))]
+fn same_file(_: &std::fs::File, _: &Path) -> bool {
+    true
+}
+
 /// How long an artifact another process may be using is kept: a build prunes
 /// only artifacts neither current nor used for this long.
 pub const RECENT_USE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
@@ -1052,6 +1111,30 @@ mod tests {
         );
         // No temporary files should remain after both atomic renames settle.
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_build_waits_for_the_one_holding_the_lock() {
+        let scratch = Scratch::new();
+        let placement = library_placement(&scratch);
+        let building = std::sync::atomic::AtomicUsize::new(0);
+        // Each lock opens the file itself, as another process would.
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        let lock = lock_build(&placement, "pkg", Fingerprint(1));
+                        assert!(lock.is_some());
+                        use std::sync::atomic::Ordering;
+                        assert_eq!(building.fetch_add(1, Ordering::SeqCst), 0);
+                        std::thread::yield_now();
+                        building.fetch_sub(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        let left = std::fs::read_dir(&placement.write[0].directory).unwrap().count();
+        assert_eq!(left, 0, "the lock file is removed");
     }
 
     #[test]
