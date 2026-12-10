@@ -950,8 +950,8 @@ impl<'a> BodyCloner<'a> {
     }
 
     fn function_type(&self, function_type: &CheckedFunctionType) -> CheckedFunctionType {
-        match self.ty(&CheckedType::Function(function_type.clone())) {
-            CheckedType::Function(function_type) => function_type,
+        match self.ty(&CheckedType::Function(Box::new(function_type.clone()))) {
+            CheckedType::Function(function_type) => *function_type,
             other => CheckedFunctionType {
                 parameter: Box::new(other),
                 default: function_type.default.clone(),
@@ -1752,7 +1752,7 @@ impl<'a> BodyCloner<'a> {
             origin: origin.clone(),
             value_type: self.ty(&expression.value_type),
             effects: self.effects(&expression.effects),
-            coercion,
+            coercion: coercion.map(Box::new),
             coercion_plan,
             instantiation_substitutions,
             moved_symbols: expression.moved_symbols,
@@ -2744,7 +2744,7 @@ impl<'a> BodyCloner<'a> {
                                 .and_then(|symbol| symbol.function)
                                 == Some(closure.function)
                         {
-                            value_type = CheckedType::Function(concrete_function_type.clone());
+                            value_type = CheckedType::Function(Box::new(concrete_function_type.clone()));
                         }
                         let symbol = self.program.symbols.get(capture.capture.symbol);
                         LoweredClosureCapture {
@@ -4072,7 +4072,7 @@ impl LoweredProgram {
                         record.target,
                         super::LoweredCallableTarget::IndirectClosure { .. }
                     )
-                    .then_some((call, signature))
+                    .then_some((call, *signature))
                 })
                 .collect::<Vec<_>>();
             for (call, signature) in polymorphic {
@@ -4564,7 +4564,7 @@ impl<'a> BodyValidator<'a> {
         }
         self.check_concrete_type(
             &self.body.origin,
-            &CheckedType::Function(self.body.signature.clone()),
+            &CheckedType::Function(Box::new(self.body.signature.clone())),
             "signature",
         );
         // A concrete body header coercion needs its plan.
@@ -5082,7 +5082,7 @@ impl<'a> BodyValidator<'a> {
                 if let Some(method_type) = &index.method_type {
                     self.check_concrete_type(
                         &origin,
-                        &CheckedType::Function(method_type.clone()),
+                        &CheckedType::Function(Box::new(method_type.clone())),
                         "index method type",
                     );
                 }
@@ -5275,7 +5275,7 @@ impl<'a> BodyValidator<'a> {
         let origin = call.origin.clone();
         self.check_concrete_type(
             &origin,
-            &CheckedType::Function(call.function_type.clone()),
+            &CheckedType::Function(Box::new(call.function_type.clone())),
             "call function type",
         );
         self.check_concrete_type(&origin, &call.result_type, "call result type");
@@ -5451,7 +5451,7 @@ impl<'a> BodyValidator<'a> {
         // parameters; only the scheme's free parameters must be in scope.
         let checked = match &value.scheme {
             Some(scheme) => CheckedType::Forall(Box::new(scheme.clone())),
-            None => CheckedType::Function(value.function_type.clone()),
+            None => CheckedType::Function(Box::new(value.function_type.clone())),
         };
         self.check_concrete_type(&value.origin, &checked, "callable function type");
         if let Some(closure) = &value.closure {
@@ -5553,7 +5553,7 @@ impl<'a> BodyValidator<'a> {
             LoweredReactiveOperationKind::DerivedCreate { function_type, .. } => {
                 self.check_concrete_type(
                     &operation.origin,
-                    &CheckedType::Function(function_type.clone()),
+                    &CheckedType::Function(Box::new(function_type.clone())),
                     "derived evaluator type",
                 );
             }
@@ -5589,7 +5589,7 @@ impl<'a> BodyValidator<'a> {
         };
         self.check_concrete_type(
             &callback.origin,
-            &CheckedType::Function(callback.function_type.clone()),
+            &CheckedType::Function(Box::new(callback.function_type.clone())),
             "callback type",
         );
         if let Some(callable) = callback.callable {
@@ -6306,7 +6306,7 @@ mod tests {
     ) {
         let body = instance.body.as_ref().expect("instance body");
         assert!(
-            !contains_type_parameter(&CheckedType::Function(body.signature.clone())),
+            !contains_type_parameter(&CheckedType::Function(Box::new(body.signature.clone()))),
             "body signature still contains a declared parameter"
         );
         for bound in &body.bounds {
@@ -6332,7 +6332,7 @@ mod tests {
         }
         for (_, call) in body.calls.iter() {
             assert!(!contains_type_parameter(&CheckedType::Function(
-                call.function_type.clone()
+                Box::new(call.function_type.clone())
             )));
             assert!(!contains_type_parameter(&call.result_type));
             for argument in &call.arguments {

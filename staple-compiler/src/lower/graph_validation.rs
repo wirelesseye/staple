@@ -1106,7 +1106,7 @@ pub(crate) mod tests {
         );
         assert!(
             !contains_type_parameter(&crate::CheckedType::Function(
-                instance.body.as_ref().expect("body").signature.clone()
+                Box::new(instance.body.as_ref().expect("body").signature.clone())
             )),
             "the result-only parameter is concrete in the body"
         );

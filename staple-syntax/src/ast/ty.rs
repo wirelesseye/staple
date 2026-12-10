@@ -14,10 +14,10 @@ pub enum Type {
     Named(NamedType),
     Product(ProductType),
     Sum(SumType),
-    Function(FunctionType),
-    Forall(ForallType),
+    Function(Box<FunctionType>),
+    Forall(Box<ForallType>),
     Application(TypeApplication),
-    EffectApplication(EffectApplication),
+    EffectApplication(Box<EffectApplication>),
     Array(ArrayType),
     Splice(SpliceExpression),
 }

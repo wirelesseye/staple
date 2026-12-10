@@ -245,7 +245,7 @@ impl<'a> Classifier<'a> {
         match pattern {
             Pattern::At(at) => {
                 self.collect_pattern_symbols(
-                    &Pattern::Binding(at.binding.as_ref().clone()),
+                    &Pattern::Binding(Box::new(at.binding.as_ref().clone())),
                     kind,
                     resolved,
                 );
@@ -1039,7 +1039,7 @@ impl<'a> Classifier<'a> {
         match pattern {
             Pattern::At(at) => {
                 self.pattern(
-                    &Pattern::Binding(at.binding.as_ref().clone()),
+                    &Pattern::Binding(Box::new(at.binding.as_ref().clone())),
                     kind,
                     resolved,
                 );

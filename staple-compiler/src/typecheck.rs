@@ -624,7 +624,7 @@ pub enum CheckedType {
     },
     Product(CheckedProductType),
     Sum(CheckedSumType),
-    Function(CheckedFunctionType),
+    Function(Box<CheckedFunctionType>),
     Forall(Box<CheckedScheme>),
     Wrapper {
         id: TypeId,
@@ -858,7 +858,7 @@ impl CheckedType {
                     .map(CheckedType::strip_aliases)
                     .collect(),
             }),
-            Self::Function(function) => Self::Function(CheckedFunctionType {
+            Self::Function(function) => Self::Function(Box::new(CheckedFunctionType {
                 parameter: Box::new(function.parameter.strip_aliases()),
                 default: function.default,
                 mutations: function.mutations,
@@ -877,7 +877,7 @@ impl CheckedType {
                     state: function.effects.state,
                 },
                 result: Box::new(function.result.strip_aliases()),
-            }),
+            })),
             Self::Wrapper {
                 id,
                 name,
@@ -985,7 +985,7 @@ impl WrapperIntroduction {
 }
 
 fn normalize_function_type(function: CheckedFunctionType) -> CheckedType {
-    CheckedType::Function(function)
+    CheckedType::Function(Box::new(function))
 }
 
 fn wrapper_named(name: &str, expected: &str) -> bool {
@@ -1141,14 +1141,14 @@ fn compact_type_template(value_type: CheckedType) -> CheckedType {
                 .map(compact_type_template)
                 .collect(),
         }),
-        CheckedType::Function(function) => CheckedType::Function(CheckedFunctionType {
+        CheckedType::Function(function) => CheckedType::Function(Box::new(CheckedFunctionType {
             parameter: Box::new(compact_type_template(*function.parameter)),
             default: None,
             mutations: function.mutations,
             moves: function.moves,
             effects: compact_effect_set(function.effects),
             result: Box::new(compact_type_template(*function.result)),
-        }),
+        })),
         other => other,
     }
 }
@@ -1261,7 +1261,7 @@ pub struct CheckedTypeElement {
     pub label: Option<CheckedLabel>,
     pub value_type: CheckedType,
     /// Contextual construction metadata; deliberately excluded from type equality.
-    pub default: Option<Expression>,
+    pub default: Option<Box<Expression>>,
 }
 
 #[derive(Debug, Clone)]
@@ -2439,8 +2439,8 @@ fn strip_scheme_aliases(mut scheme: CheckedScheme) -> CheckedScheme {
 }
 
 fn strip_function_aliases(function: CheckedFunctionType) -> CheckedFunctionType {
-    match CheckedType::Function(function).strip_aliases() {
-        CheckedType::Function(function) => function,
+    match CheckedType::Function(Box::new(function)).strip_aliases() {
+        CheckedType::Function(function) => *function,
         _ => unreachable!("stripping a function type preserves its shape"),
     }
 }
@@ -4034,7 +4034,7 @@ impl TypedModule {
             .declaration_syntax(DefinitionId::Symbol(symbol))?;
         let function = self.function_for(syntax)?;
         Some(CheckedType::Function(
-            self.type_of_function(function)?.clone(),
+            Box::new(self.type_of_function(function)?.clone()),
         ))
     }
 
@@ -4464,7 +4464,7 @@ impl TypedModule {
         let CheckedType::Function(function) = value_type else {
             return None;
         };
-        Some(function)
+        Some(*function)
     }
 }
 
@@ -5839,7 +5839,7 @@ impl TypeChecker {
                 if let Some(function) = resolved_trait.default_methods.get(method).copied()
                     && let CheckedType::Function(function_type) = value_type.clone()
                 {
-                    Arc::make_mut(&mut self.impl_function_types).insert(function, function_type);
+                    Arc::make_mut(&mut self.impl_function_types).insert(function, *function_type);
                     self.function_schemes.insert(function, scheme);
                     self.default_function_traits
                         .insert(function, resolved_trait.id);
@@ -6282,7 +6282,7 @@ impl TypeChecker {
                     substitute_type(self.trait_method_types[method].clone(), &substitutions);
                 if let CheckedType::Function(function_type) = expected {
                     Arc::make_mut(&mut self.impl_function_types)
-                        .insert(function_id, function_type.clone());
+                        .insert(function_id, *function_type.clone());
                     if let Type::Forall(_) = &member.annotation {
                         let mut scheme = self.trait_member_schemes[method].clone();
                         let mut member_substitutions = substitutions.clone();
@@ -6918,7 +6918,7 @@ impl TypeChecker {
             if parameters.len() != 3 {
                 continue;
             }
-            let expected = CheckedType::Function(CheckedFunctionType {
+            let expected = CheckedType::Function(Box::new(CheckedFunctionType {
                 default: None,
                 parameter: Box::new(CheckedType::Product(CheckedProductType::from_elements(
                     false,
@@ -6943,7 +6943,7 @@ impl TypeChecker {
                         parameters[index].clone()
                     }),
                 ),
-            });
+            }));
             if !optional_types_equivalent(self.trait_method_types.get(method), Some(&expected)) {
                 self.diagnostics.push(Diagnostic::new(
                     Span::Compiler,
@@ -7960,14 +7960,14 @@ impl TypeChecker {
             self.active_subtype_bounds.pop();
             self.record_function_symbol_type(
                 *symbol,
-                CheckedType::Function(CheckedFunctionType {
+                CheckedType::Function(Box::new(CheckedFunctionType {
                     default: None,
                     parameter: Box::new(parameter),
                     mutations: Vec::new(),
                     moves: vec![CheckedMutation::Whole],
                     effects: CheckedEffectSet::default(),
                     result: Box::new(result),
-                }),
+                })),
                 parameters,
             );
         }
@@ -8067,7 +8067,7 @@ impl TypeChecker {
                 if let Item::Binding(binding) = item
                     && let Some(symbol) = module.symbol_for(binding.syntax.id)
                 {
-                    Arc::make_mut(&mut self.top_level_bindings).insert(symbol, binding.clone());
+                    Arc::make_mut(&mut self.top_level_bindings).insert(symbol, *binding.clone());
                 }
             }
         }
@@ -8158,19 +8158,19 @@ impl TypeChecker {
                         crate::NumericType::Integer(integer) => CheckedType::integer(*integer),
                         crate::NumericType::Float(float) => CheckedType::float(*float),
                     };
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(parameter),
                         mutations: Vec::new(),
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(CheckedType::String),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::IntegerBinary { integer, .. }
                 | crate::IntrinsicFunction::IntegerBitwise { integer, .. } => {
                     let integer = CheckedType::integer(*integer);
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(CheckedType::Product(
                             CheckedProductType::from_elements(
@@ -8197,18 +8197,18 @@ impl TypeChecker {
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(integer),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::IntegerNot { integer } => {
                     let integer = CheckedType::integer(*integer);
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(integer.clone()),
                         mutations: Vec::new(),
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(integer),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::IntegerOverflowing { integer, .. } => {
                     let integer = CheckedType::integer(*integer);
@@ -8233,49 +8233,49 @@ impl TypeChecker {
                             false,
                         ))
                     };
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(pair(integer.clone(), integer.clone())),
                         mutations: Vec::new(),
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(pair(CheckedType::U8, integer)),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::IntegerCount { integer, .. } => {
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(CheckedType::integer(*integer)),
                         mutations: Vec::new(),
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(CheckedType::U32),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::IntegerUnary { integer, .. } => {
                     let integer = CheckedType::integer(*integer);
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(integer.clone()),
                         mutations: Vec::new(),
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(integer),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::IntegerSignCast { integer } => {
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(CheckedType::integer(*integer)),
                         mutations: Vec::new(),
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(CheckedType::integer(integer.sign_counterpart())),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::IntegerRotate { integer, .. } => {
                     let integer = CheckedType::integer(*integer);
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(CheckedType::Product(
                             CheckedProductType::from_elements(
@@ -8302,7 +8302,7 @@ impl TypeChecker {
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(integer),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::IntegerCompare { integer, .. } => {
                     let integer = CheckedType::integer(*integer);
@@ -8316,7 +8316,7 @@ impl TypeChecker {
                         })
                         .filter(|value| bool_sum(Some(module), value).is_some())
                         .unwrap_or(CheckedType::Error);
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(CheckedType::Product(
                             CheckedProductType::from_elements(
@@ -8343,11 +8343,11 @@ impl TypeChecker {
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(result),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::FloatBinary { float, .. } => {
                     let float = CheckedType::float(*float);
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(CheckedType::Product(
                             CheckedProductType::from_elements(
@@ -8374,22 +8374,22 @@ impl TypeChecker {
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(float),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::FloatUnary { float, .. } => {
                     let float = CheckedType::float(*float);
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(float.clone()),
                         mutations: Vec::new(),
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(float),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::FloatTernary { float, .. } => {
                     let float = CheckedType::float(*float);
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(CheckedType::Product(
                             CheckedProductType::from_elements(
@@ -8411,29 +8411,29 @@ impl TypeChecker {
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(float),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::FloatToBits { float } => {
                     let integer = CheckedType::integer(float_bits_integer(*float));
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(CheckedType::float(*float)),
                         mutations: Vec::new(),
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(integer),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::FloatFromBits { float } => {
                     let integer = CheckedType::integer(float_bits_integer(*float));
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(integer),
                         mutations: Vec::new(),
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(CheckedType::float(*float)),
-                    })
+                    }))
                 }
                 crate::IntrinsicFunction::FloatCompare { float, .. } => {
                     let float = CheckedType::float(*float);
@@ -8447,7 +8447,7 @@ impl TypeChecker {
                         })
                         .filter(|value| bool_sum(Some(module), value).is_some())
                         .unwrap_or(CheckedType::Error);
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(CheckedType::Product(
                             CheckedProductType::from_elements(
@@ -8474,7 +8474,7 @@ impl TypeChecker {
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(result),
-                    })
+                    }))
                 }
 
                 crate::IntrinsicFunction::CallerFile
@@ -8495,16 +8495,16 @@ impl TypeChecker {
                             .unwrap_or(CheckedType::Error),
                         _ => CheckedType::U32,
                     };
-                    CheckedType::Function(CheckedFunctionType {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
                         default: None,
                         parameter: Box::new(CheckedType::empty_product()),
                         mutations: Vec::new(),
                         moves: Vec::new(),
                         effects: CheckedEffectSet::default(),
                         result: Box::new(result),
-                    })
+                    }))
                 }
-                crate::IntrinsicFunction::StringAdd => CheckedType::Function(CheckedFunctionType {
+                crate::IntrinsicFunction::StringAdd => CheckedType::Function(Box::new(CheckedFunctionType {
                     default: None,
                     parameter: Box::new(CheckedType::Product(CheckedProductType::from_elements(
                         false,
@@ -8529,7 +8529,7 @@ impl TypeChecker {
                     moves: Vec::new(),
                     effects: CheckedEffectSet::default(),
                     result: Box::new(CheckedType::String),
-                }),
+                })),
                 crate::IntrinsicFunction::BufferWithCapacity
                 | crate::IntrinsicFunction::BufferLength
                 | crate::IntrinsicFunction::BufferCapacity
@@ -8850,7 +8850,7 @@ impl TypeChecker {
                     if let CheckedType::Function(ty) = scheme.body.as_ref() {
                         if self.impl_function_types.contains_key(&function.id) {
                             Arc::make_mut(&mut self.impl_function_types)
-                                .insert(function.id, ty.clone());
+                                .insert(function.id, *ty.clone());
                         }
                     }
                     Arc::make_mut(&mut self.function_declared_bounds)
@@ -9149,11 +9149,11 @@ impl TypeChecker {
 
             if let Some(annotation) = &function.binding_annotation {
                 let binding_type = self.function_annotation_type(module, function, annotation);
-                let actual = CheckedType::Function(function_type.clone());
+                let actual = CheckedType::Function(Box::new(function_type.clone()));
                 let merged =
                     self.require_compatible(actual, binding_type, annotation.syntax().span.clone());
                 if let CheckedType::Function(merged_function) = merged {
-                    function_type = merged_function;
+                    function_type = *merged_function;
                 }
             }
 
@@ -9161,7 +9161,7 @@ impl TypeChecker {
                 let scheme = self.value_scheme(
                     module,
                     generics,
-                    CheckedType::Function(function_type.clone()),
+                    CheckedType::Function(Box::new(function_type.clone())),
                 );
                 self.function_schemes.insert(function.id, scheme);
                 if !has_contract {
@@ -9180,7 +9180,7 @@ impl TypeChecker {
                 Arc::make_mut(&mut self.symbols_by_function).insert(function.id, symbol);
                 self.record_function_symbol_type(
                     symbol,
-                    CheckedType::Function(function_type.clone()),
+                    CheckedType::Function(Box::new(function_type.clone())),
                     parameters,
                 );
             }
@@ -9251,7 +9251,7 @@ impl TypeChecker {
                     );
                 }
                 result = Some(*expected.result.clone());
-                self.function_types.insert(id, expected);
+                self.function_types.insert(id, *expected);
                 body = &inner.body;
             }
         }
@@ -9291,7 +9291,7 @@ impl TypeChecker {
             let Some(function_type) = self.function_types.get(&function.id).cloned() else {
                 continue;
             };
-            let parameter_ids = type_parameter_ids(&CheckedType::Function(function_type.clone()));
+            let parameter_ids = type_parameter_ids(&CheckedType::Function(Box::new(function_type.clone())));
             let inherited = declared_bounds
                 .iter()
                 .filter(|bound| {
@@ -9318,7 +9318,7 @@ impl TypeChecker {
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             if !array_lengths_are_natural(
-                &CheckedType::Function(function_type),
+                &CheckedType::Function(Box::new(function_type)),
                 bounds,
                 self.natural_trait,
             ) {
@@ -9563,12 +9563,12 @@ impl TypeChecker {
         self.function_types
             .insert(function.id, checked_function_type.clone());
         if let Some(scheme) = self.function_schemes.get_mut(&function.id) {
-            scheme.body = Box::new(CheckedType::Function(checked_function_type.clone()));
+            scheme.body = Box::new(CheckedType::Function(Box::new(checked_function_type.clone())));
         }
         if let Some(binding_syntax) = function.binding_syntax
             && let Some(symbol) = module.symbol_for(binding_syntax)
         {
-            self.replace_symbol_value_type(symbol, CheckedType::Function(checked_function_type));
+            self.replace_symbol_value_type(symbol, CheckedType::Function(Box::new(checked_function_type)));
         }
         if let Some(context) = self.generic_member_conformance_context(module, function_id) {
             for diagnostic in &mut self.diagnostics[diagnostic_start..] {
@@ -9653,7 +9653,7 @@ impl TypeChecker {
         if let Some(binding_syntax) = function.binding_syntax
             && let Some(symbol) = module.symbol_for(binding_syntax)
         {
-            self.replace_symbol_value_type(symbol, CheckedType::Function(function_type));
+            self.replace_symbol_value_type(symbol, CheckedType::Function(Box::new(function_type)));
         }
     }
 
@@ -9857,13 +9857,13 @@ impl TypeChecker {
                         .and_then(|function| self.function_types.get(&function).cloned())
                         .or_else(
                             || match self.expression_types.get(&value.callee.syntax().id) {
-                                Some(CheckedType::Function(function)) => Some(function.clone()),
+                                Some(CheckedType::Function(function)) => Some(*function.clone()),
                                 _ => None,
                             },
                         )
                 } else {
                     match self.expression_types.get(&value.callee.syntax().id) {
-                        Some(CheckedType::Function(function)) => Some(function.clone()),
+                        Some(CheckedType::Function(function)) => Some(*function.clone()),
                         _ => None,
                     }
                 };
@@ -9901,7 +9901,7 @@ impl TypeChecker {
                             .synthesized_thunks
                             .get(&value.argument.syntax().id)
                             .and_then(|thunk| self.function_types.get(&thunk.id).cloned())
-                            .map(CheckedType::Function)
+                            .map(|value| CheckedType::Function(Box::new(value)))
                             .or_else(|| {
                                 self.expression_types
                                     .get(&value.argument.syntax().id)
@@ -10589,7 +10589,7 @@ impl TypeChecker {
                         self.function_types
                             .get(&id)
                             .cloned()
-                            .map(CheckedType::Function)
+                            .map(|value| CheckedType::Function(Box::new(value)))
                     }
                 })
             }
@@ -10696,7 +10696,7 @@ impl TypeChecker {
                 && let Some(symbol) = module.symbol_for(binding)
                 && let Some(function_type) = self.function_types.get(&function.id).cloned()
             {
-                self.replace_symbol_value_type(symbol, CheckedType::Function(function_type));
+                self.replace_symbol_value_type(symbol, CheckedType::Function(Box::new(function_type)));
             }
         }
 
@@ -10922,7 +10922,7 @@ impl TypeChecker {
         let template = self
             .function_origin(module, &call.callee)
             .and_then(|id| self.function_types.get(&id).cloned())
-            .map(CheckedType::Function)
+            .map(|value| CheckedType::Function(Box::new(value)))
             .or_else(|| match call.callee.as_ref() {
                 // A polymorphic value in a local: its scheme is the template.
                 Expression::Name(name) => module
@@ -11044,7 +11044,7 @@ impl TypeChecker {
         else {
             return false;
         };
-        let template_type = CheckedType::Function(template.clone());
+        let template_type = CheckedType::Function(Box::new(template.clone()));
         if !contains_effect_parameter(&template_type) {
             return false;
         }
@@ -11173,7 +11173,7 @@ impl TypeChecker {
         let template = self
             .function_origin(module, &call.callee)
             .and_then(|id| self.function_types.get(&id).cloned())
-            .map(CheckedType::Function)
+            .map(|value| CheckedType::Function(Box::new(value)))
             .or_else(|| self.expression_types.get(&call.callee.syntax().id).cloned());
         let Some(template) = template else {
             return false;
@@ -11184,7 +11184,7 @@ impl TypeChecker {
         };
         if !infer_type_parameters(
             &function.parameter,
-            &CheckedType::Function(actual),
+            &CheckedType::Function(Box::new(actual)),
             &mut substitutions,
         ) {
             return false;
@@ -11354,7 +11354,7 @@ impl TypeChecker {
                 // the matching one (see the identical fix in
                 // `expression_effects_now`'s `Expression::Call` arm).
                 let called_type = match self.expression_types.get(&value.callee.syntax().id) {
-                    Some(CheckedType::Function(function)) => Some(function.clone()),
+                    Some(CheckedType::Function(function)) => Some(*function.clone()),
                     _ => self
                         .function_origin(module, &value.callee)
                         .and_then(|function| self.function_types.get(&function).cloned()),
@@ -11551,7 +11551,7 @@ impl TypeChecker {
             Pattern::At(at) => {
                 self.bind_pattern_types(
                     module,
-                    &Pattern::Binding(at.binding.as_ref().clone()),
+                    &Pattern::Binding(Box::new(at.binding.as_ref().clone())),
                     original,
                 );
                 self.require_copy_at_pattern(at, value_type);
@@ -11737,8 +11737,8 @@ impl TypeChecker {
                         }
                         if matches!(
                             &external_type,
-                            Some(CheckedType::Function(CheckedFunctionType { result, .. }))
-                                if checked_type_contains_cstring(&result)
+                            Some(CheckedType::Function(function))
+                                if checked_type_contains_cstring(&function.result)
                         ) {
                             self.diagnostics.push(Diagnostic::new(
                                 binding.syntax.span.clone(),
@@ -11747,8 +11747,8 @@ impl TypeChecker {
                         }
                         if matches!(
                             &external_type,
-                            Some(CheckedType::Function(CheckedFunctionType { effects: resources, .. }))
-                                if !resources.resources.is_empty()
+                            Some(CheckedType::Function(function))
+                                if !function.effects.resources.is_empty()
                         ) {
                             self.diagnostics.push(Diagnostic::new(
                                 binding.syntax.span.clone(),
@@ -12158,7 +12158,7 @@ impl TypeChecker {
             self.pattern_types.insert(at.syntax.id, value_type.clone());
             self.bind_pattern_types(
                 module,
-                &Pattern::Binding(at.binding.as_ref().clone()),
+                &Pattern::Binding(Box::new(at.binding.as_ref().clone())),
                 value_type,
             );
             self.require_copy_at_pattern(at, value_type);
@@ -12782,7 +12782,7 @@ impl TypeChecker {
                     field.value_type.clone(),
                     default.syntax().span.clone(),
                 );
-                defaults[index] = Some(default.clone());
+                defaults[index] = Some((**default).clone());
             }
         }
         if defaults.iter().any(Option::is_some) {
@@ -12936,7 +12936,7 @@ impl TypeChecker {
                     if let Some(id) = module.function_for(expression.syntax().id) {
                         if let Some(ty) = self.function_types.get(&id) {
                             let mut completed = scheme.as_ref().clone();
-                            completed.body = Box::new(CheckedType::Function(ty.clone()));
+                            completed.body = Box::new(CheckedType::Function(Box::new(ty.clone())));
                             self.function_schemes.insert(id, completed.clone());
                             CheckedType::Forall(Box::new(completed))
                         } else {
@@ -13198,21 +13198,21 @@ impl TypeChecker {
                     && let Some(CheckedType::Function(expected)) = &merge_expected
                     && let Some(current) = self.function_types.get(&function_id).cloned()
                     && let Some(CheckedType::Function(merged)) = merge_types(
-                        CheckedType::Function(current.clone()),
-                        CheckedType::Function(CheckedFunctionType {
+                        CheckedType::Function(Box::new(current.clone())),
+                        CheckedType::Function(Box::new(CheckedFunctionType {
                             effects: current.effects,
-                            ..expected.clone()
-                        }),
+                            ..*expected.clone()
+                        })),
                     )
                 {
-                    self.function_types.insert(function_id, merged);
+                    self.function_types.insert(function_id, *merged);
                 }
                 self.ensure_function_checked(module, function_id);
                 self.settle_lambda_row(module, function_id, merge_expected.as_ref());
                 self.function_types
                     .get(&function_id)
                     .cloned()
-                    .map(CheckedType::Function)
+                    .map(|value| CheckedType::Function(Box::new(value)))
                     .unwrap_or(CheckedType::Error)
             }
             Expression::TypeApplication(application) => {
@@ -14119,7 +14119,7 @@ impl TypeChecker {
                             call.syntax.id,
                             CheckedJuxtaposedCallPlan {
                                 spreads,
-                                function: function.clone(),
+                                function: *function.clone(),
                                 arguments: arguments.into_iter().cloned().collect(),
                                 consumed_calls: source_calls.len(),
                             },
@@ -14340,7 +14340,7 @@ impl TypeChecker {
                                 ) {
                                     transformed.push((*method, root, selected, candidate.clone()));
                                     self.trait_method_types
-                                        .insert(*method, CheckedType::Function(candidate));
+                                        .insert(*method, CheckedType::Function(Box::new(candidate)));
                                 }
                             }
                             if !transformed.is_empty() {
@@ -14377,7 +14377,7 @@ impl TypeChecker {
                                 };
                                 let mut substitutions = HashMap::new();
                                 infer_type_parameters(
-                                    &CheckedType::Function(candidate),
+                                    &CheckedType::Function(Box::new(candidate)),
                                     &CheckedType::Function(selected_type),
                                     &mut substitutions,
                                 );
@@ -14403,7 +14403,7 @@ impl TypeChecker {
                                         element.value_type.clone(),
                                         default.syntax().span.clone(),
                                     );
-                                    arguments.push(default);
+                                    arguments.push(*default);
                                 }
                                 arguments.push(call.argument.as_ref().clone());
                                 for element in product.iter_positions().skip(selected + 1) {
@@ -14414,7 +14414,7 @@ impl TypeChecker {
                                         ));
                                         return CheckedType::Error;
                                     };
-                                    arguments.push(default);
+                                    arguments.push(*default);
                                 }
                                 self.expression_types.insert(
                                     call.callee.syntax().id,
@@ -14424,7 +14424,7 @@ impl TypeChecker {
                                     call.syntax.id,
                                     CheckedJuxtaposedCallPlan {
                                         spreads: HashMap::new(),
-                                        function: root.clone(),
+                                        function: *root.clone(),
                                         arguments,
                                         consumed_calls: 1,
                                     },
@@ -14523,7 +14523,7 @@ impl TypeChecker {
                                 CheckedCurriedDefaultPlan {
                                     defaults: vec![CheckedCurriedDefault {
                                         value,
-                                        function: instantiated_root,
+                                        function: *instantiated_root,
                                     }],
                                 },
                             );
@@ -14564,7 +14564,7 @@ impl TypeChecker {
                                     };
                                     skipped.push(CheckedCurriedDefault {
                                         value: default.value,
-                                        function: candidate.clone(),
+                                        function: *candidate.clone(),
                                     });
                                     candidate = next.clone();
                                     if let CheckedType::Function(callback) =
@@ -14634,12 +14634,12 @@ impl TypeChecker {
                                 );
                                 for default in &mut skipped {
                                     let CheckedType::Function(function) = substitute_type(
-                                        CheckedType::Function(default.function.clone()),
+                                        CheckedType::Function(Box::new(default.function.clone())),
                                         &substitutions,
                                     ) else {
                                         unreachable!()
                                     };
-                                    default.function = function;
+                                    default.function = *function;
                                     let actual = self.check_expression_expected(
                                         module,
                                         &default.value,
@@ -14794,7 +14794,7 @@ impl TypeChecker {
                             CheckedCurriedDefaultPlan {
                                 defaults: vec![CheckedCurriedDefault {
                                     value: default.value,
-                                    function: function.clone(),
+                                    function: *function.clone(),
                                 }],
                             },
                         );
@@ -15267,7 +15267,7 @@ impl TypeChecker {
                         let original = previous
                             .as_ref()
                             .map(|plan| plan.function.clone())
-                            .unwrap_or_else(|| function.clone());
+                            .unwrap_or_else(|| *function.clone());
                         let consumed_calls =
                             previous.as_ref().map_or(1, |plan| plan.consumed_calls + 1);
                         let callback_compatible = |element: &CheckedTypeElement| {
@@ -15391,7 +15391,7 @@ impl TypeChecker {
                         let product = product.clone();
                         let CheckedType::Function(instantiated_original) = normalize(
                             self,
-                            substitute_type(CheckedType::Function(original), &substitutions),
+                            substitute_type(CheckedType::Function(Box::new(original)), &substitutions),
                         ) else {
                             unreachable!()
                         };
@@ -15458,7 +15458,7 @@ impl TypeChecker {
                                     element.value_type.clone(),
                                     default.syntax().span.clone(),
                                 );
-                                arguments.push(default);
+                                arguments.push(*default);
                             }
                             remaining.clear();
                         }
@@ -15467,7 +15467,7 @@ impl TypeChecker {
                                 call.syntax.id,
                                 CheckedJuxtaposedCallPlan {
                                     spreads,
-                                    function: original,
+                                    function: *original,
                                     arguments,
                                     consumed_calls,
                                 },
@@ -15515,14 +15515,14 @@ impl TypeChecker {
                             call.syntax.id,
                             CheckedJuxtaposedCallPlan {
                                 spreads,
-                                function: original,
+                                function: *original,
                                 arguments,
                                 consumed_calls,
                             },
                         );
                         return self.finish_expression_type(
                             expression,
-                            CheckedType::Function(residual),
+                            CheckedType::Function(Box::new(residual)),
                             expected,
                         );
                     }
@@ -15540,7 +15540,7 @@ impl TypeChecker {
                                 };
                                 skipped.push(CheckedCurriedDefault {
                                     value: default.value,
-                                    function: probe.clone(),
+                                    function: *probe.clone(),
                                 });
                                 probe = next.clone();
                                 if let CheckedType::Function(callback) = probe.parameter.desugared()
@@ -15597,7 +15597,7 @@ impl TypeChecker {
                             };
                             skipped.push(CheckedCurriedDefault {
                                 value: default.value,
-                                function: candidate.clone(),
+                                function: *candidate.clone(),
                             });
                             candidate = next.clone();
                         }
@@ -15631,12 +15631,12 @@ impl TypeChecker {
                             );
                             for skipped_default in &mut skipped {
                                 let CheckedType::Function(function) = substitute_type(
-                                    CheckedType::Function(skipped_default.function.clone()),
+                                    CheckedType::Function(Box::new(skipped_default.function.clone())),
                                     &substitutions,
                                 ) else {
                                     unreachable!()
                                 };
-                                skipped_default.function = function;
+                                skipped_default.function = *function;
                                 let actual = self.check_expression_expected(
                                     module,
                                     &skipped_default.value,
@@ -15806,7 +15806,7 @@ impl TypeChecker {
                         && implicit_wrapper_representation(expected_result).is_none()
                         && !checked_type_contains_slice(&raw_callee_type)
                     {
-                        let expected_callee = CheckedType::Function(CheckedFunctionType {
+                        let expected_callee = CheckedType::Function(Box::new(CheckedFunctionType {
                             default: None,
                             parameter: Box::new(widen_literal_type(argument_type.clone())),
                             mutations: match &raw_callee_type {
@@ -15835,7 +15835,7 @@ impl TypeChecker {
                                 _ => CheckedEffectSet::default(),
                             },
                             result: Box::new(expected_result.clone()),
-                        });
+                        }));
                         // The synthesized callee is not an argument position, so
                         // it must not be thunk-ified: a nullary call's expected
                         // callee has an empty-product parameter, which the
@@ -15862,7 +15862,7 @@ impl TypeChecker {
                             .function_types
                             .get(&function_id)
                             .cloned()
-                            .map(CheckedType::Function)
+                            .map(|value| CheckedType::Function(Box::new(value)))
                             .unwrap_or_else(|| raw_callee_type.clone());
                         self.check_function_bounds(
                             function_id,
@@ -16681,12 +16681,12 @@ impl TypeChecker {
             module,
             &coverage_source,
             &previous_patterns,
-            &Pattern::Wildcard(staple_syntax::WildcardPattern {
+            &Pattern::Wildcard(Box::new(staple_syntax::WildcardPattern {
                 syntax: match_.syntax.clone(),
                 ty: Type::Inferred(staple_syntax::InferredType {
                     syntax: match_.syntax.clone(),
                 }),
-            }),
+            })),
         ) {
             let missing = if let CheckedType::Sum(sum) = coverage_source.desugared() {
                 let matrix = previous_patterns
@@ -17167,7 +17167,7 @@ impl TypeChecker {
             Pattern::At(at) => {
                 self.bind_pattern_types(
                     module,
-                    &Pattern::Binding(at.binding.as_ref().clone()),
+                    &Pattern::Binding(Box::new(at.binding.as_ref().clone())),
                     original,
                 );
                 self.require_copy_at_pattern(at, value_type);
@@ -17449,15 +17449,8 @@ impl TypeChecker {
             CoveragePattern::Any => true,
             CoveragePattern::Pattern(pattern) => matches!(
                 Self::structural_coverage_pattern(CoveragePattern::Pattern(pattern)),
-                CoveragePattern::Pattern(Pattern::Wildcard(staple_syntax::WildcardPattern {
-                    ty: Type::Inferred(_),
-                    ..
-                })) | CoveragePattern::Pattern(Pattern::Binding(
-                    staple_syntax::BindingPattern {
-                        ty: Type::Inferred(_),
-                        ..
-                    }
-                ))
+                CoveragePattern::Pattern(pattern)
+                    if matches!(pattern.binding_type(), Some((_, Type::Inferred(_))))
             ) && matches!(
                 Self::structural_coverage_pattern(CoveragePattern::Pattern(pattern)),
                 CoveragePattern::Pattern(Pattern::Binding(binding))
@@ -17500,15 +17493,9 @@ impl TypeChecker {
                             .into_iter()
                             .collect()
                     }
-                    CoveragePattern::Pattern(Pattern::Binding(staple_syntax::BindingPattern {
-                        syntax,
-                        ty,
-                        ..
-                    }))
-                    | CoveragePattern::Pattern(Pattern::Wildcard(staple_syntax::WildcardPattern {
-                        syntax,
-                        ty,
-                    })) if !matches!(ty, Type::Inferred(_)) =>
+                    CoveragePattern::Pattern(pattern)
+                        if let Some((syntax, ty)) = pattern.binding_type()
+                            && !matches!(ty, Type::Inferred(_)) =>
                     {
                         self.pattern_types
                             .get(&syntax.id)
@@ -17829,10 +17816,8 @@ impl TypeChecker {
             result.extend_from_slice(&row[1..]);
             return Some(result);
         }
-        if let CoveragePattern::Pattern(
-            Pattern::Binding(staple_syntax::BindingPattern { syntax, ty, .. })
-            | Pattern::Wildcard(staple_syntax::WildcardPattern { syntax, ty }),
-        ) = structural
+        if let CoveragePattern::Pattern(pattern) = structural
+            && let Some((syntax, ty)) = pattern.binding_type()
             && !matches!(ty, Type::Inferred(_))
         {
             let selected = self.pattern_types.get(&syntax.id)?;
@@ -20751,7 +20736,7 @@ impl TypeChecker {
                     element.value_type.clone(),
                     default.syntax().span.clone(),
                 );
-                arguments.push(default);
+                arguments.push(*default);
             }
             remaining.clear();
         }
@@ -20760,7 +20745,7 @@ impl TypeChecker {
                 call.syntax.id,
                 CheckedJuxtaposedCallPlan {
                     spreads: HashMap::new(),
-                    function: original,
+                    function: *original,
                     arguments,
                     consumed_calls,
                 },
@@ -20806,12 +20791,12 @@ impl TypeChecker {
             call.syntax.id,
             CheckedJuxtaposedCallPlan {
                 spreads: HashMap::new(),
-                function: original,
+                function: *original,
                 arguments,
                 consumed_calls,
             },
         );
-        self.finish_expression_type(expression, CheckedType::Function(residual), expected)
+        self.finish_expression_type(expression, CheckedType::Function(Box::new(residual)), expected)
     }
 
     fn check_call_argument(
@@ -20955,7 +20940,7 @@ impl TypeChecker {
             id,
             name: format!("__staple_thunk_{}", id.0),
             binding_syntax: None,
-            pattern: Pattern::Product(staple_syntax::ProductPattern {
+            pattern: Pattern::Product(Box::new(staple_syntax::ProductPattern {
                 slotted: false,
                 syntax: Syntax::compiler(),
                 elements: Vec::new(),
@@ -20963,7 +20948,7 @@ impl TypeChecker {
                 mutable: false,
                 moved: false,
                 annotation: None,
-            }),
+            })),
             effect_lower_bound: None,
             result_annotation: None,
             binding_annotation: None,
@@ -20997,7 +20982,7 @@ impl TypeChecker {
             result: Box::new(result),
         };
         self.function_types.insert(id, function_type.clone());
-        CheckedType::Function(function_type)
+        CheckedType::Function(Box::new(function_type))
     }
 
     fn require_compatible(
@@ -22402,7 +22387,7 @@ impl TypeChecker {
                         name: if element.label { None } else { element.name.clone() },
                         label,
                         value_type,
-                        default: element.default.as_deref().cloned(),
+                        default: element.default.clone(),
                     },
                     count: RunCount::Fixed(1),
                 });
@@ -23484,14 +23469,14 @@ pub(crate) fn merge_types(actual: CheckedType, expected: CheckedType) -> Option<
                 (Some(_), None) => expected.effects.clone(),
                 _ => return None,
             };
-            Some(CheckedType::Function(CheckedFunctionType {
+            Some(CheckedType::Function(Box::new(CheckedFunctionType {
                 default: expected.default.or(actual.default),
                 parameter: Box::new(merge_types(*actual.parameter, *expected.parameter)?),
                 mutations: actual.mutations,
                 moves: actual.moves,
                 effects,
                 result: Box::new(merge_types(*actual.result, *expected.result)?),
-            }))
+            })))
         }
         (CheckedType::Sum(actual), CheckedType::Sum(expected))
             if actual.alternatives.len() == expected.alternatives.len() =>
@@ -23879,14 +23864,14 @@ pub(crate) fn select_sum_alternative_with(
 }
 
 pub(crate) fn effect_substitution_type(effects: CheckedEffectSet) -> CheckedType {
-    CheckedType::Function(CheckedFunctionType {
+    CheckedType::Function(Box::new(CheckedFunctionType {
         default: None,
         parameter: Box::new(CheckedType::Error),
         mutations: Vec::new(),
         moves: Vec::new(),
         effects,
         result: Box::new(CheckedType::Error),
-    })
+    }))
 }
 pub(crate) fn effect_substitution_value(value: &CheckedType) -> Option<&CheckedEffectSet> {
     let CheckedType::Function(function) = value else {
@@ -27371,7 +27356,7 @@ fn collect_value_bindings(module: &ResolvedModule) -> Vec<Binding> {
     fn item_value_bindings(item: &Item, bindings: &mut Vec<Binding>) {
         match item {
             Item::Binding(binding) => {
-                bindings.push(binding.clone());
+                bindings.push(*binding.clone());
                 if let Some(value) = &binding.value {
                     expression(value, bindings);
                 }
@@ -27410,7 +27395,7 @@ fn pattern_symbols(module: &ResolvedModule, pattern: &Pattern, symbols: &mut Has
         Pattern::At(value) => {
             pattern_symbols(
                 module,
-                &Pattern::Binding(value.binding.as_ref().clone()),
+                &Pattern::Binding(Box::new(value.binding.as_ref().clone())),
                 symbols,
             );
             pattern_symbols(module, &value.pattern, symbols);
@@ -27642,7 +27627,7 @@ fn synthesized_thunk_captures(module: &ResolvedModule, expression: &Expression) 
             Pattern::At(value) => {
                 declare_pattern(
                     module,
-                    &Pattern::Binding(value.binding.as_ref().clone()),
+                    &Pattern::Binding(Box::new(value.binding.as_ref().clone())),
                     declared,
                 );
                 declare_pattern(module, &value.pattern, declared);
@@ -28669,7 +28654,7 @@ mod opaque_sizedness_tests {
                 parameter: TypeParameterId(0),
                 supertype: parameter(2, "U"),
             }],
-            body: Box::new(CheckedType::Function(CheckedFunctionType {
+            body: Box::new(CheckedType::Function(Box::new(CheckedFunctionType {
                 default: None,
                 parameter: Box::new(parameter(0, "T")),
                 mutations: vec![],
@@ -28682,7 +28667,7 @@ mod opaque_sizedness_tests {
                     ..CheckedEffectSet::default()
                 },
                 result: Box::new(parameter(2, "U")),
-            })),
+            }))),
         };
         let ty = CheckedType::Forall(Box::new(scheme.clone()));
         assert!(ty.is_sized());
@@ -28731,14 +28716,14 @@ mod opaque_sizedness_tests {
             trait_bounds: vec![],
             trait_bound_names: vec![],
             subtype_bounds: vec![],
-            body: Box::new(CheckedType::Function(CheckedFunctionType {
+            body: Box::new(CheckedType::Function(Box::new(CheckedFunctionType {
                 default: None,
                 parameter: Box::new(parameter.clone()),
                 result: Box::new(parameter.clone()),
                 mutations: vec![],
                 moves: vec![],
                 effects: CheckedEffectSet::default(),
-            })),
+            }))),
         }));
         assert!(!contains_type_parameter(&scheme));
         let product = CheckedType::Product(CheckedProductType::from_elements(
@@ -29023,14 +29008,14 @@ mod first_class_scheme_tests {
             trait_bounds: vec![],
             trait_bound_names: vec![],
             subtype_bounds: vec![],
-            body: Box::new(CheckedType::Function(CheckedFunctionType {
+            body: Box::new(CheckedType::Function(Box::new(CheckedFunctionType {
                 parameter: Box::new(parameter.clone()),
                 result: Box::new(parameter),
                 mutations: vec![],
                 moves: vec![CheckedMutation::Whole],
                 default: None,
                 effects: CheckedEffectSet::default(),
-            })),
+            }))),
         }))
     }
 
@@ -29171,7 +29156,7 @@ mod slotted_product_tests {
             name: name.map(str::to_owned),
             label: None,
             value_type,
-            default,
+            default: default.map(Box::new),
         }
     }
 
@@ -29242,7 +29227,7 @@ mod slotted_product_tests {
     #[test]
     fn function_markers_follow_slots_after_spread_substitution() {
         let id = TypeParameterId(889);
-        let template = CheckedType::Function(CheckedFunctionType {
+        let template = CheckedType::Function(Box::new(CheckedFunctionType {
             parameter: Box::new(CheckedType::Product(CheckedProductType::from_elements(
                 true,
                 vec![0],
@@ -29277,7 +29262,7 @@ mod slotted_product_tests {
             moves: vec![CheckedMutation::Element(2)],
             effects: CheckedEffectSet::default(),
             result: Box::new(CheckedType::I32),
-        });
+        }));
         for (operand, mutation_index, move_index) in [
             (pair(false), 2, 3),
             (pair(true), 2, 3),

@@ -6368,7 +6368,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     || environment.locals.contains_key(&symbol)
                     || environment.binding_cells.contains_key(&symbol))
             {
-                let value_type = CheckedType::Function(callable.function_type.clone());
+                let value_type = CheckedType::Function(Box::new(callable.function_type.clone()));
                 let span = callable.origin.span.clone();
                 return self.load_symbol_value(
                     owner,

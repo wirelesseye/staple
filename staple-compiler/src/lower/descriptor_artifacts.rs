@@ -457,7 +457,7 @@ pub(super) fn scan_instance(
         }
         if callable.scheme.is_none()
             && !crate::contains_type_parameter(&CheckedType::Function(
-                callable.function_type.clone(),
+                Box::new(callable.function_type.clone()),
             ))
         {
             let concrete = crate::specialization::CanonicalFunctionType::concrete(

@@ -10285,7 +10285,7 @@ fn type_checks_and_generates_curried_functions() {
                 mutations: Vec::new(),
                 moves: Vec::new(),
                 effects: staple_compiler::CheckedEffectSet::default(),
-                result: Box::new(CheckedType::Function(
+                result: Box::new(CheckedType::Function(Box::new(
                     staple_compiler::CheckedFunctionType {
                         default: None,
                         parameter: Box::new(CheckedType::I32),
@@ -10294,7 +10294,7 @@ fn type_checks_and_generates_curried_functions() {
                         effects: staple_compiler::CheckedEffectSet::default(),
                         result: Box::new(CheckedType::I32),
                     }
-                )),
+                ))),
             },
         );
     }

@@ -957,7 +957,7 @@ impl SupportWalker<'_> {
                     self.reject(RejectionReason::FunctionBehindReference);
                 }
                 let dynamic_shape =
-                    contains_type_parameter(&CheckedType::Function(callable.function_type.clone()));
+                    contains_type_parameter(&CheckedType::Function(Box::new(callable.function_type.clone())));
                 let dynamic_target = matches!(
                     callable.target,
                     LoweredCallableTarget::DirectFunction { .. }
@@ -1190,7 +1190,7 @@ impl SupportWalker<'_> {
             self.argument(call, index);
         }
         let mentions_parameters =
-            contains_type_parameter(&CheckedType::Function(call.function_type.clone()))
+            contains_type_parameter(&CheckedType::Function(Box::new(call.function_type.clone())))
                 || call
                     .substitutions
                     .types
@@ -1206,7 +1206,7 @@ impl SupportWalker<'_> {
                         self.dependencies.insert(*function);
                         self.callee_bounds_supplied(*function, &call.substitutions, &[]);
                     } else if contains_type_parameter(&CheckedType::Function(
-                        call.function_type.clone(),
+                        Box::new(call.function_type.clone()),
                     )) {
                         self.reject(RejectionReason::ParameterDependentNonGeneric);
                     }

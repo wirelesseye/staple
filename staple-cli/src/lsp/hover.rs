@@ -446,7 +446,7 @@ impl Collector<'_> {
         match pattern {
             Pattern::At(at) => {
                 self.collect_pattern_declarations(
-                    &Pattern::Binding(at.binding.as_ref().clone()),
+                    &Pattern::Binding(Box::new(at.binding.as_ref().clone())),
                     is_let_context,
                 );
                 self.collect_pattern_declarations(&at.pattern, is_let_context);
@@ -1383,7 +1383,7 @@ impl Collector<'_> {
         self.typed
             .display_type_of_function(*function)
             .cloned()
-            .map(CheckedType::Function)
+            .map(|value| CheckedType::Function(Box::new(value)))
             .map(|value_type| self.display_type(&value_type))
     }
 
@@ -1836,7 +1836,7 @@ impl Collector<'_> {
         }
         match pattern {
             Pattern::At(at) => {
-                self.pattern(&Pattern::Binding(at.binding.as_ref().clone()));
+                self.pattern(&Pattern::Binding(Box::new(at.binding.as_ref().clone())));
                 self.pattern(&at.pattern);
             }
             Pattern::Product(product) => {

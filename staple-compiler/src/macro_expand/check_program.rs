@@ -568,11 +568,11 @@ fn convert_item(
     match item {
         Item::MacroDeclaration(declaration) => {
             if let Some(function) = macro_function(declaration, next_syntax_id, syntax_module) {
-                out.push(Item::Binding(function));
+                out.push(Item::Binding(Box::new(function)));
                 if let Some(syntax_module) = syntax_module
                     && let Some(entry) = entry_function(declaration, next_syntax_id, syntax_module)
                 {
-                    out.push(Item::Binding(entry));
+                    out.push(Item::Binding(Box::new(entry)));
                 }
             }
             let mut bodyless = declaration.clone();
@@ -770,7 +770,7 @@ impl EntryBuilder<'_> {
 
     /// `let name = value`.
     fn bind(&mut self, name: &str, value: Expression) -> Item {
-        Item::Binding(Binding {
+        Item::Binding(Box::new(Binding {
             syntax: self.syntax(),
             docs: Vec::new(),
             member_modifiers: Vec::new(),
@@ -784,7 +784,7 @@ impl EntryBuilder<'_> {
             companion_generics: None,
             track_caller: false,
             value: Some(value),
-        })
+        }))
     }
 
     fn product(&mut self, slotted: bool, elements: Vec<Expression>) -> Expression {
@@ -979,14 +979,14 @@ impl EntryBuilder<'_> {
             syntax: self.syntax(),
             items,
         });
-        let pattern = Pattern::Binding(staple_syntax::BindingPattern {
+        let pattern = Pattern::Binding(Box::new(staple_syntax::BindingPattern {
             syntax: self.syntax(),
             mutable: false,
             moved: false,
             name: "arguments".to_owned(),
             resolution_name: None,
             ty: staple_syntax::Type::Inferred(staple_syntax::InferredType::default()),
-        });
+        }));
         // A signature makes it a function of its own rather than a template that
         // is only instantiated where it is used.
         let parameter_type = self.library_type("MatchNode");
@@ -997,14 +997,14 @@ impl EntryBuilder<'_> {
             resources: Vec::new(),
             state: Vec::new(),
         };
-        let annotation = staple_syntax::Type::Function(staple_syntax::FunctionType {
+        let annotation = staple_syntax::Type::Function(Box::new(staple_syntax::FunctionType {
             syntax: self.syntax(),
             parameter: Box::new(parameter_type),
             mutable_marker: None,
             moved_marker: None,
             effects,
             result: Box::new(result_type),
-        });
+        }));
         let value = Expression::Function(Box::new(staple_syntax::FunctionExpression {
             syntax: self.syntax(),
             generics: None,
@@ -2129,14 +2129,14 @@ fn name_metadata_pattern(value: &mut Expression, syntax_module: ModuleId, next_s
     syntax.id = SyntaxId(*next_syntax_id);
     *next_syntax_id += 1;
     syntax.definition_module = Some(syntax_module.0);
-    *first = Pattern::Nominal(staple_syntax::NominalPattern {
+    *first = Pattern::Nominal(Box::new(staple_syntax::NominalPattern {
         syntax,
         namespace: None,
         name: "MacroCallMetadata".to_owned(),
         moved: false,
         argument: Box::new(argument),
         annotation: None,
-    });
+    }));
 }
 
 /// How many slots a macro signature's parameter has, when it is slotted.
@@ -2169,7 +2169,7 @@ fn merge_slots(value: &mut Expression, slots: usize, next_syntax_id: &mut usize)
     let mut syntax = patterns[0].syntax().clone();
     syntax.id = SyntaxId(*next_syntax_id);
     *next_syntax_id += 1;
-    outer.pattern = Pattern::Product(staple_syntax::ProductPattern {
+    outer.pattern = Pattern::Product(Box::new(staple_syntax::ProductPattern {
         slotted: true,
         syntax,
         elements: patterns,
@@ -2177,6 +2177,6 @@ fn merge_slots(value: &mut Expression, slots: usize, next_syntax_id: &mut usize)
         mutable: false,
         moved: false,
         annotation: None,
-    });
+    }));
     *outer.body = body;
 }

@@ -521,7 +521,7 @@ impl Program {
                     Item::Submodule(module)
                         if !self.child_modules.contains_key(&module.syntax.id) =>
                     {
-                        Some((module.clone(), true))
+                        Some(((**module).clone(), true))
                     }
                     _ => None,
                 })
@@ -2793,7 +2793,7 @@ fn find_block_submodules_in_block_item(item: &Item, out: &mut Vec<Submodule>) {
         }
         Item::Continue(_) => {}
         Item::Expression(expression) => find_block_submodules_in_expression(expression, out),
-        Item::Submodule(submodule) => out.push(submodule.clone()),
+        Item::Submodule(submodule) => out.push(*submodule.clone()),
         Item::TypeDeclaration(_) => {}
         Item::UseDeclaration(_) => {}
         _ => {}
@@ -3541,7 +3541,7 @@ fn declared_type<'a>(items: &'a [Item], name: &str) -> Option<&'a staple_syntax:
             item = &modified.item;
         }
         match item {
-            Item::TypeDeclaration(declaration) if declaration.name == name => Some(declaration),
+            Item::TypeDeclaration(declaration) if declaration.name == name => Some(&**declaration),
             _ => None,
         }
     })

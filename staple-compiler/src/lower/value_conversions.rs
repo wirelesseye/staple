@@ -152,8 +152,8 @@ pub(super) fn expand(plan: Plan, origin: &Origin) -> ExpansionResult {
                         }),
                         plan: Plan::ReabstractionThunk(ReabstractionThunkPlan {
                             dictionary_slot: None,
-                            concrete: concrete.clone(),
-                            dynamic: dynamic.clone(),
+                            concrete: *concrete.clone(),
+                            dynamic: *dynamic.clone(),
                             direction: plan.direction,
                             children: Vec::new(),
                         }),

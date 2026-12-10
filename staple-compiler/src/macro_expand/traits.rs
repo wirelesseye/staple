@@ -33,7 +33,7 @@ impl Registry {
                 if let Item::TraitDeclaration(declaration) = plain_item(item) {
                     registry.declarations.insert(
                         TraitKey(module.id, declaration.name.clone()),
-                        declaration.clone(),
+                        *declaration.clone(),
                     );
                 }
             }

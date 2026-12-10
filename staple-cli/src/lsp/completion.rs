@@ -1194,7 +1194,7 @@ impl Collector<'_> {
         match pattern {
             Pattern::At(at) => {
                 self.pattern_candidates(
-                    &Pattern::Binding(at.binding.as_ref().clone()),
+                    &Pattern::Binding(Box::new(at.binding.as_ref().clone())),
                     available_from,
                     candidates,
                 );

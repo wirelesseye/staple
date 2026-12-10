@@ -2077,7 +2077,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         if callable.scheme.is_none()
             && matches!(callable.target, LoweredCallableTarget::Constructor { .. })
             && crate::contains_type_parameter(&CheckedType::Function(
-                callable.function_type.clone(),
+                Box::new(callable.function_type.clone()),
             ))
         {
             let Some(LoweredBoundTarget::Artifact(ordinal)) = binding else {
@@ -2199,7 +2199,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         .build_closure_value(code, closure_environment)?;
                     let closure = if callable.scheme.is_none()
                         && !crate::contains_type_parameter(&CheckedType::Function(
-                            callable.function_type.clone(),
+                            Box::new(callable.function_type.clone()),
                         )) {
                         let ordinal = self
                             .view
@@ -3342,7 +3342,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         // A dictionary slot always has the dynamic ABI.
         let dynamic_shape = polymorphic_types.is_some()
             || matches!(callee, DynamicCalleeSource::Slot(_))
-            || crate::contains_type_parameter(&CheckedType::Function(call.function_type.clone()));
+            || crate::contains_type_parameter(&CheckedType::Function(Box::new(call.function_type.clone())));
         let storage = *environment
             .temporaries
             .get(&id)

@@ -347,7 +347,7 @@ fn render_pattern(pattern: &Pattern) -> String {
         }
         Pattern::At(at) => format!(
             "{} @ {}",
-            render_pattern(&Pattern::Binding((*at.binding).clone())),
+            render_pattern(&Pattern::Binding(Box::new((*at.binding).clone()))),
             render_pattern(&at.pattern)
         ),
         Pattern::Wildcard(wildcard) => {

@@ -593,7 +593,7 @@ impl MacroExpander {
                         .iter()
                         .any(|(_, _, found): &(ModuleId, SyntaxId, Binding)| found.syntax.id == binding.syntax.id)
                 {
-                    constants.push((target, id, binding.clone()));
+                    constants.push((target, id, *binding.clone()));
                 }
             });
         }
@@ -659,13 +659,13 @@ impl MacroExpander {
     }
 
     fn binary(&mut self, operator: BinaryOperator, left: Expression, right: Expression, span: &Span) -> Expression {
-        Expression::Binary(staple_syntax::BinaryExpression {
+        Expression::Binary(Box::new(staple_syntax::BinaryExpression {
             syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
             operator_syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
             operator,
             left: Box::new(left),
             right: Box::new(right),
-        })
+        }))
     }
 
     /// `n` with its suffix, or `0 - m - 1` with `m = -n - 1` for a negative
@@ -728,12 +728,12 @@ impl MacroExpander {
             })
         };
         let negate = |expander: &mut Self, operand: Expression| {
-            Expression::Unary(staple_syntax::UnaryExpression {
+            Expression::Unary(Box::new(staple_syntax::UnaryExpression {
                 syntax: Syntax::synthetic(expander.fresh_id(), span.clone()),
                 operator_syntax: Syntax::synthetic(expander.fresh_id(), span.clone()),
                 operator: staple_syntax::UnaryOperator::Negate,
                 operand: Box::new(operand),
-            })
+            }))
         };
         let magnitude = text.strip_prefix('-').unwrap_or(&text);
         let literal = if magnitude.contains('.') || magnitude.contains('e') {

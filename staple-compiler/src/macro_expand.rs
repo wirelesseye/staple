@@ -665,7 +665,7 @@ fn lower_binary_expression(
             namespace: None,
             name: "Bool".to_owned(),
         });
-        return Expression::Logical(staple_syntax::LogicalExpression {
+        return Expression::Logical(Box::new(staple_syntax::LogicalExpression {
             syntax,
             operator: if operator == BinaryOperator::And {
                 LogicalOperator::And
@@ -675,7 +675,7 @@ fn lower_binary_expression(
             left,
             right,
             bool_type,
-        });
+        }));
     }
     if matches!(
         operator,
@@ -829,7 +829,7 @@ fn lower_try_expression(
         })
     };
     let binding = |text: &str, next_syntax_id: &mut usize| {
-        Pattern::Binding(staple_syntax::BindingPattern {
+        Pattern::Binding(Box::new(staple_syntax::BindingPattern {
             syntax: freshened_syntax(&operator_syntax, next_syntax_id),
             mutable: false,
             moved: false,
@@ -838,7 +838,7 @@ fn lower_try_expression(
             ty: Type::Inferred(staple_syntax::InferredType {
                 syntax: freshened_syntax(&operator_syntax, next_syntax_id),
             }),
-        })
+        }))
     };
     let branch = Expression::Access(staple_syntax::AccessExpression {
         syntax: freshened_syntax(&operator_syntax, next_syntax_id),
@@ -857,23 +857,23 @@ fn lower_try_expression(
     // Use the same residual-aware path as `let ?Ok output = value`.
     // A catch-all match binding retains the entire source sum and would
     // incorrectly require the success type to match the enclosing result.
-    let pattern = Pattern::Nominal(staple_syntax::NominalPattern {
+    let pattern = Pattern::Nominal(Box::new(staple_syntax::NominalPattern {
         syntax: defined_in(std_modules.result, next_syntax_id),
         namespace: None,
         name: "Ok".to_owned(),
         moved: false,
         argument: Box::new(binding("$output", next_syntax_id)),
         annotation: None,
-    });
+    }));
     Expression::Block(staple_syntax::BlockExpression {
         syntax: syntax.clone(),
         items: vec![
-            Item::PatternBinding(staple_syntax::PatternBinding {
+            Item::PatternBinding(Box::new(staple_syntax::PatternBinding {
                 syntax: freshened_syntax(&syntax, next_syntax_id),
                 kind: staple_syntax::PatternBindingKind::Propagating,
                 pattern,
                 value: subject,
-            }),
+            })),
             Item::Expression(name("$output", next_syntax_id)),
         ],
     })
@@ -1191,7 +1191,7 @@ fn desugar_expression(
             };
             desugar_expression(&mut binary.left, next_syntax_id, ops_module);
             desugar_expression(&mut binary.right, next_syntax_id, ops_module);
-            *expression = lower_binary_expression(binary, next_syntax_id, ops_module);
+            *expression = lower_binary_expression(*binary, next_syntax_id, ops_module);
         }
         Expression::Unary(_) => {
             let Expression::Unary(mut unary) = std::mem::replace(
@@ -1204,7 +1204,7 @@ fn desugar_expression(
                 unreachable!()
             };
             desugar_expression(&mut unary.operand, next_syntax_id, ops_module);
-            *expression = lower_unary_expression(unary, next_syntax_id, ops_module);
+            *expression = lower_unary_expression(*unary, next_syntax_id, ops_module);
         }
         Expression::Pipe(_) => {
             let Expression::Pipe(mut pipe) = std::mem::replace(
@@ -1218,7 +1218,7 @@ fn desugar_expression(
             };
             desugar_expression(&mut pipe.receiver, next_syntax_id, ops_module);
             desugar_expression(&mut pipe.stage, next_syntax_id, ops_module);
-            *expression = lower_pipe_expression(pipe, next_syntax_id);
+            *expression = lower_pipe_expression(*pipe, next_syntax_id);
         }
         Expression::Function(function) => {
             desugar_pattern(&mut function.pattern);
@@ -1271,7 +1271,7 @@ fn desugar_expression(
                 unreachable!()
             };
             desugar_expression(&mut try_.operand, next_syntax_id, ops_module);
-            *expression = lower_try_expression(try_, next_syntax_id, ops_module);
+            *expression = lower_try_expression(*try_, next_syntax_id, ops_module);
         }
         Expression::Conversion(_) => {
             let Expression::Conversion(mut conversion) = std::mem::replace(
@@ -1494,7 +1494,7 @@ fn expand_program_with_backend(
             let modified = staple_syntax::ModifiedItem {
                 syntax: declaration.syntax.clone(),
                 modifiers: std::mem::take(&mut source_module.syntax.modifiers),
-                item: Box::new(Item::Submodule(declaration)),
+                item: Box::new(Item::Submodule(Box::new(declaration))),
             };
             match expander.apply_modifier_chain(module, modified, 0) {
                 Some(ModifierChainResult::Item(Item::Submodule(result)))
@@ -2148,7 +2148,7 @@ impl MacroExpander {
                                 binding.name.clone(),
                                 HelperDefinition {
                                     module: source_module.id,
-                                    binding: Rc::new(binding.clone()),
+                                    binding: Rc::new(*binding.clone()),
                                 },
                             );
                         }
@@ -2168,7 +2168,7 @@ impl MacroExpander {
                                 binding.name.clone(),
                                 HelperDefinition {
                                     module: source_module.id,
-                                    binding: Rc::new(binding.clone()),
+                                    binding: Rc::new(*binding.clone()),
                                 },
                             );
                         }
@@ -3327,7 +3327,7 @@ impl MacroExpander {
         if let Item::VisibilityMacroInvocation(invocation) = item {
             let invocation = invocation.clone();
             if let Some(expanded) =
-                self.expand_macro_call_metadata_invocation(module, invocation, depth)
+                self.expand_macro_call_metadata_invocation(module, *invocation, depth)
             {
                 *item = expanded;
                 self.expand_item(module, item, depth + 1);
@@ -3743,7 +3743,7 @@ impl MacroExpander {
             Item::Modified(modified)
         };
         if let Item::VisibilityMacroInvocation(generated) = current {
-            current = self.expand_macro_call_metadata_invocation(module, generated, depth + 1)?;
+            current = self.expand_macro_call_metadata_invocation(module, *generated, depth + 1)?;
         }
         if !modifier_target_supported(&current)
             && !(invocation.namespace.is_none()
@@ -5947,7 +5947,7 @@ pub(crate) fn function_value_signature(expression: &Expression) -> Option<Type> 
         Expression::TypeAscription(ascription) => ascription.ty.clone(),
         _ => Type::Inferred(staple_syntax::InferredType::new()),
     };
-    Some(Type::Function(staple_syntax::FunctionType {
+    Some(Type::Function(Box::new(staple_syntax::FunctionType {
         syntax: function.syntax.clone(),
         parameter: Box::new(function.pattern.ty()),
         mutable_marker: None,
@@ -5957,7 +5957,7 @@ pub(crate) fn function_value_signature(expression: &Expression) -> Option<Type> 
             .clone()
             .unwrap_or_else(staple_syntax::EffectSet::empty),
         result: Box::new(result),
-    }))
+    })))
 }
 
 /// The diagnostic for a `parse_quote` whose syntax type nothing determines.

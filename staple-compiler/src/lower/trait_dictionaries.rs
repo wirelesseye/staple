@@ -1380,7 +1380,7 @@ pub(super) fn member_value_entry(
     let plan = super::LoweredArtifactPlan::TraitMemberEntry(super::TraitMemberEntryPlan {
         method,
         callee: None,
-        function_type: function_type.clone(),
+        function_type: *function_type.clone(),
         descriptors: member.scheme.type_parameter_ids().len(),
         dictionaries: scheme_obligations(program, &member.scheme, &Default::default()).len(),
         slot: program
@@ -1518,8 +1518,8 @@ pub(super) fn instantiate_slot_call(
     }
     if let Some(actual) = actual {
         crate::infer_type_parameters(
-            &crate::CheckedType::Function(dispatch.entry_type.clone()),
-            &crate::CheckedType::Function(actual.clone()),
+            &crate::CheckedType::Function(Box::new(dispatch.entry_type.clone())),
+            &crate::CheckedType::Function(Box::new(actual.clone())),
             &mut map,
         );
     }
@@ -1539,10 +1539,10 @@ pub(super) fn instantiate_slot_call(
         })
         .collect();
     dispatch.function_type = match crate::substitute_type(
-        crate::CheckedType::Function(dispatch.entry_type.clone()),
+        crate::CheckedType::Function(Box::new(dispatch.entry_type.clone())),
         &map,
     ) {
-        crate::CheckedType::Function(ty) => ty,
+        crate::CheckedType::Function(ty) => *ty,
         _ => unreachable!(),
     };
     let trait_map = dictionary_substitution(
@@ -2814,7 +2814,7 @@ pub(super) fn expand(
         });
         if !own_scope.is_empty() {
             let signature = match crate::substitute_type(
-                CheckedType::Function(program.functions.get(*function).unwrap().signature.clone()),
+                CheckedType::Function(Box::new(program.functions.get(*function).unwrap().signature.clone())),
                 &generic_map,
             ) {
                 CheckedType::Function(signature) => signature,
@@ -2845,7 +2845,7 @@ pub(super) fn expand(
                         instance: None,
                         kind: InstanceKind::TraitMethod,
                     }),
-                    function_type: signature,
+                    function_type: *signature,
                     descriptors: own_scope.types.len(),
                     dictionaries: dictionary_count,
                     slot: index,
@@ -2897,7 +2897,7 @@ pub(super) fn expand(
             plan: Plan::ReabstractionThunk(ReabstractionThunkPlan {
                 dictionary_slot,
                 concrete: function_type.clone(),
-                dynamic: dynamic_type,
+                dynamic: *dynamic_type,
                 direction: ReabstractionDirection::ConcreteToDynamic,
                 children: Vec::new(),
             }),

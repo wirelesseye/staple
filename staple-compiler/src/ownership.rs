@@ -153,7 +153,7 @@ impl<'a> OwnershipChecker<'a> {
                 }
             }
             Pattern::At(at) => {
-                self.collect_top_level_pattern(&Pattern::Binding(at.binding.as_ref().clone()));
+                self.collect_top_level_pattern(&Pattern::Binding(Box::new(at.binding.as_ref().clone())));
                 self.collect_top_level_pattern(&at.pattern);
             }
             Pattern::Product(product) => {
@@ -529,7 +529,7 @@ impl<'a> OwnershipChecker<'a> {
                     {
                         let residual = plan.defaults.last().and_then(|default| {
                             match default.function.result.scheme_body() {
-                                crate::CheckedType::Function(function) => Some(function),
+                                crate::CheckedType::Function(function) => Some(&**function),
                                 _ => None,
                             }
                         });
@@ -566,7 +566,7 @@ impl<'a> OwnershipChecker<'a> {
                                 .and_then(|symbol| self.module.type_of_symbol(symbol))
                         })
                         .and_then(|ty| match ty.scheme_body() {
-                            crate::CheckedType::Function(function) => Some(function),
+                            crate::CheckedType::Function(function) => Some(&**function),
                             _ => None,
                         });
                     self.check_call_argument(&value.argument, callee_function_type);
@@ -1133,7 +1133,7 @@ impl<'a> OwnershipChecker<'a> {
             }
             Pattern::At(at) => {
                 self.collect_pattern_symbols(
-                    &Pattern::Binding(at.binding.as_ref().clone()),
+                    &Pattern::Binding(Box::new(at.binding.as_ref().clone())),
                     symbols,
                 );
                 self.collect_pattern_symbols(&at.pattern, symbols);
@@ -1188,7 +1188,7 @@ impl<'a> OwnershipChecker<'a> {
                 }
             }
             Pattern::At(at) => {
-                self.bind_pattern(&Pattern::Binding(at.binding.as_ref().clone()), freeze);
+                self.bind_pattern(&Pattern::Binding(Box::new(at.binding.as_ref().clone())), freeze);
                 self.bind_pattern(&at.pattern, freeze);
             }
             Pattern::Product(value) => {

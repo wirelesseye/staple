@@ -861,7 +861,7 @@ impl MacroExpander {
                             definition.kind = MacroKind::User(value);
                         }
                         let group =
-                            Rc::new(vec![Item::MacroDeclaration(definition.declaration.clone())]);
+                            Rc::new(vec![Item::MacroDeclaration(Box::new(definition.declaration.clone()))]);
                         return Expanded {
                             output: Rc::new(vec![item]),
                             group,

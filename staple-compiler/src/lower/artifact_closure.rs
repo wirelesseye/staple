@@ -2574,7 +2574,7 @@ mod tests {
         };
         let map = HashMap::from([(parameter, value_type.clone())]);
         let function_type =
-            match substitute_type(CheckedType::Function(template.signature.clone()), &map) {
+            match substitute_type(CheckedType::Function(Box::new(template.signature.clone())), &map) {
                 CheckedType::Function(function_type) => function_type,
                 other => panic!("expected a function signature, got {other:?}"),
             };
@@ -2582,7 +2582,7 @@ mod tests {
             .resolve_instance_request(&InstanceResolutionRequest {
                 function,
                 origin: origin.clone(),
-                function_type,
+                function_type: *function_type,
                 substitutions: CallSubstitutions {
                     types: vec![CallTypeSubstitution {
                         parameter,

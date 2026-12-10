@@ -1263,7 +1263,7 @@ impl ClosureIndex {
 /// bindings of an `extern` block inside a companion.
 fn companion_bindings(item: &Item) -> Vec<&Binding> {
     match traits_plain(item) {
-        Item::Binding(binding) => vec![binding],
+        Item::Binding(binding) => vec![&**binding],
         Item::ExternBlock(block) => block.bindings.iter().collect(),
         _ => Vec::new(),
     }

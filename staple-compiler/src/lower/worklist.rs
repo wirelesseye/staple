@@ -469,7 +469,7 @@ impl GraphRecorder {
                 .functions
                 .get(resolved.key.function())
                 .is_some_and(|function| {
-                    contains_type_parameter(&CheckedType::Function(function.signature.clone()))
+                    contains_type_parameter(&CheckedType::Function(Box::new(function.signature.clone())))
                 });
             // Only the template's own relevant parameters stay in the
             // instance environment. The unpruned environment also carries the
@@ -849,7 +849,7 @@ impl<'a> WorklistBuilder<'a> {
             .iter()
             .filter(|(_, _, function)| !function.class.coroutine_body)
             .filter(|(_, _, function)| {
-                !contains_type_parameter(&CheckedType::Function(function.signature.clone()))
+                !contains_type_parameter(&CheckedType::Function(Box::new(function.signature.clone())))
             })
             // A concrete signature is not sufficient: a nested closure whose
             // body or captures still depend on an enclosing parameter needs its
@@ -2200,7 +2200,7 @@ pub(super) fn instantiate_method_type(
         }
     }
     match substitute_type(method_metadata.value_type.clone(), &inferred) {
-        CheckedType::Function(function_type) => Ok(function_type),
+        CheckedType::Function(function_type) => Ok(*function_type),
         other => Err(Diagnostic::new(
             origin.span.clone(),
             format!(
@@ -2342,13 +2342,13 @@ pub(super) fn concretize_function_type(
     environment: Option<&SubstitutionEnvironment>,
     origin: &Origin,
 ) -> Result<CheckedFunctionType, Diagnostic> {
-    let mut value_type = CheckedType::Function(function_type.clone());
+    let mut value_type = CheckedType::Function(Box::new(function_type.clone()));
     if let Some(environment) = environment {
         let map = environment.substitution_map();
         value_type = substitute_type(value_type, &map);
     }
     match value_type {
-        CheckedType::Function(function_type) => Ok(function_type),
+        CheckedType::Function(function_type) => Ok(*function_type),
         other => Err(Diagnostic::new(
             origin.span.clone(),
             format!("substituted callable type is not a function: {other}"),
@@ -2409,7 +2409,7 @@ impl LoweredProgram {
             .filter(|(_, id, function)| {
                 names.contains_key(id)
                     && !function.class.coroutine_body
-                    && !contains_type_parameter(&CheckedType::Function(function.signature.clone()))
+                    && !contains_type_parameter(&CheckedType::Function(Box::new(function.signature.clone())))
                     && self.relevant_parameters(*id).is_empty()
                     && function
                         .binding_symbol
@@ -3081,10 +3081,10 @@ mod tests {
             .filter(|function| !function.name.starts_with("__staple_mstd."))
             .filter(|function| {
                 !contains_type_parameter(&CheckedType::Function(
-                    module
+                    Box::new(module
                         .type_of_function(function.id)
                         .expect("checked function")
-                        .clone(),
+                        .clone()),
                 ))
             })
             .filter(|function| !program.coroutine_plan_by_thunk.contains_key(&function.id))
@@ -3153,7 +3153,7 @@ mod tests {
                         .get(instance.template)
                         .is_some_and(|function| {
                             !contains_type_parameter(&CheckedType::Function(
-                                function.signature.clone(),
+                                Box::new(function.signature.clone()),
                             ))
                         })
             })
@@ -3852,7 +3852,7 @@ mod tests {
         }
         let map = HashMap::from([(parameter, CheckedType::U8)]);
         let function_type =
-            match substitute_type(CheckedType::Function(template.signature.clone()), &map) {
+            match substitute_type(CheckedType::Function(Box::new(template.signature.clone())), &map) {
                 CheckedType::Function(function_type) => function_type,
                 other => panic!("expected a function signature, got {other:?}"),
             };
@@ -3860,7 +3860,7 @@ mod tests {
             .resolve_instance_request(&InstanceResolutionRequest {
                 function,
                 origin: call.origin.clone(),
-                function_type,
+                function_type: *function_type,
                 substitutions,
                 evidence: call.evidence.clone(),
                 target: InstanceResolutionTarget::Root,
@@ -5817,7 +5817,7 @@ mod tests {
         assert!(record.name.ends_with("_dynamic"));
         let body = record.body.as_ref().unwrap();
         assert!(contains_type_parameter(&CheckedType::Function(
-            body.signature.clone()
+            Box::new(body.signature.clone())
         )));
         let callee = program
             .instances

@@ -3770,7 +3770,7 @@ impl NameResolver {
                             id,
                             ResolvedTrait {
                                 id,
-                                declaration: declaration.clone(),
+                                declaration: *declaration.clone(),
                                 parameters,
                                 functional_dependencies,
                                 methods,
@@ -5988,7 +5988,7 @@ impl NameResolver {
                 scope.insert(binding.name.clone(), symbol);
             }
             Pattern::At(at) => {
-                self.declare_quoted_pattern(&Pattern::Binding(at.binding.as_ref().clone()), scope);
+                self.declare_quoted_pattern(&Pattern::Binding(Box::new(at.binding.as_ref().clone())), scope);
                 self.declare_quoted_pattern(&at.pattern, scope);
             }
             Pattern::Product(product) => {
@@ -9417,14 +9417,14 @@ fn find_submodule<'a>(
     matches: impl Fn(&staple_syntax::Submodule) -> bool + Copy,
 ) -> Option<&'a staple_syntax::Submodule> {
     items.iter().find_map(|item| match item {
-        Item::Submodule(submodule) if matches(submodule) => Some(submodule),
+        Item::Submodule(submodule) if matches(submodule) => Some(&**submodule),
         Item::Modified(modified) => find_submodule(std::slice::from_ref(&modified.item), matches),
         _ => None,
     })
 }
 
 fn blanket_member_bindings(items: &[Item]) -> Vec<&staple_syntax::Binding> {
-    let mut bindings = Vec::new();
+    let mut bindings: Vec<&staple_syntax::Binding> = Vec::new();
     for item in items {
         match item {
             Item::Binding(binding) => bindings.push(binding),

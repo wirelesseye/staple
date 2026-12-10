@@ -787,12 +787,12 @@ impl Grammar {
         let item_start = self.position;
         if let Some((modifiers, visibility, expression)) = self.try_parse_macro_call_metadata()? {
             self.newline_terminates_expression = previous;
-            return Ok(Item::VisibilityMacroInvocation(VisibilityMacroInvocation {
+            return Ok(Item::VisibilityMacroInvocation(Box::new(VisibilityMacroInvocation {
                 syntax: self.syntax(item_start),
                 modifiers,
                 visibility,
                 expression,
-            }));
+            })));
         }
         let docs = self.leading_doc_comments(item_start);
         if !docs.is_empty() {
@@ -875,13 +875,13 @@ impl Grammar {
                 .map(Item::ExternBlock),
             Some(TokenKind::Macro) => self
                 .parse_macro_declaration(visibility, item_start)
-                .map(Item::MacroDeclaration),
+                .map(|node| Item::MacroDeclaration(Box::new(node))),
             Some(TokenKind::Trait) => self
                 .parse_trait_declaration(visibility, item_start)
-                .map(Item::TraitDeclaration),
+                .map(|node| Item::TraitDeclaration(Box::new(node))),
             Some(TokenKind::Impl) if visibility == Visibility::Private => self
                 .parse_trait_implementation(item_start)
-                .map(Item::TraitImplementation),
+                .map(|node| Item::TraitImplementation(Box::new(node))),
             Some(TokenKind::Impl) => Err(self.error("trait implementations cannot be public")),
             _ => self.parse_item_with_visibility(visibility, item_start),
         };
@@ -1731,18 +1731,18 @@ impl Grammar {
             }
             Some(TokenKind::Def) => self
                 .parse_binding(visibility, Some(start))
-                .map(Item::Binding),
+                .map(|node| Item::Binding(Box::new(node))),
             Some(TokenKind::Const) => self
                 .parse_binding(visibility, Some(start))
-                .map(Item::Binding),
-            Some(TokenKind::Mod) => self.parse_submodule(visibility, start).map(Item::Submodule),
+                .map(|node| Item::Binding(Box::new(node))),
+            Some(TokenKind::Mod) => self.parse_submodule(visibility, start).map(|node| Item::Submodule(Box::new(node))),
             Some(TokenKind::Companion) if visibility == Visibility::Private => {
-                self.parse_companion(start).map(Item::Submodule)
+                self.parse_companion(start).map(|node| Item::Submodule(Box::new(node)))
             }
             Some(TokenKind::Companion) => Err(self.error("companion blocks cannot be public")),
             Some(TokenKind::Type) => self
                 .parse_type_declaration(visibility, start)
-                .map(Item::TypeDeclaration),
+                .map(|node| Item::TypeDeclaration(Box::new(node))),
             Some(TokenKind::Use) => self
                 .parse_use_declaration(visibility, start)
                 .map(Item::UseDeclaration),
@@ -1764,11 +1764,11 @@ impl Grammar {
                 }
                 if self.eat(TokenKind::Equals) {
                     let value = self.parse_expression()?;
-                    Ok(Item::Assignment(Assignment {
+                    Ok(Item::Assignment(Box::new(Assignment {
                         syntax: self.syntax(start),
                         target,
                         value,
-                    }))
+                    })))
                 } else {
                     Ok(Item::Expression(target))
                 }
@@ -1783,10 +1783,10 @@ impl Grammar {
             return Err(self.error("expected expression after `return`"));
         }
         let value = self.parse_expression()?;
-        Ok(Item::Return(ReturnItem {
+        Ok(Item::Return(Box::new(ReturnItem {
             syntax: self.syntax(start),
             value,
-        }))
+        })))
     }
 
     fn parse_break_item(&mut self, start: Option<usize>) -> Result<Item, ParseError> {
@@ -1801,10 +1801,10 @@ impl Grammar {
         } else {
             Some(self.parse_expression()?)
         };
-        Ok(Item::Break(BreakItem {
+        Ok(Item::Break(Box::new(BreakItem {
             syntax: self.syntax(start),
             value,
-        }))
+        })))
     }
 
     fn parse_continue_item(&mut self, start: Option<usize>) -> Result<Item, ParseError> {
@@ -1833,7 +1833,7 @@ impl Grammar {
         self.expect(TokenKind::Let, "expected `let`")?;
         if self.at(TokenKind::Signal) {
             self.position = checkpoint;
-            return self.parse_binding(visibility, start).map(Item::Binding);
+            return self.parse_binding(visibility, start).map(|node| Item::Binding(Box::new(node)));
         }
         if self.at(TokenKind::Bang) {
             return Err(self.error("`let!` was removed; use `match`, or `Try.unwrap`/`Try.expect`"));
@@ -1856,18 +1856,18 @@ impl Grammar {
                 "expected `=` after destructuring pattern",
             )?;
             let value = self.parse_expression()?;
-            return Ok(Item::PatternBinding(PatternBinding {
+            return Ok(Item::PatternBinding(Box::new(PatternBinding {
                 syntax: self.syntax(pattern_start),
                 kind: refutable_kind.unwrap_or(PatternBindingKind::Irrefutable),
                 pattern,
                 value,
-            }));
+            })));
         }
         if refutable_kind.is_some() {
             return Err(self.error("`let ?` requires a destructuring pattern"));
         }
         self.position = checkpoint;
-        self.parse_binding(visibility, start).map(Item::Binding)
+        self.parse_binding(visibility, start).map(|node| Item::Binding(Box::new(node)))
     }
 
     /// Parses a namespace, glob, selected, or renamed `use` declaration.
@@ -2761,10 +2761,10 @@ impl Grammar {
                     syntax: self.syntax(start).implied(),
                 })
             };
-            Pattern::Wildcard(WildcardPattern {
+            Pattern::Wildcard(Box::new(WildcardPattern {
                 syntax: self.syntax(start),
                 ty,
-            })
+            }))
         } else if self.peek() == Some(TokenKind::String) {
             let literal = self.bump_token().expect("peeked string").text;
             Pattern::StringLiteral(crate::StringLiteralPattern {
@@ -2789,7 +2789,7 @@ impl Grammar {
             let nested = Box::new(self.parse_pattern()?);
             pattern = Pattern::At(crate::AtPattern {
                 syntax: self.syntax(start),
-                binding: Box::new(binding),
+                binding: Box::new(*binding),
                 pattern: nested,
             });
         }
@@ -2801,7 +2801,7 @@ impl Grammar {
         if elements.len() == 1 {
             elements.remove(0)
         } else {
-            Pattern::Product(ProductPattern {
+            Pattern::Product(Box::new(ProductPattern {
                 slotted: false,
                 syntax,
                 elements,
@@ -2809,7 +2809,7 @@ impl Grammar {
                 mutable: false,
                 moved: false,
                 annotation: None,
-            })
+            }))
         }
     }
 
@@ -2930,7 +2930,7 @@ impl Grammar {
             }
             self.bump_token();
             let annotation = Some(self.parse_type()?);
-            return Ok(Pattern::Product(ProductPattern {
+            return Ok(Pattern::Product(Box::new(ProductPattern {
                 slotted,
                 syntax: self.syntax(start),
                 elements,
@@ -2938,7 +2938,7 @@ impl Grammar {
                 mutable,
                 moved,
                 annotation,
-            }));
+            })));
         }
         if slotted && (mutable || moved) {
             return Err(self.error("mark individual slots of a slotted parameter"));
@@ -2959,7 +2959,7 @@ impl Grammar {
                 "a whole move parameter cannot also mark individual product elements `move`",
             ));
         }
-        Ok(Pattern::Product(ProductPattern {
+        Ok(Pattern::Product(Box::new(ProductPattern {
             slotted,
             syntax: self.syntax(start),
             elements,
@@ -2967,7 +2967,7 @@ impl Grammar {
             mutable,
             moved,
             annotation: None,
-        }))
+        })))
     }
 
     fn parse_named_pattern(&mut self) -> Result<Pattern, ParseError> {
@@ -3002,7 +3002,7 @@ impl Grammar {
                 )
             );
         if namespace.is_some() && !adjacent_argument {
-            let argument = Box::new(Pattern::Product(ProductPattern {
+            let argument = Box::new(Pattern::Product(Box::new(ProductPattern {
                 slotted: false,
                 syntax: self.syntax(start).implied(),
                 elements: Vec::new(),
@@ -3010,29 +3010,29 @@ impl Grammar {
                 mutable: false,
                 moved: false,
                 annotation: None,
-            }));
-            return Ok(Pattern::Nominal(NominalPattern {
+            })));
+            return Ok(Pattern::Nominal(Box::new(NominalPattern {
                 syntax: self.syntax(start),
                 namespace,
                 name,
                 moved,
                 argument,
                 annotation: None,
-            }));
+            })));
         }
         if adjacent_argument {
             if mutable {
                 return Err(self.error("`mut` can only modify a binding pattern"));
             }
             let argument = Box::new(self.parse_pattern()?);
-            return Ok(Pattern::Nominal(NominalPattern {
+            return Ok(Pattern::Nominal(Box::new(NominalPattern {
                 syntax: self.syntax(start),
                 namespace,
                 name,
                 moved,
                 argument,
                 annotation: None,
-            }));
+            })));
         }
         let ty = if self.eat(TokenKind::Colon) {
             self.parse_type()?
@@ -3041,14 +3041,14 @@ impl Grammar {
                 syntax: self.syntax(start).implied(),
             })
         };
-        Ok(Pattern::Binding(BindingPattern {
+        Ok(Pattern::Binding(Box::new(BindingPattern {
             syntax: self.syntax(start),
             mutable,
             moved,
             name,
             resolution_name: None,
             ty,
-        }))
+        })))
     }
 
     /// Parses a type, treating function arrows as right-associative.
@@ -3061,11 +3061,11 @@ impl Grammar {
             let (parameters, clause) = self.parse_bracketed_generics()?;
             let generics = clause.into_generics(self.annotation_syntax(start, 1), parameters);
             let body = self.parse_non_juxtaposed_function_type(self.position)?;
-            Ok(Type::Forall(crate::ForallType {
+            Ok(Type::Forall(Box::new(crate::ForallType {
                 syntax: self.annotation_syntax(start, 2),
                 generics,
                 body: Box::new(body),
-            }))
+            })))
         } else {
             self.parse_non_juxtaposed_function_type(start)
         }
@@ -3121,14 +3121,14 @@ impl Grammar {
                 EffectSet::empty()
             };
             let result = self.parse_type()?;
-            Ok(Type::Function(FunctionType {
+            Ok(Type::Function(Box::new(FunctionType {
                 syntax: self.syntax(start),
                 parameter: Box::new(parameter),
                 mutable_marker,
                 moved_marker,
                 effects: resources,
                 result: Box::new(result),
-            }))
+            })))
         } else {
             if whole_mutable || contains_mutable_type_element(&parameter) {
                 return Err(self.error("`mut` is only allowed on a function parameter type"));
@@ -3276,11 +3276,11 @@ impl Grammar {
         let mut ty = self.parse_type_atom()?;
         while self.at(TokenKind::LBrace) && !self.has_trivia_before_next_token() {
             let effects = self.parse_effect_set(false)?;
-            ty = Type::EffectApplication(crate::EffectApplication {
+            ty = Type::EffectApplication(Box::new(crate::EffectApplication {
                 syntax: self.syntax(start),
                 callee: Box::new(ty),
                 effects,
-            });
+            }));
         }
         while self.at_operator("<") && !self.has_trivia_before_next_token() {
             let open = self.next_non_trivia(self.position);
@@ -3626,12 +3626,12 @@ impl Grammar {
             if !is_pipe_method_stage(&stage) {
                 return Err(self.error("expected a companion or trait method stage after `|>`"));
             }
-            receiver = Expression::Pipe(PipeExpression {
+            receiver = Expression::Pipe(Box::new(PipeExpression {
                 syntax: self.syntax(start),
                 operator_syntax,
                 receiver: Box::new(receiver),
                 stage: Box::new(stage),
-            });
+            }));
             receiver = self.parse_try_suffixes(receiver, start)?;
         }
         Ok(receiver)
@@ -3650,13 +3650,13 @@ impl Grammar {
             }
             let operator_syntax = self.syntax(operator_start);
             let right = self.parse_and_expression()?;
-            expression = Expression::Binary(BinaryExpression {
+            expression = Expression::Binary(Box::new(BinaryExpression {
                 syntax: self.syntax(start),
                 operator_syntax,
                 operator: BinaryOperator::Or,
                 left: Box::new(expression),
                 right: Box::new(right),
-            });
+            }));
         }
         Ok(expression)
     }
@@ -3675,13 +3675,13 @@ impl Grammar {
             }
             let operator_syntax = self.syntax(operator_start);
             let right = self.parse_range_expression()?;
-            expression = Expression::Binary(BinaryExpression {
+            expression = Expression::Binary(Box::new(BinaryExpression {
                 syntax: self.syntax(start),
                 operator_syntax,
                 operator: BinaryOperator::And,
                 left: Box::new(expression),
                 right: Box::new(right),
-            });
+            }));
         }
         Ok(expression)
     }
@@ -3707,13 +3707,13 @@ impl Grammar {
         };
         let operator_syntax = self.syntax(operator_start);
         let right = self.parse_comparison_expression()?;
-        let expression = Expression::Binary(BinaryExpression {
+        let expression = Expression::Binary(Box::new(BinaryExpression {
             syntax: self.syntax(start),
             operator_syntax,
             operator,
             left: Box::new(left),
             right: Box::new(right),
-        });
+        }));
         if !(self.newline_terminates_expression && self.has_newline_before_next_token())
             && (self.at_operator("..=") || self.at_operator(".."))
         {
@@ -3737,13 +3737,13 @@ impl Grammar {
         };
         let operator_syntax = self.syntax(operator_start);
         let right = self.parse_additive_expression()?;
-        let expression = Expression::Binary(BinaryExpression {
+        let expression = Expression::Binary(Box::new(BinaryExpression {
             syntax: self.syntax(start),
             operator_syntax,
             operator,
             left: Box::new(left),
             right: Box::new(right),
-        });
+        }));
         if !(self.newline_terminates_expression && self.has_newline_before_next_token())
             && self.at_comparison_operator()
         {
@@ -3775,13 +3775,13 @@ impl Grammar {
             };
             let operator_syntax = self.syntax(operator_start);
             let right = self.parse_multiplicative_expression()?;
-            expression = Expression::Binary(BinaryExpression {
+            expression = Expression::Binary(Box::new(BinaryExpression {
                 syntax: self.syntax(start),
                 operator_syntax,
                 operator,
                 left: Box::new(expression),
                 right: Box::new(right),
-            });
+            }));
         }
         Ok(expression)
     }
@@ -3809,13 +3809,13 @@ impl Grammar {
             };
             let operator_syntax = self.syntax(operator_start);
             let right = self.parse_conversion_expression()?;
-            expression = Expression::Binary(BinaryExpression {
+            expression = Expression::Binary(Box::new(BinaryExpression {
                 syntax: self.syntax(start),
                 operator_syntax,
                 operator,
                 left: Box::new(expression),
                 right: Box::new(right),
-            });
+            }));
         }
         Ok(expression)
     }
@@ -3874,12 +3874,12 @@ impl Grammar {
         };
         let operator_syntax = self.syntax(start);
         let operand = self.parse_unary_expression()?;
-        Ok(Expression::Unary(UnaryExpression {
+        Ok(Expression::Unary(Box::new(UnaryExpression {
             syntax: self.syntax(start),
             operator_syntax,
             operator,
             operand: Box::new(operand),
-        }))
+        })))
     }
 
     fn eat_comparison_operator(&mut self) -> Option<BinaryOperator> {
@@ -3919,11 +3919,11 @@ impl Grammar {
             let operator_start = self.position;
             self.eat_operator("?");
             let operator_syntax = self.syntax(operator_start);
-            expression = Expression::Try(TryExpression {
+            expression = Expression::Try(Box::new(TryExpression {
                 syntax: self.syntax(start),
                 operator_syntax,
                 operand: Box::new(expression),
-            });
+            }));
             expression = self.parse_access_suffixes(expression, start)?;
             if self.starts_atom() {
                 return Err(self.error("`?` ends a call; parenthesize it to apply the result"));
@@ -4211,7 +4211,7 @@ impl Grammar {
     /// Parses a primary expression without call, access, or binary operators.
     fn parse_atom(&mut self) -> Result<Expression, ParseError> {
         if let Some(path) = self.quote_expression_start() {
-            return self.parse_quote_expression(path).map(Expression::Quote);
+            return self.parse_quote_expression(path).map(|node| Expression::Quote(Box::new(node)));
         }
         if self.at(TokenKind::Resource) && self.is_resource_expression_start() {
             return self
@@ -4224,11 +4224,11 @@ impl Grammar {
                 .map(|value| Expression::With(Box::new(value)));
         }
         if self.is_coro_expression_start() {
-            return self.parse_coro_expression().map(Expression::Coro);
+            return self.parse_coro_expression().map(|node| Expression::Coro(Box::new(node)));
         }
         match self.peek() {
             Some(TokenKind::Match) => self.parse_match_expression().map(Expression::Match),
-            Some(TokenKind::Loop) => self.parse_loop_expression().map(Expression::Loop),
+            Some(TokenKind::Loop) => self.parse_loop_expression().map(|node| Expression::Loop(Box::new(node))),
             Some(TokenKind::Pub) => {
                 let start = self.position;
                 self.expect(TokenKind::Pub, "expected `pub`")?;

@@ -2,17 +2,26 @@ use super::{ProductType, SpliceExpression, Syntax, Type, TypeElement};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pattern {
-    Binding(BindingPattern),
+    Binding(Box<BindingPattern>),
     At(AtPattern),
-    Wildcard(WildcardPattern),
+    Wildcard(Box<WildcardPattern>),
     StringLiteral(StringLiteralPattern),
     CharLiteral(CharLiteralPattern),
-    Product(ProductPattern),
-    Nominal(NominalPattern),
+    Product(Box<ProductPattern>),
+    Nominal(Box<NominalPattern>),
     Splice(SpliceExpression),
 }
 
 impl Pattern {
+    /// The type written on a binding or a wildcard, and the pattern's syntax.
+    pub fn binding_type(&self) -> Option<(&Syntax, &Type)> {
+        match self {
+            Self::Binding(pattern) => Some((&pattern.syntax, &pattern.ty)),
+            Self::Wildcard(pattern) => Some((&pattern.syntax, &pattern.ty)),
+            _ => None,
+        }
+    }
+
     pub fn syntax(&self) -> &Syntax {
         match self {
             Self::Binding(pattern) => &pattern.syntax,

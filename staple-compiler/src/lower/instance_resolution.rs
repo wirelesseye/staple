@@ -2742,10 +2742,10 @@ impl LoweredProgram {
             function: request.function,
             origin: request.origin.clone(),
             function_type: match substitute_type(
-                CheckedType::Function(request.function_type.clone()),
+                CheckedType::Function(Box::new(request.function_type.clone())),
                 &renaming,
             ) {
-                CheckedType::Function(ty) => ty,
+                CheckedType::Function(ty) => *ty,
                 _ => unreachable!(),
             },
             substitutions: request.substitutions.clone(),
@@ -4151,11 +4151,11 @@ impl LoweredProgram {
         builder.add_site(substitutions, &enclosing_map);
         let pre_resolved = builder.resolve()?;
         let map = pre_resolved.substitution_map();
-        let actual = substitute_type(CheckedType::Function(function_type.clone()), &map);
+        let actual = substitute_type(CheckedType::Function(Box::new(function_type.clone())), &map);
         let mut inferred = HashMap::new();
         // Implementation members may have rest products in their signatures.
         if !infer_type_parameters_with_packs(
-            &CheckedType::Function(signature.clone()),
+            &CheckedType::Function(Box::new(signature.clone())),
             &actual,
             &mut inferred,
         ) {
@@ -4163,8 +4163,8 @@ impl LoweredProgram {
                 origin.span.clone(),
                 format!(
                     "checked callable type `{}` does not match the template signature `{}` for function {}",
-                    CheckedType::Function(function_type.clone()),
-                    CheckedType::Function(signature.clone()),
+                    CheckedType::Function(Box::new(function_type.clone())),
+                    CheckedType::Function(Box::new(signature.clone())),
                     function.0
                 ),
             ));
@@ -4364,7 +4364,7 @@ mod tests {
         let function = function_id(&program, "body_only");
         assert!(
             !contains_type_parameter(&CheckedType::Function(
-                program.functions.get(function).unwrap().signature.clone()
+                Box::new(program.functions.get(function).unwrap().signature.clone())
             )),
             "the body-only fixture must keep its signature concrete"
         );
@@ -4386,7 +4386,7 @@ mod tests {
         for (_, _, function) in program.functions.iter() {
             let relevant = program.relevant_parameters(function.semantic_id);
             if !relevant.is_empty()
-                && !contains_type_parameter(&CheckedType::Function(function.signature.clone()))
+                && !contains_type_parameter(&CheckedType::Function(Box::new(function.signature.clone())))
                 && !function.captures.is_empty()
             {
                 found_capture_only = true;
@@ -6343,8 +6343,8 @@ mod tests {
                 .expect("checked template signature");
             let mut checked_decision = HashMap::new();
             let unifies = infer_type_parameters(
-                &CheckedType::Function(template.clone()),
-                &CheckedType::Function(call.function_type.clone()),
+                &CheckedType::Function(Box::new(template.clone())),
+                &CheckedType::Function(Box::new(call.function_type.clone())),
                 &mut checked_decision,
             );
             assert!(unifies, "the emitter path infers `{name}` substitutions");

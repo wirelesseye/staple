@@ -361,7 +361,7 @@ pub(crate) fn module_constants(
             item = &modified.item;
         }
         match item {
-            Item::Binding(binding) if binding.kind == staple_syntax::BindingKind::Const => Some(binding),
+            Item::Binding(binding) if binding.kind == staple_syntax::BindingKind::Const => Some(&**binding),
             _ => None,
         }
     })

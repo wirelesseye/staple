@@ -569,7 +569,7 @@ pub(crate) struct LoweredExpression {
     pub origin: Origin,
     pub value_type: CheckedType,
     pub effects: CheckedEffectSet,
-    pub coercion: Option<CheckedCoercion>,
+    pub coercion: Option<Box<CheckedCoercion>>,
     /// The recursive plan emitted for
     /// `coercion`. `None` exactly when `coercion` is `None`; a template whose
     /// types still contain declared parameters leaves the plan absent, and
@@ -715,7 +715,7 @@ impl LoweredCoercionPlan {
             .collect();
         let _ = infer_type_parameters_with_schemes(
             &CheckedType::Function(body.clone()),
-            &CheckedType::Function(target.clone()),
+            &CheckedType::Function(Box::new(target.clone())),
             &mut inferred,
         );
         // The adapter converts concrete function values reaching the quantified
@@ -1092,14 +1092,14 @@ pub(crate) enum LoweredExpressionKind {
     /// A structural representation, product, slice, or scalar access.
     Access(LoweredAccess),
     Product(LoweredProduct),
-    RepeatedProduct(LoweredRepeatedProduct),
+    RepeatedProduct(Box<LoweredRepeatedProduct>),
     /// `Type :: value`: a transparent wrapper. The parent expression
     /// header remains authoritative for the checked coercion.
     TypeAscription(LoweredTypeAscription),
-    Logical(LoweredLogical),
-    Loop(LoweredLoop),
-    Match(LoweredMatch),
-    Index(LoweredIndex),
+    Logical(Box<LoweredLogical>),
+    Loop(Box<LoweredLoop>),
+    Match(Box<LoweredMatch>),
+    Index(Box<LoweredIndex>),
     StringTemplate(LoweredStringTemplate),
     /// An owned call with its explicit target and argument plan.
     Call(LoweredCallId),
@@ -4457,7 +4457,7 @@ impl LoweredProgram {
             })?;
             return Ok((
                 *block,
-                expression.coercion.clone(),
+                expression.coercion.as_deref().cloned(),
                 expression.coercion_plan.clone(),
                 expression.moved_symbols.clone(),
             ));
@@ -5138,7 +5138,7 @@ impl LoweredProgram {
                 let callable =
                     self.lower_expression(module, owner, ExpressionContext::Primary, argument)?;
                 let function_type = match module.type_of_expression(argument.syntax().id) {
-                    Some(CheckedType::Function(function_type)) => function_type.clone(),
+                    Some(CheckedType::Function(function_type)) => *function_type.clone(),
                     _ => {
                         return Err(Diagnostic::new(span, "callback has no function type"));
                     }
@@ -5834,7 +5834,7 @@ impl LoweredProgram {
                 literal: literal.literal.clone(),
             },
             Pattern::At(at) => {
-                let binding_pattern = Pattern::Binding(at.binding.as_ref().clone());
+                let binding_pattern = Pattern::Binding(Box::new(at.binding.as_ref().clone()));
                 let binding_subject =
                     self.concrete_syntax_subject(&child_subject_type(0, &binding_pattern));
                 let binding = self.lower_pattern(module, &binding_pattern, &binding_subject)?;
@@ -6033,7 +6033,7 @@ impl LoweredProgram {
             },
             value_type,
             effects,
-            coercion,
+            coercion: coercion.map(Box::new),
             coercion_plan,
             instantiation_substitutions,
             moved_symbols,
@@ -6066,16 +6066,16 @@ impl LoweredProgram {
             }
             (OrdinaryExpressionFamily::Match, Expression::Match(match_)) => self
                 .lower_match(module, owner, context, match_)
-                .map(LoweredExpressionKind::Match),
+                .map(|value| LoweredExpressionKind::Match(Box::new(value))),
             (OrdinaryExpressionFamily::Loop, Expression::Loop(loop_)) => self
                 .lower_loop(module, owner, context, loop_)
-                .map(LoweredExpressionKind::Loop),
+                .map(|value| LoweredExpressionKind::Loop(Box::new(value))),
             (OrdinaryExpressionFamily::Product, Expression::Product(product)) => self
                 .lower_product(module, owner, context, product)
                 .map(LoweredExpressionKind::Product),
             (OrdinaryExpressionFamily::RepeatedProduct, Expression::RepeatedProduct(repeated)) => {
                 self.lower_repeated_product(module, owner, context, repeated)
-                    .map(LoweredExpressionKind::RepeatedProduct)
+                    .map(|value| LoweredExpressionKind::RepeatedProduct(Box::new(value)))
             }
             (OrdinaryExpressionFamily::Access, Expression::Access(access)) => {
                 self.lower_access(module, owner, context, access)
@@ -6140,10 +6140,10 @@ impl LoweredProgram {
                 .map(LoweredExpressionKind::CString),
             (OrdinaryExpressionFamily::Index, Expression::Index(index)) => self
                 .lower_index(module, owner, context, index)
-                .map(LoweredExpressionKind::Index),
+                .map(|value| LoweredExpressionKind::Index(Box::new(value))),
             (OrdinaryExpressionFamily::Logical, Expression::Logical(logical)) => self
                 .lower_logical(module, owner, context, logical)
-                .map(LoweredExpressionKind::Logical),
+                .map(|value| LoweredExpressionKind::Logical(Box::new(value))),
             (OrdinaryExpressionFamily::StringTemplate, Expression::StringTemplate(template)) => {
                 self.lower_string_template(module, owner, context, template)
                     .map(LoweredExpressionKind::StringTemplate)
@@ -7514,7 +7514,7 @@ impl LoweredProgram {
         module
             .type_of_function(function)
             .is_some_and(|function_type| {
-                contains_type_parameter(&CheckedType::Function(function_type.clone()))
+                contains_type_parameter(&CheckedType::Function(Box::new(function_type.clone())))
             })
             || self
                 .functions
@@ -7678,7 +7678,7 @@ impl LoweredProgram {
                     )
                 })?;
                 let function_type = checked_function_type
-                    .or_else(|| symbol_function_type(module, symbol))
+                    .or_else(|| symbol_function_type(module, symbol).map(Box::new))
                     .ok_or_else(|| {
                         Diagnostic::new(
                             origin.span.clone(),
@@ -7702,7 +7702,7 @@ impl LoweredProgram {
                     internal_invariant(origin.span.clone(), "extern values are symbol-selected")
                 })?;
                 let function_type = checked_function_type
-                    .or_else(|| symbol_function_type(module, symbol))
+                    .or_else(|| symbol_function_type(module, symbol).map(Box::new))
                     .ok_or_else(|| {
                         Diagnostic::new(
                             origin.span.clone(),
@@ -7751,7 +7751,7 @@ impl LoweredProgram {
                         format!("function {} has no checked type", function.0),
                     )
                 })?;
-                let function_type = checked_function_type.unwrap_or_else(|| template.clone());
+                let function_type = checked_function_type.unwrap_or_else(|| Box::new(template.clone()));
                 substitutions = call_substitutions(&template, &function_type);
                 let tracked = route != CallableValueRoute::AnonymousFunction
                     && resolved.is_track_caller(function);
@@ -7815,7 +7815,7 @@ impl LoweredProgram {
             scheme,
             origin,
             target,
-            function_type,
+            function_type: *function_type,
             adapter,
             closure,
             substitutions,
@@ -8420,12 +8420,12 @@ impl LoweredProgram {
             CallRoute::Indirect => {
                 let callee = self.lower_expression(module, owner, context, &call.callee)?;
                 let function_type = match module.type_of_expression(callee_syntax) {
-                    Some(CheckedType::Function(function_type)) => function_type.clone(),
+                    Some(CheckedType::Function(function_type)) => *function_type.clone(),
                     _ => self
                         .expressions
                         .get(callee)
                         .and_then(|expression| match &expression.value_type {
-                            CheckedType::Function(function_type) => Some(function_type.clone()),
+                            CheckedType::Function(function_type) => Some(*function_type.clone()),
                             _ => None,
                         })
                         .ok_or_else(|| {
@@ -8498,7 +8498,7 @@ impl LoweredProgram {
                             .get(dispatch.method)
                             .expect("member metadata");
                         let map = member_substitution_map(member, &dispatch.member_arguments, None);
-                        match crate::substitute_type(CheckedType::Function(function), &map) {
+                        match crate::substitute_type(CheckedType::Function(Box::new(function)), &map) {
                             CheckedType::Function(function) => function,
                             _ => unreachable!("function substitution"),
                         }
@@ -8573,7 +8573,7 @@ impl LoweredProgram {
                     ));
                 }
                 evidence = Some(recipe);
-                (target, None, function_type)
+                (target, None, *function_type)
             }
             _ => {
                 return Err(internal_invariant(
@@ -8934,7 +8934,7 @@ impl LoweredProgram {
             substitutions: scheme
                 .as_ref()
                 .and_then(|scheme| match scheme.body.as_ref() {
-                    CheckedType::Function(function) => Some(function.clone()),
+                    CheckedType::Function(function) => Some(*function.clone()),
                     _ => None,
                 })
                 .or_else(|| symbol.and_then(|symbol| symbol_function_type(module, symbol)))
@@ -15262,7 +15262,7 @@ fn symbol_function_type(module: &TypedModule, symbol: SymbolId) -> Option<Checke
         .cloned()
         .or_else(|| module.declared_type_of_symbol(symbol))
     {
-        Some(CheckedType::Function(function_type)) => Some(function_type),
+        Some(CheckedType::Function(function_type)) => Some(*function_type),
         _ => None,
     }
 }
@@ -15360,7 +15360,7 @@ fn checked_call_function_type(
     let mut function_type = if let Some(CheckedType::Function(function_type)) =
         module.type_of_expression(call.callee.syntax().id)
     {
-        function_type.clone()
+        *function_type.clone()
     } else if let Some(symbol) = module.symbol_for(call.callee.syntax().id)
         && let Some(function_type) = symbol_function_type(module, symbol)
     {
@@ -15506,14 +15506,14 @@ fn refine_nested_substitutions(
         return;
     }
     let map = inferred.clone();
-    let expanded = crate::substitute_type(CheckedType::Function(template.clone()), &map);
+    let expanded = crate::substitute_type(CheckedType::Function(Box::new(template.clone())), &map);
     let CheckedType::Function(expanded) = expanded else {
         return;
     };
     let mut nested = HashMap::new();
     let _ = infer_type_parameters_with_schemes(
         &CheckedType::Function(expanded),
-        &CheckedType::Function(actual.clone()),
+        &CheckedType::Function(Box::new(actual.clone())),
         &mut nested,
     );
     if nested.is_empty() {
@@ -15536,8 +15536,8 @@ fn polymorphic_call_substitutions(
         .unwrap_or_default();
     refine_nested_substitutions(template, actual, &mut inferred);
     let _ = infer_type_parameters_with_schemes(
-        &CheckedType::Function(template.clone()),
-        &CheckedType::Function(actual.clone()),
+        &CheckedType::Function(Box::new(template.clone())),
+        &CheckedType::Function(Box::new(actual.clone())),
         &mut inferred,
     );
     // Lowering re-infers the instantiation instead of reading the checker's,
@@ -15552,13 +15552,13 @@ fn polymorphic_call_substitutions(
                 .map(|(parameter, value)| (*parameter, value.clone()))
                 .collect::<HashMap<_, _>>();
             types_equivalent(
-                &crate::substitute_type(CheckedType::Function(template.clone()), &map),
-                &CheckedType::Function(actual.clone()),
+                &crate::substitute_type(CheckedType::Function(Box::new(template.clone())), &map),
+                &CheckedType::Function(Box::new(actual.clone())),
             )
         },
         "re-inferred instantiation disagrees with the checked call type: `{}` against `{}`",
-        CheckedType::Function(template.clone()),
-        CheckedType::Function(actual.clone()),
+        CheckedType::Function(Box::new(template.clone())),
+        CheckedType::Function(Box::new(actual.clone())),
     );
     substitutions_from_map(inferred)
 }
@@ -15579,8 +15579,8 @@ fn call_substitutions(
 ) -> CallSubstitutions {
     let mut inferred = HashMap::new();
     let _ = infer_type_parameters_with_schemes(
-        &CheckedType::Function(template.clone()),
-        &CheckedType::Function(actual.clone()),
+        &CheckedType::Function(Box::new(template.clone())),
+        &CheckedType::Function(Box::new(actual.clone())),
         &mut inferred,
     );
     substitutions_from_map(inferred)
@@ -15954,7 +15954,7 @@ impl<'a> SourceCoverage<'a> {
             }
             Pattern::Nominal(nominal) => self.visit_pattern(&nominal.argument),
             Pattern::At(at) => {
-                self.visit_pattern(&Pattern::Binding(at.binding.as_ref().clone()));
+                self.visit_pattern(&Pattern::Binding(Box::new(at.binding.as_ref().clone())));
                 self.visit_pattern(&at.pattern);
             }
             _ => {}
@@ -19707,10 +19707,10 @@ mod tests {
     }
 
     fn wildcard_pattern() -> Pattern {
-        Pattern::Wildcard(staple_syntax::WildcardPattern {
+        Pattern::Wildcard(Box::new(staple_syntax::WildcardPattern {
             syntax: compiler_syntax(),
             ty: Type::Inferred(staple_syntax::InferredType::new()),
-        })
+        }))
     }
 
     fn name_expression(name: &str) -> Expression {
@@ -19775,17 +19775,17 @@ mod tests {
         ));
         expressions.push((
             "Loop",
-            Expression::Loop(LoopExpression {
+            Expression::Loop(Box::new(LoopExpression {
                 syntax: syntax.clone(),
                 body: empty_block(),
-            }),
+            })),
         ));
         expressions.push((
             "Coro",
-            Expression::Coro(CoroExpression {
+            Expression::Coro(Box::new(CoroExpression {
                 syntax: syntax.clone(),
                 body: empty_block(),
-            }),
+            })),
         ));
         expressions.push((
             "Await",
@@ -19862,32 +19862,32 @@ mod tests {
         ));
         expressions.push((
             "Unary",
-            Expression::Unary(UnaryExpression {
+            Expression::Unary(Box::new(UnaryExpression {
                 syntax: syntax.clone(),
                 operator_syntax: syntax.clone(),
                 operator: UnaryOperator::Negate,
                 operand: Box::new(name_expression("value")),
-            }),
+            })),
         ));
         expressions.push((
             "Binary",
-            Expression::Binary(BinaryExpression {
+            Expression::Binary(Box::new(BinaryExpression {
                 syntax: syntax.clone(),
                 operator_syntax: syntax.clone(),
                 operator: BinaryOperator::Add,
                 left: Box::new(name_expression("value")),
                 right: Box::new(name_expression("value")),
-            }),
+            })),
         ));
         expressions.push((
             "Logical",
-            Expression::Logical(LogicalExpression {
+            Expression::Logical(Box::new(LogicalExpression {
                 syntax: syntax.clone(),
                 operator: LogicalOperator::And,
                 left: Box::new(name_expression("value")),
                 right: Box::new(name_expression("value")),
                 bool_type: inferred_type(),
-            }),
+            })),
         ));
         expressions.push((
             "SyntaxArgument",
@@ -19904,13 +19904,13 @@ mod tests {
         ));
         expressions.push((
             "Quote",
-            Expression::Quote(QuoteExpression {
+            Expression::Quote(Box::new(QuoteExpression {
                 syntax: syntax.clone(),
                 kind: QuoteKind::Quote,
                 path: Vec::new(),
                 contents: syntax.clone(),
                 template: QuoteTemplate::Raw,
-            }),
+            })),
         ));
         expressions.push((
             "Splice",
@@ -21863,7 +21863,7 @@ mod tests {
                         .expect("checked function template");
                     assert!(
                         template == &call.function_type
-                            || contains_type_parameter(&CheckedType::Function(template.clone()))
+                            || contains_type_parameter(&CheckedType::Function(Box::new(template.clone())))
                     );
                 }
                 LoweredCallableTarget::IndirectClosure { callee } => {
@@ -21871,7 +21871,7 @@ mod tests {
                         program.expressions.get(*callee).expect("lowered callee");
                     assert_eq!(
                         module.type_of_expression(callee_expression.key.syntax),
-                        Some(&CheckedType::Function(call.function_type.clone()))
+                        Some(&CheckedType::Function(Box::new(call.function_type.clone())))
                     );
                 }
                 LoweredCallableTarget::ExternalFunction { symbol } => {
@@ -24181,7 +24181,7 @@ mod tests {
                 None => assert_eq!(expression.effects, CheckedEffectSet::default()),
             }
             assert_eq!(
-                expression.coercion.as_ref(),
+                expression.coercion.as_deref(),
                 module.coercion_for(syntax),
                 "expression coercion for syntax {} should match the checker",
                 syntax.0
@@ -25572,7 +25572,7 @@ mod tests {
                 .iter()
                 .any(|(_, value)| value.scheme.is_none()
                     && !contains_type_parameter(&CheckedType::Function(
-                        value.function_type.clone()
+                        Box::new(value.function_type.clone())
                     )))
         );
         let diagnostics = program.build_specialization_worklist();

@@ -349,7 +349,7 @@ fn collect_pattern_bindings(module: &TypedModule, pattern: &Pattern, out: &mut V
             }
         }
         Pattern::At(at) => {
-            collect_pattern_bindings(module, &Pattern::Binding(at.binding.as_ref().clone()), out);
+            collect_pattern_bindings(module, &Pattern::Binding(Box::new(at.binding.as_ref().clone())), out);
             collect_pattern_bindings(module, &at.pattern, out);
         }
         Pattern::Product(product) => {

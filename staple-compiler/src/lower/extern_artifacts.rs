@@ -123,7 +123,7 @@ fn check_symbol_type(
     origin: &Origin,
 ) -> Result<(), Vec<Diagnostic>> {
     let matches = match &symbol.value_type {
-        CheckedType::Function(function_type) => function_type == &plan.callable_type,
+        CheckedType::Function(function_type) => **function_type == plan.callable_type,
         _ => false,
     };
     if matches {

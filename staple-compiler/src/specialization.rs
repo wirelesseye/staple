@@ -386,7 +386,7 @@ impl CanonicalType {
                     let marker = CheckedFunctionType {
                         parameter: Box::new(CheckedType::Never),
                         result: Box::new(CheckedType::Never),
-                        ..function.clone()
+                        ..*function.clone()
                     };
                     CanonicalType::Function(Box::new(CanonicalFunctionType::convert(
                         &marker, origin, runtime, binders,
@@ -893,7 +893,7 @@ impl ConstructorAdapterKey {
         callable_type: &CheckedFunctionType,
         origin: &Origin,
     ) -> Result<Self, Diagnostic> {
-        if !crate::contains_type_parameter(&CheckedType::Function(callable_type.clone())) {
+        if !crate::contains_type_parameter(&CheckedType::Function(Box::new(callable_type.clone()))) {
             return Self::new(symbol, type_id, adapter, callable_type, origin);
         }
         Ok(Self {
@@ -1531,14 +1531,14 @@ mod tests {
                 trait_bounds: vec![],
                 trait_bound_names: vec![],
                 subtype_bounds: vec![],
-                body: Box::new(CheckedType::Function(CheckedFunctionType {
+                body: Box::new(CheckedType::Function(Box::new(CheckedFunctionType {
                     parameter: Box::new(parameter(first)),
                     result: Box::new(parameter(second)),
                     mutations: vec![],
                     moves: vec![],
                     default: None,
                     effects: CheckedEffectSet::default(),
-                })),
+                }))),
             }))
         }
         let key = |ty| CanonicalType::concrete(&ty, &requesting_origin()).unwrap();
@@ -1617,7 +1617,7 @@ mod tests {
             name: name.map(str::to_owned),
             label: None,
             value_type,
-            default,
+            default: default.map(Box::new),
         }
     }
 
@@ -2012,7 +2012,7 @@ mod tests {
             "resource order is identity"
         );
         assert_ne!(
-            concrete(&CheckedType::Function(function_type(
+            concrete(&CheckedType::Function(Box::new(function_type(
                 CheckedType::I32,
                 false,
                 Vec::new(),
@@ -2025,8 +2025,8 @@ mod tests {
                     None,
                 ),
                 CheckedType::I32,
-            ))),
-            concrete(&CheckedType::Function(function_type(
+            )))),
+            concrete(&CheckedType::Function(Box::new(function_type(
                 CheckedType::I32,
                 false,
                 Vec::new(),
@@ -2039,18 +2039,18 @@ mod tests {
                     None,
                 ),
                 CheckedType::I32,
-            ))),
+            )))),
             "resource mutability is identity"
         );
         let stateful = |state| {
-            concrete(&CheckedType::Function(function_type(
+            concrete(&CheckedType::Function(Box::new(function_type(
                 CheckedType::I32,
                 false,
                 Vec::new(),
                 Vec::new(),
                 effects(Vec::new(), state),
                 CheckedType::I32,
-            )))
+            ))))
         };
         assert_ne!(stateful(None), stateful(Some(CheckedStateEffect::Read)));
         assert_ne!(
@@ -2066,15 +2066,15 @@ mod tests {
             stateful(Some(CheckedStateEffect::Read))
         );
         assert_ne!(
-            concrete(&CheckedType::Function(function_type(
+            concrete(&CheckedType::Function(Box::new(function_type(
                 CheckedType::I32,
                 false,
                 Vec::new(),
                 Vec::new(),
                 effects(Vec::new(), None),
                 CheckedType::I32,
-            ))),
-            concrete(&CheckedType::Function(function_type(
+            )))),
+            concrete(&CheckedType::Function(Box::new(function_type(
                 CheckedType::I32,
                 false,
                 Vec::new(),
@@ -2087,7 +2087,7 @@ mod tests {
                     None,
                 ),
                 CheckedType::I32,
-            ))),
+            )))),
             "empty and nonempty effect rows are distinct"
         );
     }
@@ -2291,26 +2291,26 @@ mod tests {
     #[test]
     fn identical_signatures_still_separate_on_outer_substitutions() {
         let signature = function_type(
-            CheckedType::Function(function_type(
+            CheckedType::Function(Box::new(function_type(
                 CheckedType::I32,
                 false,
                 Vec::new(),
                 Vec::new(),
                 CheckedEffectSet::default(),
                 CheckedType::I32,
-            )),
+            ))),
             false,
             Vec::new(),
             Vec::new(),
             CheckedEffectSet::default(),
-            CheckedType::Function(function_type(
+            CheckedType::Function(Box::new(function_type(
                 CheckedType::I32,
                 false,
                 Vec::new(),
                 Vec::new(),
                 CheckedEffectSet::default(),
                 CheckedType::I32,
-            )),
+            ))),
         );
         let canonical_signature = canonical_function(&signature);
         let left = instance_key(9, vec![type_substitution(7, CheckedType::I32)], None);

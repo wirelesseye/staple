@@ -1084,9 +1084,9 @@ Open questions:
 
 ### The cold macro build
 
-With a cold macro cache, checking `hello_world.sta` takes about 24 s and
-3.5 GB, down from 60 s and 4.7 GB. A warm check takes 1.1 s and 650 MB. Three
-changes did it:
+With a cold macro cache, checking `hello_world.sta` takes about 19 s and
+1.6 GB, down from 60 s and 4.7 GB. A warm check takes 0.8 s and 320 MB, down
+from 1.2 s and 650 MB. These changes did it:
 
 - **Libraries are built at the first invocation.** A macro that another's
   closure calls is made ready, its closure expanded, but gets no library until
@@ -1097,25 +1097,29 @@ changes did it:
 - **Type inference doesn't rebuild a sum it can't change**, one whose
   alternatives are distinct nominal types. That took 2 s off each of the
   package library's type check and lowering.
+- **Large enum variants are boxed.** A syntax item took 3.4 KB, an expression
+  1.1 KB and a type 0.9 KB, whichever variant it held, and the checker's types
+  and lowered expressions had the same problem. This took a cold
+  check from 24 s and 3.5 GB to 19 s and 1.6 GB, and a warm one from 1.2 s and
+  650 MB to 0.8 s and 320 MB.
+- **Each library is built once.** A process holds a lock file beside the cache
+  entry while it builds it. Another that needs it waits, then loads it: two
+  cold checks at once took one build and 0.6 GB for the second process.
 
-What is left is the package library's type check (3 s), lowering (5 s) and
-codegen (3.4 s), and `typegroup`'s library. Lowering's copy of every instance
-body, non-generic ones included, is now the peak. Tried without gain: freeing
+What is left, as timed before the boxing, is the package library's type check
+(3 s), lowering (5 s) and codegen (3.4 s), and `typegroup`'s library. Lowering still copies every
+instance body, non-generic ones included; the copies are now small enough that
+a warm check's memory is the better next target (the resolver clones every
+function's body out of the program). Tried without gain: freeing
 the expanded program early (64 MB), and the allocator's purge options.
 
-The cold cost also comes back more often than "once" suggests:
-
-- The CLI keys its cache on the executable's hash, so every rebuild of the
-  compiler makes the next check cold, even with the standard library's macros
-  prebuilt by `install-stdlib.sh`.
-- Processes that start cold at the same time each build the same library.
-  Test threads after a source change did this and exhausted a 16 GB machine.
+The cold cost also comes back more often than "once" suggests: the CLI keys
+its cache on the executable's hash, so every rebuild of the compiler makes the
+next check cold, even with the standard library's macros prebuilt by
+`install-stdlib.sh`.
 
 **Remaining proposals:**
 
-- **Build each library once.** Take a lock on the cache entry while building
-  it, so a second process waits for the first and then reads its result. This
-  alone stops the parallel blow-up.
 - **Don't copy non-generic bodies** when lowering materializes instances.
 - **A cache key that survives rebuilds.** Key the CLI's cache on what decides
   the generated code (compiler version, the sources that lower and generate

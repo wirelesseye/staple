@@ -362,7 +362,7 @@ impl MacroExpander {
                 .extend(constant.closure.items.iter().copied());
             wanted_items.extend(constant.closure.items.iter().copied());
             macros_used.extend(constant.closure.macros_used.iter().copied());
-            added.push((constant.pending.module, Item::Binding(constant.entry.clone())));
+            added.push((constant.pending.module, Item::Binding(Box::new(constant.entry.clone()))));
             entries.push((
                 constant.pending.module,
                 constant.pending.binding.syntax.id,
@@ -542,7 +542,7 @@ impl MacroExpander {
             let mut folded = binding.clone();
             folded.value = Some(value);
             self.closure
-                .record_expansion(id, Rc::new(vec![Item::Binding(folded)]), false);
+                .record_expansion(id, Rc::new(vec![Item::Binding(Box::new(folded))]), false);
             return;
         }
         let replace = |items: &Rc<Vec<Item>>| -> Rc<Vec<Item>> {
