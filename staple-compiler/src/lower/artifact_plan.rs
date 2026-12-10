@@ -1492,7 +1492,7 @@ pub(crate) enum DebugStep {
         /// The element's position in the product.
         index: usize,
         /// The selected delegate and its concrete method type.
-        delegate: DebugDelegate,
+        delegate: Box<DebugDelegate>,
     },
 }
 

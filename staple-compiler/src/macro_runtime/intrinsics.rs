@@ -853,10 +853,8 @@ pub fn host_symbols() -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     INTRINSICS
         .iter()
-        .filter_map(|intrinsic| {
-            seen.insert(intrinsic.symbol)
-                .then(|| intrinsic.symbol.to_owned())
-        })
+        .filter(|&intrinsic| seen.insert(intrinsic.symbol))
+        .map(|intrinsic| intrinsic.symbol.to_owned())
         .collect()
 }
 
@@ -1704,12 +1702,11 @@ extern "C" fn ident_syntax(origin: u64, text: u64) -> u64 {
 extern "C" fn string_expr_syntax(origin: u64, text: u64) -> u64 {
     let text = String::from_utf8(text_bytes(text)).expect("string text is UTF-8");
     let origin_syntax = (origin != 0).then(|| syntax_value(origin));
-    if let Some(_) = &origin_syntax {
-        if let Ok(Expression::String(string)) = cached_expression(origin)
-            && string_literal::decode(&string.literal).ok().as_deref() == Some(&text)
-        {
-            return origin;
-        }
+    if origin_syntax.is_some()
+        && let Ok(Expression::String(string)) = cached_expression(origin)
+        && string_literal::decode(&string.literal).ok().as_deref() == Some(&text)
+    {
+        return origin;
     }
     let literal = string_literal::encode(&text);
     let tokens = staple_syntax::lex(&literal);
@@ -1751,12 +1748,11 @@ extern "C" fn string_expr_syntax(origin: u64, text: u64) -> u64 {
 extern "C" fn char_expr_syntax(origin: u64, value: u32) -> u64 {
     let character = char::from_u32(value).expect("a valid character code point");
     let origin_syntax = (origin != 0).then(|| syntax_value(origin));
-    if let Some(_) = &origin_syntax {
-        if let Ok(Expression::Char(existing)) = cached_expression(origin)
-            && string_literal::decode_char(&existing.literal).ok() == Some(character)
-        {
-            return origin;
-        }
+    if origin_syntax.is_some()
+        && let Ok(Expression::Char(existing)) = cached_expression(origin)
+        && string_literal::decode_char(&existing.literal).ok() == Some(character)
+    {
+        return origin;
     }
     let literal = string_literal::encode_char(character);
     let tokens = staple_syntax::lex(&literal);

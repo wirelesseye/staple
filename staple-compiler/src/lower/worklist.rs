@@ -163,8 +163,6 @@ pub(crate) enum LoweredInstanceDependencyKind {
     CoroutineBody,
     /// The user `Drop` implementation a drop-glue plan calls.
     DropMethod,
-    /// The `Clone` method a buffer-clone element copy calls.
-    CloneMethod,
 }
 
 impl LoweredInstanceDependencyKind {
@@ -182,7 +180,6 @@ impl LoweredInstanceDependencyKind {
             LoweredInstanceDependencyKind::ReactiveCallback => "reactive-callback",
             LoweredInstanceDependencyKind::CoroutineBody => "coroutine-body",
             LoweredInstanceDependencyKind::DropMethod => "drop-method",
-            LoweredInstanceDependencyKind::CloneMethod => "clone-method",
         }
     }
 }
@@ -1275,7 +1272,7 @@ impl<'a> WorklistBuilder<'a> {
             LoweredExpressionKind::Match(match_) => {
                 self.traverse_expression(match_.subject, owner, enclosing);
                 for arm in &match_.arms {
-                    self.traverse_pattern(arm.pattern, owner, enclosing);
+                    self.traverse_pattern(arm.pattern);
                     self.traverse_expression(arm.body, owner, enclosing);
                 }
             }
@@ -1366,12 +1363,7 @@ impl<'a> WorklistBuilder<'a> {
         }
     }
 
-    fn traverse_pattern(
-        &mut self,
-        pattern: PatternId,
-        owner: TraversalOwner,
-        enclosing: Option<&ResolvedInstanceRequest>,
-    ) {
+    fn traverse_pattern(&mut self, pattern: PatternId) {
         if !self.visited.patterns.insert(pattern) {
             return;
         }
@@ -1382,15 +1374,15 @@ impl<'a> WorklistBuilder<'a> {
         match &pattern.kind {
             super::LoweredPatternKind::Product { elements, .. } => {
                 for element in elements {
-                    self.traverse_pattern(*element, owner, enclosing);
+                    self.traverse_pattern(*element);
                 }
             }
             super::LoweredPatternKind::Nominal { argument, .. } => {
-                self.traverse_pattern(*argument, owner, enclosing);
+                self.traverse_pattern(*argument);
             }
             super::LoweredPatternKind::At { binding, pattern } => {
-                self.traverse_pattern(*binding, owner, enclosing);
-                self.traverse_pattern(*pattern, owner, enclosing);
+                self.traverse_pattern(*binding);
+                self.traverse_pattern(*pattern);
             }
             super::LoweredPatternKind::Wildcard
             | super::LoweredPatternKind::Binding { .. }
@@ -1828,6 +1820,7 @@ impl<'a> WorklistBuilder<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn request_constructor_adapter(
         &mut self,
         symbol: crate::SymbolId,
@@ -2946,10 +2939,10 @@ mod tests {
             .unwrap_or_else(|| panic!("no lowered function named {name}"))
     }
 
-    fn instances_of<'a>(
-        program: &'a LoweredProgram,
+    fn instances_of(
+        program: &LoweredProgram,
         function: FunctionId,
-    ) -> Vec<&'a LoweredFunctionInstance> {
+    ) -> Vec<&LoweredFunctionInstance> {
         program
             .instances
             .iter()
@@ -5910,11 +5903,11 @@ mod tests {
             .body
             .as_mut()
             .unwrap();
-        body.signature.result = Box::new(CheckedType::Parameter {
+        *body.signature.result = CheckedType::Parameter {
             id: TypeParameterId(999999),
             name: "Foreign".to_owned(),
             sized: true,
-        });
+        };
         assert!(!program.validate_instance_bodies().is_empty());
     }
 

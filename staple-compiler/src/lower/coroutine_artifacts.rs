@@ -1788,10 +1788,10 @@ mod tests {
     }
 
     /// Every expanded runner plan of one family, with its owner name.
-    fn runner_plans<'a>(
-        program: &'a LoweredProgram,
+    fn runner_plans(
+        program: &LoweredProgram,
         family: ReactiveRunnerFamily,
-    ) -> Vec<(String, &'a ReactiveRunnerPlan)> {
+    ) -> Vec<(String, &ReactiveRunnerPlan)> {
         let mut plans = Vec::new();
         for (_, artifact) in program.artifacts.iter() {
             let Some(plan) = artifact.plan.as_ref() else {
@@ -1947,7 +1947,7 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("the owned capture installs a finalizer: {environments:?}"));
         assert!(
-            owned.1.len() >= 1,
+            !owned.1.is_empty(),
             "the owned callback's concrete captures are listed"
         );
         assert!(

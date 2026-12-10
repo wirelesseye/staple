@@ -282,9 +282,9 @@ pub fn decode_integer(literal: &str) -> Result<IntegerLiteral, NumberLiteralErro
     let body = &literal[start..];
     let mut value = 0_u128;
     let mut saw_digit = false;
-    let mut characters = body.char_indices().peekable();
+    let characters = body.char_indices().peekable();
 
-    while let Some((offset, character)) = characters.next() {
+    for (offset, character) in characters {
         if radix.is_digit(character) {
             saw_digit = true;
             accumulate(&mut value, radix, character)?;
@@ -346,7 +346,7 @@ pub fn decode_integer(literal: &str) -> Result<IntegerLiteral, NumberLiteralErro
         // In a prefixed literal a character outside the radix is either a
         // suffix or a bad digit. Prefer the suffix reading when the run is an
         // exact (possibly uppercase) type name.
-        if !NumberSuffix::parse(suffix).is_some()
+        if NumberSuffix::parse(suffix).is_none()
             && !(suffix
                 .chars()
                 .any(|character| character.is_ascii_uppercase())

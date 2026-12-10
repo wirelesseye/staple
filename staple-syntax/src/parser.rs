@@ -124,6 +124,14 @@ struct WhereClause {
     sized_relaxations: Vec<SizedRelaxation>,
 }
 
+/// A module declaration's syntax, name path, visibility and modifiers.
+type ModuleDeclaration = (
+    Option<Syntax>,
+    Vec<String>,
+    Visibility,
+    Vec<ModifierInvocation>,
+);
+
 impl WhereClause {
     fn into_generics(
         self,
@@ -731,17 +739,7 @@ impl Grammar {
         result
     }
 
-    fn parse_current_module_declaration(
-        &mut self,
-    ) -> Result<
-        (
-            Option<Syntax>,
-            Vec<String>,
-            Visibility,
-            Vec<ModifierInvocation>,
-        ),
-        ParseError,
-    > {
+    fn parse_current_module_declaration(&mut self) -> Result<ModuleDeclaration, ParseError> {
         let start = self.position;
         if !self.starts_current_module_declaration() {
             return Ok((None, Vec::new(), Visibility::Private, Vec::new()));
@@ -992,25 +990,26 @@ impl Grammar {
                     TokenKind::Newline => line_start = true,
                     TokenKind::Whitespace => {}
                     TokenKind::LineComment => {
-                        if line_start && !token.text.starts_with("////") {
-                            if let Some(doc) = token.text.strip_prefix("///") {
-                                let doc = doc.to_owned();
-                                // The line break ends the comment, so it stays
-                                // with it wherever the modifier is spliced.
-                                self.position = index + 1;
-                                if self.tokens.get(self.position).map(|token| token.kind)
-                                    == Some(TokenKind::Newline)
-                                {
-                                    self.position += 1;
-                                }
-                                return Ok(ModifierInvocation {
-                                    syntax: self.syntax(index),
-                                    namespace: None,
-                                    name: "doc".to_owned(),
-                                    argument: None,
-                                    doc: Some(doc),
-                                });
+                        if line_start
+                            && !token.text.starts_with("////")
+                            && let Some(doc) = token.text.strip_prefix("///")
+                        {
+                            let doc = doc.to_owned();
+                            // The line break ends the comment, so it stays
+                            // with it wherever the modifier is spliced.
+                            self.position = index + 1;
+                            if self.tokens.get(self.position).map(|token| token.kind)
+                                == Some(TokenKind::Newline)
+                            {
+                                self.position += 1;
                             }
+                            return Ok(ModifierInvocation {
+                                syntax: self.syntax(index),
+                                namespace: None,
+                                name: "doc".to_owned(),
+                                argument: None,
+                                doc: Some(doc),
+                            });
                         }
                         line_start = false;
                     }
@@ -2687,12 +2686,13 @@ impl Grammar {
         };
         let directly_generic_body = self.at_operator("<");
         let body = Box::new(self.parse_expression()?);
-        if directly_generic_body && let Expression::Function(inner) = body.as_ref() {
-            if inner.generics.is_some() {
-                return Err(
-                    self.error("compile-time parameters must be on the outermost function value")
-                );
-            }
+        if directly_generic_body
+            && let Expression::Function(inner) = body.as_ref()
+            && inner.generics.is_some()
+        {
+            return Err(
+                self.error("compile-time parameters must be on the outermost function value")
+            );
         }
         Ok(FunctionExpression {
             syntax: self.syntax(start),

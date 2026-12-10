@@ -248,9 +248,9 @@ fn metadata_tree(metadata: &MacroCallMetadata) -> ArgTree {
         .modifiers
         .iter()
         .filter_map(|invocation| {
-            leaf_tree(SyntaxValue::Modifier(OpaqueModifier {
+            leaf_tree(SyntaxValue::Modifier(Box::new(OpaqueModifier {
                 invocation: invocation.clone(),
-            }))
+            })))
         })
         .collect();
     ArgTree::List(vec![
@@ -339,9 +339,7 @@ fn separated_trees(
     if !modifier_prefixed {
         cursor = skip_trivia(parent.tokens(), cursor, end);
     }
-    if constructed_separator(separator).is_none() {
-        return None;
-    }
+    constructed_separator(separator)?;
     let separator_tree = node(&Syntax::compiler());
     let list = |elements, trailing: bool| {
         let trailing = if trailing {

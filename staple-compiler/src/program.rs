@@ -3326,221 +3326,6 @@ fn group_initialization_order(
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn companion_members(source: &str) -> Vec<staple_syntax::Binding> {
-        let program = Program::single(staple_syntax::parse(source).unwrap());
-        let companion = program
-            .modules()
-            .iter()
-            .find(|module| module.companion)
-            .expect("companion module");
-        let mut items = companion.syntax.items.clone();
-        items
-            .iter_mut()
-            .flat_map(companion_member_bindings)
-            .map(|binding| binding.clone())
-            .collect()
-    }
-
-    #[test]
-    fn companion_members_get_separate_fresh_copies_of_the_header() {
-        let members = companion_members(
-            "companion<T where Clone T> Box<T> { def first: <U> (Box<T>, U) -> T = x => x; def second: Box<T> -> T = x => x }\n",
-        );
-        let [first, second] = members.as_slice() else {
-            panic!("two members")
-        };
-        let header = first.companion_generics.as_ref().unwrap();
-        assert_eq!(header.parameters[0].names(), ["T"]);
-        assert_eq!(
-            first
-                .all_type_parameters()
-                .iter()
-                .flat_map(|p| p.names())
-                .collect::<Vec<_>>(),
-            ["T", "U"]
-        );
-        let other = second.companion_generics.as_ref().unwrap();
-        assert_ne!(
-            header.parameters[0].syntax().id,
-            other.parameters[0].syntax().id
-        );
-        assert_ne!(
-            header.trait_bounds[0].syntax.id,
-            other.trait_bounds[0].syntax.id
-        );
-        assert_ne!(
-            first.companion_target.as_ref().unwrap().syntax().id,
-            second.companion_target.as_ref().unwrap().syntax().id
-        );
-    }
-
-    #[test]
-    fn companion_members_inside_modifiers_and_extern_blocks_get_the_header() {
-        let members = companion_members(concat!(
-            "companion<T> Box<T> {\n",
-            "    /// Documented.\n",
-            "    @track_caller\n",
-            "    pub def first = (b: Box<T>) => b\n",
-            "    pub extern \"staple-intrinsic\" { second: Box<T> -> T; third: <U> (Box<T>, U) -> T }\n",
-            "}\n",
-        ));
-        assert_eq!(members.len(), 3);
-        assert!(
-            members
-                .iter()
-                .all(|binding| binding.companion_target.is_some()
-                    && binding.companion_generics.is_some())
-        );
-        assert_eq!(members[2].all_type_parameters().len(), 2);
-    }
-
-    #[test]
-    fn source_at_reports_a_structured_missing_import() {
-        let entry = std::env::temp_dir().join("staple-loader-structured-test.sta");
-        let error = ProgramLoader::new()
-            .with_standard_library_root(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .parent()
-                    .unwrap()
-                    .join("stdlib"),
-            )
-            .load_source_at(&entry, "use module_that_does_not_exist\n")
-            .unwrap_err();
-        assert_eq!(
-            error.source.as_deref().and_then(Path::file_name),
-            entry.file_name()
-        );
-        assert!(error.range.is_some());
-        assert!(error.message.contains("module_that_does_not_exist"));
-    }
-
-    #[test]
-    fn user_standard_library_has_a_stable_default_location() {
-        assert_eq!(
-            standard_library_root_for_home(Path::new("/home/staple")),
-            PathBuf::from("/home/staple/.local/lib/staple/stdlib")
-        );
-    }
-
-    fn module_by_suffix(program: &Program, suffix: &str) -> ModuleId {
-        program
-            .modules()
-            .iter()
-            .find(|module| module.parent.is_none() && module.path.ends_with(suffix))
-            .unwrap_or_else(|| panic!("no module for `{suffix}`"))
-            .id
-    }
-
-    #[test]
-    fn module_dotted_name_uses_dotted_use_paths_for_the_standard_library() {
-        let entry = std::env::temp_dir().join("staple-module-dotted-name-std.sta");
-        let program = ProgramLoader::new()
-            .with_standard_library_root(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .parent()
-                    .unwrap()
-                    .join("stdlib"),
-            )
-            .load_source_at(&entry, "use std.io.println\nprintln \"hi\"\n")
-            .unwrap();
-
-        assert_eq!(
-            program.module_dotted_name(program.standard_library_core().unwrap()),
-            Some("std.core".to_owned())
-        );
-        assert_eq!(
-            program.module_dotted_name(program.standard_library_io().unwrap()),
-            Some("std.io".to_owned())
-        );
-        assert_eq!(
-            program.module_dotted_name(module_by_suffix(&program, "std/ops.sta")),
-            Some("std.ops".to_owned())
-        );
-        assert_eq!(
-            program.module_dotted_name(module_by_suffix(&program, "std/number/types.sta")),
-            Some("std.number.types".to_owned())
-        );
-    }
-
-    #[test]
-    fn module_dotted_name_is_a_relative_path_without_a_manifest() {
-        // A directory opened with no `staple.kdl`: there is no package identity,
-        // so the module is named by its path relative to the module root, with
-        // no leading package segment.
-        let dir = std::env::temp_dir().join(format!(
-            "staple-module-dotted-name-lone-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(dir.join("tools")).unwrap();
-        std::fs::write(dir.join("tools/text.sta"), "pub mod\npub let shout = 1\n").unwrap();
-        let entry = dir.join("main.sta");
-        let program = ProgramLoader::new()
-            .with_standard_library_root(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .parent()
-                    .unwrap()
-                    .join("stdlib"),
-            )
-            .load_source_at(&entry, "use tools.text.shout\nshout\n")
-            .unwrap();
-        assert_eq!(
-            program.module_dotted_name(program.entry()),
-            Some("main".to_owned())
-        );
-        assert_eq!(
-            program.module_dotted_name(module_by_suffix(&program, "tools/text.sta")),
-            Some("tools.text".to_owned())
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn module_dotted_name_is_none_for_an_in_memory_program() {
-        let module = staple_syntax::parse("let answer = 42\n").unwrap();
-        let program = Program::single(module);
-        assert_eq!(program.module_dotted_name(program.entry()), None);
-    }
-
-    #[test]
-    fn module_dotted_name_covers_a_configured_package_root_and_its_files() {
-        let root = std::env::temp_dir().join(format!(
-            "staple-module-dotted-name-package-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(root.join("tools")).unwrap();
-        let root_path = root.join("root.sta");
-        std::fs::write(&root_path, "pub mod\n").unwrap();
-        std::fs::write(root.join("tools/text.sta"), "pub mod\npub let shout = 1\n").unwrap();
-        let path = root.join("main.sta");
-        let program = ProgramLoader::new()
-            .with_module_root(&root)
-            .with_package_root(&root_path)
-            .with_package_name("example")
-            .with_standard_library_root(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .parent()
-                    .unwrap()
-                    .join("stdlib"),
-            )
-            .load_source_at(&path, "use tools.text.shout\nshout\n")
-            .unwrap();
-
-        assert_eq!(
-            program.module_dotted_name(program.package_root().unwrap()),
-            Some("example".to_owned())
-        );
-        assert_eq!(
-            program.module_dotted_name(module_by_suffix(&program, "tools/text.sta")),
-            Some("example.tools.text".to_owned())
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}
-
 /// The top-level type declaration of `name` in `items`, looking through
 /// modifiers.
 fn declared_type<'a>(items: &'a [Item], name: &str) -> Option<&'a staple_syntax::TypeDeclaration> {
@@ -4027,5 +3812,220 @@ fn refresh_type_ids(ty: &mut staple_syntax::Type, next_syntax_id: &mut usize) {
             refresh_type_ids(&mut array.element, next_syntax_id);
             refresh_type_ids(&mut array.count, next_syntax_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn companion_members(source: &str) -> Vec<staple_syntax::Binding> {
+        let program = Program::single(staple_syntax::parse(source).unwrap());
+        let companion = program
+            .modules()
+            .iter()
+            .find(|module| module.companion)
+            .expect("companion module");
+        let mut items = companion.syntax.items.clone();
+        items
+            .iter_mut()
+            .flat_map(companion_member_bindings)
+            .map(|binding| binding.clone())
+            .collect()
+    }
+
+    #[test]
+    fn companion_members_get_separate_fresh_copies_of_the_header() {
+        let members = companion_members(
+            "companion<T where Clone T> Box<T> { def first: <U> (Box<T>, U) -> T = x => x; def second: Box<T> -> T = x => x }\n",
+        );
+        let [first, second] = members.as_slice() else {
+            panic!("two members")
+        };
+        let header = first.companion_generics.as_ref().unwrap();
+        assert_eq!(header.parameters[0].names(), ["T"]);
+        assert_eq!(
+            first
+                .all_type_parameters()
+                .iter()
+                .flat_map(|p| p.names())
+                .collect::<Vec<_>>(),
+            ["T", "U"]
+        );
+        let other = second.companion_generics.as_ref().unwrap();
+        assert_ne!(
+            header.parameters[0].syntax().id,
+            other.parameters[0].syntax().id
+        );
+        assert_ne!(
+            header.trait_bounds[0].syntax.id,
+            other.trait_bounds[0].syntax.id
+        );
+        assert_ne!(
+            first.companion_target.as_ref().unwrap().syntax().id,
+            second.companion_target.as_ref().unwrap().syntax().id
+        );
+    }
+
+    #[test]
+    fn companion_members_inside_modifiers_and_extern_blocks_get_the_header() {
+        let members = companion_members(concat!(
+            "companion<T> Box<T> {\n",
+            "    /// Documented.\n",
+            "    @track_caller\n",
+            "    pub def first = (b: Box<T>) => b\n",
+            "    pub extern \"staple-intrinsic\" { second: Box<T> -> T; third: <U> (Box<T>, U) -> T }\n",
+            "}\n",
+        ));
+        assert_eq!(members.len(), 3);
+        assert!(
+            members
+                .iter()
+                .all(|binding| binding.companion_target.is_some()
+                    && binding.companion_generics.is_some())
+        );
+        assert_eq!(members[2].all_type_parameters().len(), 2);
+    }
+
+    #[test]
+    fn source_at_reports_a_structured_missing_import() {
+        let entry = std::env::temp_dir().join("staple-loader-structured-test.sta");
+        let error = ProgramLoader::new()
+            .with_standard_library_root(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("stdlib"),
+            )
+            .load_source_at(&entry, "use module_that_does_not_exist\n")
+            .unwrap_err();
+        assert_eq!(
+            error.source.as_deref().and_then(Path::file_name),
+            entry.file_name()
+        );
+        assert!(error.range.is_some());
+        assert!(error.message.contains("module_that_does_not_exist"));
+    }
+
+    #[test]
+    fn user_standard_library_has_a_stable_default_location() {
+        assert_eq!(
+            standard_library_root_for_home(Path::new("/home/staple")),
+            PathBuf::from("/home/staple/.local/lib/staple/stdlib")
+        );
+    }
+
+    fn module_by_suffix(program: &Program, suffix: &str) -> ModuleId {
+        program
+            .modules()
+            .iter()
+            .find(|module| module.parent.is_none() && module.path.ends_with(suffix))
+            .unwrap_or_else(|| panic!("no module for `{suffix}`"))
+            .id
+    }
+
+    #[test]
+    fn module_dotted_name_uses_dotted_use_paths_for_the_standard_library() {
+        let entry = std::env::temp_dir().join("staple-module-dotted-name-std.sta");
+        let program = ProgramLoader::new()
+            .with_standard_library_root(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("stdlib"),
+            )
+            .load_source_at(&entry, "use std.io.println\nprintln \"hi\"\n")
+            .unwrap();
+
+        assert_eq!(
+            program.module_dotted_name(program.standard_library_core().unwrap()),
+            Some("std.core".to_owned())
+        );
+        assert_eq!(
+            program.module_dotted_name(program.standard_library_io().unwrap()),
+            Some("std.io".to_owned())
+        );
+        assert_eq!(
+            program.module_dotted_name(module_by_suffix(&program, "std/ops.sta")),
+            Some("std.ops".to_owned())
+        );
+        assert_eq!(
+            program.module_dotted_name(module_by_suffix(&program, "std/number/types.sta")),
+            Some("std.number.types".to_owned())
+        );
+    }
+
+    #[test]
+    fn module_dotted_name_is_a_relative_path_without_a_manifest() {
+        // A directory opened with no `staple.kdl`: there is no package identity,
+        // so the module is named by its path relative to the module root, with
+        // no leading package segment.
+        let dir = std::env::temp_dir().join(format!(
+            "staple-module-dotted-name-lone-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        std::fs::write(dir.join("tools/text.sta"), "pub mod\npub let shout = 1\n").unwrap();
+        let entry = dir.join("main.sta");
+        let program = ProgramLoader::new()
+            .with_standard_library_root(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("stdlib"),
+            )
+            .load_source_at(&entry, "use tools.text.shout\nshout\n")
+            .unwrap();
+        assert_eq!(
+            program.module_dotted_name(program.entry()),
+            Some("main".to_owned())
+        );
+        assert_eq!(
+            program.module_dotted_name(module_by_suffix(&program, "tools/text.sta")),
+            Some("tools.text".to_owned())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn module_dotted_name_is_none_for_an_in_memory_program() {
+        let module = staple_syntax::parse("let answer = 42\n").unwrap();
+        let program = Program::single(module);
+        assert_eq!(program.module_dotted_name(program.entry()), None);
+    }
+
+    #[test]
+    fn module_dotted_name_covers_a_configured_package_root_and_its_files() {
+        let root = std::env::temp_dir().join(format!(
+            "staple-module-dotted-name-package-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        let root_path = root.join("root.sta");
+        std::fs::write(&root_path, "pub mod\n").unwrap();
+        std::fs::write(root.join("tools/text.sta"), "pub mod\npub let shout = 1\n").unwrap();
+        let path = root.join("main.sta");
+        let program = ProgramLoader::new()
+            .with_module_root(&root)
+            .with_package_root(&root_path)
+            .with_package_name("example")
+            .with_standard_library_root(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("stdlib"),
+            )
+            .load_source_at(&path, "use tools.text.shout\nshout\n")
+            .unwrap();
+
+        assert_eq!(
+            program.module_dotted_name(program.package_root().unwrap()),
+            Some("example".to_owned())
+        );
+        assert_eq!(
+            program.module_dotted_name(module_by_suffix(&program, "tools/text.sta")),
+            Some("example.tools.text".to_owned())
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

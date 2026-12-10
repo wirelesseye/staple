@@ -979,14 +979,14 @@ impl<'a> LoweredWalker<'a> {
             }
             super::LoweredExpressionKind::Access(access) => {
                 self.walk_expression(access.base)?;
-                if access.take_unique {
-                    if let Some(base) = self.owner.expression(self.program, access.base) {
-                        self.take_unique(
-                            ArtifactUseSite::UniqueAccess(id),
-                            &base.value_type.clone(),
-                            &origin,
-                        )?;
-                    }
+                if access.take_unique
+                    && let Some(base) = self.owner.expression(self.program, access.base)
+                {
+                    self.take_unique(
+                        ArtifactUseSite::UniqueAccess(id),
+                        &base.value_type.clone(),
+                        &origin,
+                    )?;
                 }
             }
             super::LoweredExpressionKind::Product(product) => {

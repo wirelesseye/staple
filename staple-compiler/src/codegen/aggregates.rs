@@ -766,7 +766,7 @@ impl<'a> Legalizer<'a> {
             let plan = self
                 .signature_plan(LLVMGetCalledFunctionType(instruction))
                 .expect("a rewritten call has a plan");
-            let mut argument = |index: usize, state: &mut Homes| {
+            let argument = |index: usize, state: &mut Homes| {
                 let value = LLVMGetOperand(instruction, index as c_uint);
                 if self.is_large(LLVMTypeOf(value)) {
                     self.home_of(function, value, state)
@@ -1039,7 +1039,7 @@ unsafe fn final_load_of_slot(load: LLVMValueRef, slot: LLVMValueRef) -> bool {
         };
         writes.iter().all(|&write| {
             let block = LLVMGetInstructionParent(write);
-            !reachable.contains(&block) && !(block == start && after_load(write))
+            !reachable.contains(&block) && (block != start || !after_load(write))
         })
     }
 }

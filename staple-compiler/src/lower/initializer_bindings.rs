@@ -220,6 +220,7 @@ impl<'a> InitializerBinder<'a> {
     /// Resolves one source-function target with the specialization recipe, exactly
     /// as the initializer root traversal did (`Root` target, no enclosing
     /// environment), and records the interned instance.
+    #[allow(clippy::too_many_arguments)]
     fn bind_instance(
         &mut self,
         site: LoweredBindingSite,
@@ -623,6 +624,7 @@ impl<'a> InitializerBinder<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bind_constructor_adapter(
         &mut self,
         site: LoweredBindingSite,

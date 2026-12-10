@@ -851,8 +851,8 @@ fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> Result<Option
             return Err("linker options are not supported by `staple expand`".to_owned());
         }
     }
-    if options.mode == Mode::Format {
-        if options.output.is_some()
+    if options.mode == Mode::Format
+        && (options.output.is_some()
             || emit_specified
             || options.target.is_some()
             || options.linker.is_some()
@@ -865,12 +865,9 @@ fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> Result<Option
             || options.all_features
             || options.no_default_features
             || !options.library_paths.is_empty()
-            || !options.libraries.is_empty()
-        {
-            return Err(
-                "`staple fmt` supports only `--check` and one input file (or `-`)".to_owned(),
-            );
-        }
+            || !options.libraries.is_empty())
+    {
+        return Err("`staple fmt` supports only `--check` and one input file (or `-`)".to_owned());
     }
     if options.emit != EmitKind::Executable
         && (!options.library_paths.is_empty() || !options.libraries.is_empty())

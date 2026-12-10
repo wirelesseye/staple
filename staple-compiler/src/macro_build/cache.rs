@@ -32,6 +32,12 @@ impl fmt::Display for Fingerprint {
 
 pub struct Hasher(u128);
 
+impl Default for Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Hasher {
     pub fn new() -> Self {
         Self(FNV_OFFSET)

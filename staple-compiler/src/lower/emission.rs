@@ -647,40 +647,40 @@ impl<'a> EmissionView<'a> {
 
     /// Recorded state-access layout under this owner's substitutions.
     pub(crate) fn initialization_state_only(&self, owner: EmissionOwner, symbol: SymbolId) -> bool {
-        if let EmissionOwner::Instance(id) = owner {
-            if let Some(body) = self.instance_body(id) {
-                for (_, item) in body.items.iter() {
-                    if let super::LoweredItemKind::Binding(binding) = &item.kind
-                        && binding.symbol == Some(symbol)
-                    {
-                        return binding.initialization_state_only;
-                    }
-                }
-                for (_, pattern) in body.patterns.iter() {
-                    if let super::LoweredPatternKind::Binding {
-                        symbol: Some(bound),
-                        initialization_state_only,
-                        ..
-                    } = &pattern.kind
-                        && *bound == symbol
-                    {
-                        return *initialization_state_only;
-                    }
-                }
-                if let Some(parameter) = body
-                    .parameters
-                    .iter()
-                    .find(|parameter| parameter.symbol == symbol)
+        if let EmissionOwner::Instance(id) = owner
+            && let Some(body) = self.instance_body(id)
+        {
+            for (_, item) in body.items.iter() {
+                if let super::LoweredItemKind::Binding(binding) = &item.kind
+                    && binding.symbol == Some(symbol)
                 {
-                    return parameter.initialization_state_only;
+                    return binding.initialization_state_only;
                 }
-                if let Some(capture) = body
-                    .captures
-                    .iter()
-                    .find(|capture| capture.capture.symbol == symbol)
+            }
+            for (_, pattern) in body.patterns.iter() {
+                if let super::LoweredPatternKind::Binding {
+                    symbol: Some(bound),
+                    initialization_state_only,
+                    ..
+                } = &pattern.kind
+                    && *bound == symbol
                 {
-                    return capture.initialization_state_only;
+                    return *initialization_state_only;
                 }
+            }
+            if let Some(parameter) = body
+                .parameters
+                .iter()
+                .find(|parameter| parameter.symbol == symbol)
+            {
+                return parameter.initialization_state_only;
+            }
+            if let Some(capture) = body
+                .captures
+                .iter()
+                .find(|capture| capture.capture.symbol == symbol)
+            {
+                return capture.initialization_state_only;
             }
         }
         self.symbol(symbol)

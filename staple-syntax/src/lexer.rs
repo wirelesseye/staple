@@ -424,11 +424,7 @@ fn lex_char(source: &str, offset: usize) -> Option<usize> {
         if ch == '\'' && !escaped {
             return Some(at + 1);
         }
-        if ch == '\\' && !escaped {
-            escaped = true;
-        } else {
-            escaped = false;
-        }
+        escaped = ch == '\\' && !escaped;
     }
     Some(source.len())
 }

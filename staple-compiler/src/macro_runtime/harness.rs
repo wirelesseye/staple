@@ -788,8 +788,7 @@ macro touch = () => {
         let context = inkwell::context::Context::create();
         let diagnostics = CodeGenerator::new(&context)
             .compile_module(&lowered)
-            .err()
-            .expect("a spelling set should not emit");
+            .expect_err("a spelling set should not emit");
         assert!(
             diagnostics
                 .iter()
@@ -1682,9 +1681,7 @@ def nested_sequence_clone: () -> I32 = () => {
             "use std.syntax.*\nmacro touch = () => {\n    let _ = clone_call_box\n    syntax_from_string \"()\"\n}\n",
             &library,
         );
-        let diagnostics = lower_run(&run)
-            .err()
-            .expect("aliasing a box should not lower");
+        let diagnostics = lower_run(&run).expect_err("aliasing a box should not lower");
         let _ = std::fs::remove_dir_all(library);
         assert!(
             diagnostics

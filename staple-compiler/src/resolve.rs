@@ -1988,7 +1988,7 @@ impl NameResolver {
         self,
         program: Program,
         recovering: bool,
-    ) -> std::thread::Result<Result<(ResolvedModule, Vec<Diagnostic>), Vec<Diagnostic>>> {
+    ) -> std::thread::Result<RecoveredResolution> {
         let backend = crate::macro_expand::compiled_call::take_backend();
         // With no backend installed, one is started for this resolution
         // alone. A program whose macros are expanded needs none.
@@ -2440,13 +2440,12 @@ impl NameResolver {
                 }
                 current = self.module_parents.get(&module).copied();
             }
-            if !visible {
-                if let Some(new) = companion_members
+            if !visible
+                && let Some(new) = companion_members
                     .get(id)
                     .and_then(|members| members.get("new"))
-                {
-                    *symbol = new.symbol;
-                }
+            {
+                *symbol = new.symbol;
             }
         }
         let exported_module_definitions = self
@@ -3272,7 +3271,7 @@ impl NameResolver {
                 .unwrap_or_default();
             let companion = source_module
                 .companion
-                .then(|| source_module.name.as_deref())
+                .then_some(source_module.name.as_deref())
                 .flatten();
             if in_stdlib {
                 loaded.insert(module_name.clone());
@@ -4209,7 +4208,8 @@ impl NameResolver {
             if module.companion
                 && let Some(parent) = module.parent
             {
-                for source in [parent] {
+                {
+                    let source = parent;
                     self.definition_context_values[module.id.0]
                         .extend(self.module_values[source.0].clone());
                     self.definition_context_types[module.id.0]
@@ -4713,7 +4713,7 @@ impl NameResolver {
     ) {
         let mut definitions = Vec::new();
         if let Some(symbol) = interface.values.get(item).copied() {
-            for member in vec![symbol] {
+            for member in [symbol] {
                 if let Some(ty) = self
                     .constructors
                     .get(&member)
@@ -5126,7 +5126,8 @@ impl NameResolver {
             .iter()
             .chain(self.prelude_values.iter())
         {
-            for member in vec![*symbol] {
+            {
+                let member = *symbol;
                 insert(name, DefinitionId::Symbol(member));
             }
         }
@@ -5434,16 +5435,16 @@ impl NameResolver {
                     self.pop_type_parameter_scope();
                     self.push_type_parameter_scope();
                     parameters = declaration.type_parameters.clone();
-                    if let Expression::Function(f) = default {
-                        if let Some(g) = &f.generics {
-                            parameters.extend(g.parameters.clone());
-                            self.binding_trait_bounds
-                                .insert(member.syntax.id, g.trait_bounds.clone());
-                            self.binding_subtype_bounds
-                                .insert(member.syntax.id, g.subtype_bounds.clone());
-                            self.binding_equality_bounds
-                                .insert(member.syntax.id, g.equality_bounds.clone());
-                        }
+                    if let Expression::Function(f) = default
+                        && let Some(g) = &f.generics
+                    {
+                        parameters.extend(g.parameters.clone());
+                        self.binding_trait_bounds
+                            .insert(member.syntax.id, g.trait_bounds.clone());
+                        self.binding_subtype_bounds
+                            .insert(member.syntax.id, g.subtype_bounds.clone());
+                        self.binding_equality_bounds
+                            .insert(member.syntax.id, g.equality_bounds.clone());
                     }
                     self.binding_type_parameters
                         .insert(member.syntax.id, parameters);
@@ -7853,11 +7854,11 @@ impl NameResolver {
                         shadow,
                     );
                 }
-                if let Some(symbol) = self.symbols.get(&binding.syntax.id).copied() {
-                    if binding.mutable {
-                        self.mutable_symbols.insert(symbol);
-                        self.mutable_annotations.insert(symbol);
-                    }
+                if let Some(symbol) = self.symbols.get(&binding.syntax.id).copied()
+                    && binding.mutable
+                {
+                    self.mutable_symbols.insert(symbol);
+                    self.mutable_annotations.insert(symbol);
                 }
             }
             Pattern::At(at) => {
@@ -7888,11 +7889,11 @@ impl NameResolver {
                         shadow,
                     );
                 }
-                if let Some(symbol) = self.symbols.get(&binding.syntax.id).copied() {
-                    if binding.mutable {
-                        self.mutable_symbols.insert(symbol);
-                        self.mutable_annotations.insert(symbol);
-                    }
+                if let Some(symbol) = self.symbols.get(&binding.syntax.id).copied()
+                    && binding.mutable
+                {
+                    self.mutable_symbols.insert(symbol);
+                    self.mutable_annotations.insert(symbol);
                 }
                 self.declare_pattern(&at.pattern, shadow, seen);
             }
@@ -9342,6 +9343,10 @@ fn find_block_type_declarations_in_block<'a>(
     }
 }
 
+/// A resolved module with the diagnostics recovered from, or the diagnostics
+/// that stopped resolution.
+type RecoveredResolution = Result<(ResolvedModule, Vec<Diagnostic>), Vec<Diagnostic>>;
+
 /// Syntax ids of the `Name`/`Access` nodes making up the namespace portion
 /// of a qualified access chain, in outermost-first order (e.g. for
 /// `std.io.println`, the id of the `std` name node then the id of the
@@ -9410,10 +9415,10 @@ pub(crate) fn mangle_function_name(name: &str) -> String {
 /// modifiers and splices that may wrap them.
 /// The submodule declaration in `items` that `matches`, looking through
 /// modifiers.
-fn find_submodule<'a>(
-    items: &'a [Item],
+fn find_submodule(
+    items: &[Item],
     matches: impl Fn(&staple_syntax::Submodule) -> bool + Copy,
-) -> Option<&'a staple_syntax::Submodule> {
+) -> Option<&staple_syntax::Submodule> {
     items.iter().find_map(|item| match item {
         Item::Submodule(submodule) if matches(submodule) => Some(&**submodule),
         Item::Modified(modified) => find_submodule(std::slice::from_ref(&modified.item), matches),

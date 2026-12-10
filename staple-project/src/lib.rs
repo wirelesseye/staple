@@ -538,10 +538,10 @@ fn parse_dependencies(node: &KdlNode, manifest: &Path) -> Result<ParsedDependenc
     Ok((result, options))
 }
 
-fn parse_features(
-    node: &KdlNode,
-    manifest: &Path,
-) -> Result<(HashMap<String, Vec<FeatureMember>>, Vec<String>), String> {
+/// Each feature's members, and the default features.
+type ParsedFeatures = (HashMap<String, Vec<FeatureMember>>, Vec<String>);
+
+fn parse_features(node: &KdlNode, manifest: &Path) -> Result<ParsedFeatures, String> {
     if !node.entries().is_empty() {
         return Err(format!(
             "{}: `features` does not accept values or properties",

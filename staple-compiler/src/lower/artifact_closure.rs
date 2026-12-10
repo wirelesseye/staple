@@ -56,6 +56,7 @@ const MAX_REQUESTER_CHAIN: usize = 32;
 /// One scanner- or expander-produced request, applied by the engine after the
 /// hook returned and the graph was detached.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // Short-lived: applied and dropped within a step.
 pub(super) enum ClosureRequest {
     /// A source-function instance, already resolved through
     /// `LoweredProgram::resolve_instance_request` by the requester with a
@@ -1525,13 +1526,13 @@ impl LoweredProgram {
                 .artifacts
                 .iter()
                 .filter(|edge| edge.closure_phase)
-                .map(|edge| UseEdge::artifact_edge(edge))
+                .map(UseEdge::artifact_edge)
                 .collect::<Vec<_>>();
             let instance_edges = instance
                 .dependencies
                 .iter()
                 .filter(|edge| edge.closure_phase)
-                .map(|edge| UseEdge::instance_edge(edge))
+                .map(UseEdge::instance_edge)
                 .collect::<Vec<_>>();
             let Some(body) = &instance.body else {
                 if !artifact_edges.is_empty() || !instance_edges.is_empty() {
@@ -1860,8 +1861,8 @@ impl LoweredProgram {
                         record.storage,
                         crate::SymbolStorage::FunctionBinding
                             | crate::SymbolStorage::ExternalSymbol
-                    ) && !(record.storage == crate::SymbolStorage::GlobalStorage
-                        && record.has_global)
+                    ) && (record.storage != crate::SymbolStorage::GlobalStorage
+                        || !record.has_global)
                 });
                 if !owned {
                     report("symbol", symbol.0);
@@ -3903,11 +3904,11 @@ mod tests {
             body: StructuralBody::ProductDebug {
                 steps: vec![DebugStep::Element {
                     index: 0,
-                    delegate: DebugDelegate {
+                    delegate: Box::new(DebugDelegate {
                         value_type: CheckedType::I32,
                         callee: delegate,
                         callee_type: callable_type.clone(),
-                    },
+                    }),
                 }],
                 write,
             },

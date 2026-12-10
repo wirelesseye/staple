@@ -277,7 +277,7 @@ fn the_standard_library_unit_exports_what_a_program_declares() {
 #[test]
 fn the_standard_library_unit_has_no_foreign_definitions() {
     let std = symbols(&shared().std_ir);
-    assert!(std.get("main").is_none(), "a library unit has no entry");
+    assert!(!std.contains_key("main"), "a library unit has no entry");
     for name in std.keys().filter(|name| {
         name.starts_with("__staple_gc_") && !name.starts_with("__staple_gc_finalizer_thunk.")
     }) {

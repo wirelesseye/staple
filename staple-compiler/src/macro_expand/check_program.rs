@@ -1465,6 +1465,84 @@ fn package_library_macros(
     }
 }
 
+/// A macro's first parameter is the call's metadata, which macro code writes
+/// as a bare `(modifiers, visibility)`. As a function it is a `MacroCallMetadata`
+/// like any other wrapper, so the pattern names it.
+fn name_metadata_pattern(
+    value: &mut Expression,
+    syntax_module: ModuleId,
+    next_syntax_id: &mut usize,
+) {
+    let Expression::Function(function) = value else {
+        return;
+    };
+    let first = match &mut function.pattern {
+        Pattern::Product(parameters) if parameters.slotted => parameters.elements.first_mut(),
+        pattern => Some(pattern),
+    };
+    let Some(first) = first else {
+        return;
+    };
+    if !matches!(first, Pattern::Product(_)) {
+        return;
+    }
+    let argument = first.clone();
+    let mut syntax = argument.syntax().clone();
+    syntax.id = SyntaxId(*next_syntax_id);
+    *next_syntax_id += 1;
+    syntax.definition_module = Some(syntax_module.0);
+    *first = Pattern::Nominal(Box::new(staple_syntax::NominalPattern {
+        syntax,
+        namespace: None,
+        name: "MacroCallMetadata".to_owned(),
+        moved: false,
+        argument: Box::new(argument),
+        annotation: None,
+    }));
+}
+
+/// How many slots a macro signature's parameter has, when it is slotted.
+fn slot_count(annotation: &staple_syntax::Type) -> Option<usize> {
+    let staple_syntax::Type::Function(function) = annotation else {
+        return None;
+    };
+    match function.parameter.as_ref() {
+        staple_syntax::Type::Product(product) if product.slotted => Some(product.elements.len()),
+        _ => None,
+    }
+}
+
+/// A macro's parameters are written `(a; b) => body` but parsed one function
+/// per slot. As a function they are one slotted parameter, as the signature
+/// says, so the first `slots` functions become one.
+fn merge_slots(value: &mut Expression, slots: usize, next_syntax_id: &mut usize) {
+    let Expression::Function(outer) = value else {
+        return;
+    };
+    let mut patterns = vec![outer.pattern.clone()];
+    let mut body = outer.body.as_ref().clone();
+    while patterns.len() < slots {
+        let Expression::Function(inner) = body else {
+            return;
+        };
+        patterns.push(inner.pattern.clone());
+        body = inner.body.as_ref().clone();
+    }
+    let mut syntax = patterns[0].syntax().clone();
+    syntax.id = SyntaxId(*next_syntax_id);
+    *next_syntax_id += 1;
+    outer.pattern = Pattern::Product(Box::new(staple_syntax::ProductPattern {
+        slotted: true,
+        syntax,
+        elements: patterns,
+        rest: false,
+        mutable: false,
+        moved: false,
+        annotation: None,
+    }));
+    *outer.body = body;
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -2197,82 +2275,4 @@ mod tests {
             "{module_names:?}"
         );
     }
-}
-
-/// A macro's first parameter is the call's metadata, which macro code writes
-/// as a bare `(modifiers, visibility)`. As a function it is a `MacroCallMetadata`
-/// like any other wrapper, so the pattern names it.
-fn name_metadata_pattern(
-    value: &mut Expression,
-    syntax_module: ModuleId,
-    next_syntax_id: &mut usize,
-) {
-    let Expression::Function(function) = value else {
-        return;
-    };
-    let first = match &mut function.pattern {
-        Pattern::Product(parameters) if parameters.slotted => parameters.elements.first_mut(),
-        pattern => Some(pattern),
-    };
-    let Some(first) = first else {
-        return;
-    };
-    if !matches!(first, Pattern::Product(_)) {
-        return;
-    }
-    let argument = first.clone();
-    let mut syntax = argument.syntax().clone();
-    syntax.id = SyntaxId(*next_syntax_id);
-    *next_syntax_id += 1;
-    syntax.definition_module = Some(syntax_module.0);
-    *first = Pattern::Nominal(Box::new(staple_syntax::NominalPattern {
-        syntax,
-        namespace: None,
-        name: "MacroCallMetadata".to_owned(),
-        moved: false,
-        argument: Box::new(argument),
-        annotation: None,
-    }));
-}
-
-/// How many slots a macro signature's parameter has, when it is slotted.
-fn slot_count(annotation: &staple_syntax::Type) -> Option<usize> {
-    let staple_syntax::Type::Function(function) = annotation else {
-        return None;
-    };
-    match function.parameter.as_ref() {
-        staple_syntax::Type::Product(product) if product.slotted => Some(product.elements.len()),
-        _ => None,
-    }
-}
-
-/// A macro's parameters are written `(a; b) => body` but parsed one function
-/// per slot. As a function they are one slotted parameter, as the signature
-/// says, so the first `slots` functions become one.
-fn merge_slots(value: &mut Expression, slots: usize, next_syntax_id: &mut usize) {
-    let Expression::Function(outer) = value else {
-        return;
-    };
-    let mut patterns = vec![outer.pattern.clone()];
-    let mut body = outer.body.as_ref().clone();
-    while patterns.len() < slots {
-        let Expression::Function(inner) = body else {
-            return;
-        };
-        patterns.push(inner.pattern.clone());
-        body = inner.body.as_ref().clone();
-    }
-    let mut syntax = patterns[0].syntax().clone();
-    syntax.id = SyntaxId(*next_syntax_id);
-    *next_syntax_id += 1;
-    outer.pattern = Pattern::Product(Box::new(staple_syntax::ProductPattern {
-        slotted: true,
-        syntax,
-        elements: patterns,
-        rest: false,
-        mutable: false,
-        moved: false,
-        annotation: None,
-    }));
-    *outer.body = body;
 }

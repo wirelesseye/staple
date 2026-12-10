@@ -570,10 +570,9 @@ impl<'program, 'context> Backend<'program, 'context> {
                 .builder
                 .build_int_unsigned_div(padded, alignment, "layout.units")
                 .map_err(fail)?;
-            Ok(self
-                .builder
+            self.builder
                 .build_int_mul(count, alignment, "layout.rounded")
-                .map_err(fail)?)
+                .map_err(fail)
         };
         let mut carrier = RuntimeDescriptorLayout {
             store_size: one,
@@ -874,7 +873,7 @@ impl<'program, 'context> Backend<'program, 'context> {
         };
         Ok(self
             .context
-            .struct_type(&[self.context.i32_type().into(), payload.into()], false))
+            .struct_type(&[self.context.i32_type().into(), payload], false))
     }
 
     pub(crate) fn buffer_header_type(
@@ -990,8 +989,20 @@ impl<'program, 'context> Backend<'program, 'context> {
     pub(crate) fn until_frame_type(&self) -> inkwell::types::StructType<'context> {
         let ptr: BasicTypeEnum<'context> = self.context.ptr_type(AddressSpace::default()).into();
         let mut fields = vec![self.context.i8_type().into()];
-        fields.extend(std::iter::repeat(ptr).take(16));
+        fields.extend(std::iter::repeat_n(ptr, 16));
         self.context.struct_type(&fields, false)
+    }
+}
+
+/// Strips `Wrapper` wrappers from a place's container type
+/// before projecting a product field, shared by the emitter' place pointers.
+pub(crate) fn strip_place_wrappers(mut value_type: crate::CheckedType) -> crate::CheckedType {
+    loop {
+        match value_type {
+            ty if ty.handle_kind().is_some() => return ty,
+            crate::CheckedType::Wrapper { representation, .. } => value_type = *representation,
+            other => return other,
+        }
     }
 }
 
@@ -1262,7 +1273,7 @@ mod tests {
                 .count_param_types(),
             5 + signature.effects.resources.len() as u32
         );
-        signature.parameter = Box::new(CheckedType::I32);
+        *signature.parameter = CheckedType::I32;
         signature.effects.resources.push(crate::CheckedResource {
             value_type: CheckedType::I32,
             mutable: false,
@@ -1596,13 +1607,12 @@ mod tests {
                 if measurement_path.is_some()
                     && contains_product(&value_type)
                     && !crate::contains_type_parameter(&value_type)
+                    && let Ok(ty) = backend.compile_type(&value_type)
                 {
-                    if let Ok(ty) = backend.compile_type(&value_type) {
-                        measurements.insert(
-                            format!("{}:{value_type:?}", fixture.name),
-                            backend.target_data.get_store_size(&ty),
-                        );
-                    }
+                    measurements.insert(
+                        format!("{}:{value_type:?}", fixture.name),
+                        backend.target_data.get_store_size(&ty),
+                    );
                 }
                 checked += 1;
             }
@@ -1746,18 +1756,6 @@ mod tests {
                     "runtime-handle decision diverges for {value_type:?}",
                 );
             }
-        }
-    }
-}
-
-/// Strips `Wrapper` wrappers from a place's container type
-/// before projecting a product field, shared by the emitter' place pointers.
-pub(crate) fn strip_place_wrappers(mut value_type: crate::CheckedType) -> crate::CheckedType {
-    loop {
-        match value_type {
-            ty if ty.handle_kind().is_some() => return ty,
-            crate::CheckedType::Wrapper { representation, .. } => value_type = *representation,
-            other => return other,
         }
     }
 }

@@ -2602,7 +2602,7 @@ fn pattern_test_plan(
         PatternPlanShape::Nominal { target } => match subject {
             CheckedType::String
                 if target
-                    .and_then(|target| builtin_of(target))
+                    .and_then(builtin_of)
                     .is_some_and(|builtin| builtin == BuiltinType::String) =>
             {
                 plan.identity = LoweredPatternIdentity::String;
@@ -4430,15 +4430,7 @@ impl LoweredProgram {
         &mut self,
         module: &TypedModule,
         function: &ResolvedFunction,
-    ) -> Result<
-        (
-            BlockId,
-            Option<CheckedCoercion>,
-            Option<LoweredCoercionPlan>,
-            Vec<SymbolId>,
-        ),
-        Diagnostic,
-    > {
+    ) -> Result<LoweredFunctionBody, Diagnostic> {
         let owner = ExpressionOwner::Function(function.id);
         let provider_base = self.active_resource_providers.len();
         self.seed_function_providers(module, function);
@@ -4815,6 +4807,7 @@ impl LoweredProgram {
 
     /// Pushes one provider record for a function effect row or executable
     /// entry, returning its stable identity.
+    #[allow(clippy::too_many_arguments)]
     fn push_provider(
         &mut self,
         origin: Origin,
@@ -6980,8 +6973,12 @@ impl LoweredProgram {
         fields: &mut [Option<ExpressionId>],
     ) -> Result<(), Diagnostic> {
         let plan = module.product_default_plan(product.syntax.id).cloned();
-        for slot in 0..final_type.position_count() {
-            if fields[slot].is_some() {
+        for (slot, field) in fields
+            .iter_mut()
+            .enumerate()
+            .take(final_type.position_count())
+        {
+            if field.is_some() {
                 continue;
             }
             let default = plan
@@ -7011,7 +7008,7 @@ impl LoweredProgram {
                 default,
                 Some(expected.clone()),
             )?;
-            fields[slot] = Some(expression);
+            *field = Some(expression);
             steps.push(LoweredProductStep::Default {
                 slot,
                 expression,
@@ -8925,7 +8922,6 @@ impl LoweredProgram {
             &self.semantic_ids,
         )
         .map_err(|message| Diagnostic::new(origin.span.clone(), message))?;
-        let mut arguments = arguments;
         mark_call_temporary_drops(
             &target,
             &function_type,
@@ -9246,7 +9242,7 @@ impl LoweredProgram {
         owner: ExpressionOwner,
         context: ExpressionContext,
         argument: &Expression,
-    ) -> Result<Option<(Vec<CallArgumentPlacement>, Vec<LoweredCallStep>)>, Diagnostic> {
+    ) -> Result<Option<PlacedArguments>, Diagnostic> {
         // A product introduced into a `from` parameter is one value: it is
         // built (with its field defaults) as an ordinary product expression.
         if module
@@ -9681,8 +9677,8 @@ impl LoweredProgram {
             }
         }
         for (_, use_) in self.resource_uses.iter() {
-            match use_.provider {
-                Some(provider) => match self.resource_providers.get(provider) {
+            if let Some(provider) = use_.provider {
+                match self.resource_providers.get(provider) {
                     Some(record) => {
                         if record.resource.value_type != use_.resource.value_type {
                             diagnostics.push(Diagnostic::new(
@@ -9706,8 +9702,7 @@ impl LoweredProgram {
                         "provider",
                         provider.index(),
                     )),
-                },
-                None => {}
+                }
             }
         }
         for (_, with) in self.withs.iter() {
@@ -9735,34 +9730,31 @@ impl LoweredProgram {
                     with.body.index(),
                 ));
             }
-            match (
+            if let (Some(provider), Some(value)) = (
                 self.resource_providers.get(with.provider),
                 self.expressions.get(with.value),
             ) {
-                (Some(provider), Some(value)) => {
-                    if provider.kind != LoweredProviderOriginKind::Source {
-                        diagnostics.push(Diagnostic::new(
-                            with.origin.span.clone(),
-                            "lowered `with` references a non-source provider",
-                        ));
-                    }
-                    if !types_agree(&provider.resource.value_type, &value.value_type) {
-                        diagnostics.push(Diagnostic::new(
-                            with.origin.span.clone(),
-                            format!(
-                                "lowered `with` provider is `{}` but its value is `{}`",
-                                provider.resource.value_type, value.value_type
-                            ),
-                        ));
-                    }
-                    if provider.scope_exit != with.scope_exit {
-                        diagnostics.push(Diagnostic::new(
-                            with.origin.span.clone(),
-                            "lowered `with` scope-exit classification disagrees with its provider",
-                        ));
-                    }
+                if provider.kind != LoweredProviderOriginKind::Source {
+                    diagnostics.push(Diagnostic::new(
+                        with.origin.span.clone(),
+                        "lowered `with` references a non-source provider",
+                    ));
                 }
-                _ => {}
+                if !types_agree(&provider.resource.value_type, &value.value_type) {
+                    diagnostics.push(Diagnostic::new(
+                        with.origin.span.clone(),
+                        format!(
+                            "lowered `with` provider is `{}` but its value is `{}`",
+                            provider.resource.value_type, value.value_type
+                        ),
+                    ));
+                }
+                if provider.scope_exit != with.scope_exit {
+                    diagnostics.push(Diagnostic::new(
+                        with.origin.span.clone(),
+                        "lowered `with` scope-exit classification disagrees with its provider",
+                    ));
+                }
             }
         }
         for (_, callback) in self.reactive_callbacks.iter() {
@@ -10387,8 +10379,8 @@ impl LoweredProgram {
                 .symbols
                 .get(name.symbol)
                 .is_some_and(|symbol| symbol.derived);
-            match name.reactive {
-                Some(operation) => match self.reactive_operations.get(operation).map(|o| &o.kind) {
+            if let Some(operation) = name.reactive {
+                match self.reactive_operations.get(operation).map(|o| &o.kind) {
                     Some(LoweredReactiveOperationKind::SignalRead { symbol })
                         if *symbol == name.symbol && !derived => {}
                     Some(LoweredReactiveOperationKind::DerivedRead { symbol })
@@ -10403,8 +10395,7 @@ impl LoweredProgram {
                         "reactive operation",
                         operation.index(),
                     )),
-                },
-                None => {}
+                }
             }
         }
         for (_, call) in self.calls.iter() {
@@ -13690,10 +13681,9 @@ impl LoweredProgram {
                     .coros
                     .get(*coro)
                     .and_then(|coro| self.coroutine_plans.get(coro.plan))
+                    && let Some(body) = plan.body
                 {
-                    if let Some(body) = plan.body {
-                        self.collect_loop_items(body, depth, reached, diagnostics);
-                    }
+                    self.collect_loop_items(body, depth, reached, diagnostics);
                 }
             }
             LoweredExpressionKind::Await(await_) => {
@@ -14856,11 +14846,6 @@ fn capture_requires_cell(module: &TypedModule, symbol: SymbolId) -> bool {
         || module.is_derived_symbol(symbol)
 }
 
-/// Whether a symbol's place is reached through a shared binding cell rather
-/// than direct storage. Mutable/derived/initialization-checked locals and
-/// captures use cells; module symbols live in global storage and mutated
-/// parameters arrive as caller-provided pointers.
-
 /// Collects binding symbols from a resolved pattern in source order, matching
 /// how destructuring patterns bind symbols. Used for function parameters and
 /// top-level pattern bindings.
@@ -15152,6 +15137,7 @@ impl OwnedNode {
 /// Nodes reached by the ownership traversal from runtime roots. Every node is
 /// attributed to exactly one runtime owner so cross-owner references, not just
 /// unreachable nodes, can be diagnosed.
+#[derive(Default)]
 struct Reachability {
     expressions: HashSet<ExpressionId>,
     patterns: HashSet<PatternId>,
@@ -15174,31 +15160,6 @@ struct Reachability {
     /// First owner that reached each node, proving single ownership.
     owners: HashMap<OwnedNode, ExpressionOwner>,
     conflicts: Vec<Diagnostic>,
-}
-
-impl Default for Reachability {
-    fn default() -> Self {
-        Self {
-            expressions: HashSet::new(),
-            patterns: HashSet::new(),
-            places: HashSet::new(),
-            blocks: HashSet::new(),
-            items: HashSet::new(),
-            calls: HashSet::new(),
-            callable_values: HashSet::new(),
-            resource_providers: HashSet::new(),
-            resource_uses: HashSet::new(),
-            withs: HashSet::new(),
-            reactive_operations: HashSet::new(),
-            reactive_callbacks: HashSet::new(),
-            coroutine_plans: HashSet::new(),
-            coros: HashSet::new(),
-            awaits: HashSet::new(),
-            owner: None,
-            owners: HashMap::new(),
-            conflicts: Vec::new(),
-        }
-    }
 }
 
 impl Reachability {
@@ -15452,6 +15413,18 @@ fn variadic_argument(function_type: &CheckedFunctionType, slots: usize) -> bool 
             if product.variadic && slots >= product.position_count()
     )
 }
+
+/// A function body's block, its result coercion with that coercion's plan, and
+/// the symbols its parameter binds.
+type LoweredFunctionBody = (
+    BlockId,
+    Option<CheckedCoercion>,
+    Option<LoweredCoercionPlan>,
+    Vec<SymbolId>,
+);
+
+/// Where each argument goes, with the steps that evaluate them.
+type PlacedArguments = (Vec<CallArgumentPlacement>, Vec<LoweredCallStep>);
 
 /// One evaluated call-argument placement before pass modes are applied.
 #[derive(Clone)]
@@ -16026,10 +15999,10 @@ impl<'a> SourceCoverage<'a> {
             ));
         }
         for (index, item) in runtime.iter().enumerate() {
-            if !lowered_items
+            if lowered_items
                 .get(index)
                 .and_then(|id| self.program.items.get(*id))
-                .is_some_and(|lowered| lowered.origin.syntax == item.syntax().id)
+                .is_none_or(|lowered| lowered.origin.syntax != item.syntax().id)
             {
                 self.diagnostics.push(Diagnostic::new(
                     item.syntax().span.clone(),
@@ -16085,7 +16058,7 @@ impl<'a> SourceCoverage<'a> {
             owner,
             context: ExpressionContext::Primary,
         };
-        if self.program.expression_lookup.get(&key).is_none() {
+        if !self.program.expression_lookup.contains_key(&key) {
             self.diagnostics.push(Diagnostic::new(
                 syntax.span.clone(),
                 format!(
@@ -16643,13 +16616,15 @@ impl Lowerer {
     /// runtime source construct has a lowered counterpart. Nothing after this
     /// reads `module`.
     fn lower_source(&self, module: &TypedModule) -> (LoweredProgram, Vec<Diagnostic>) {
-        let mut program = LoweredProgram::default();
-        program.dictionary_pass_generic_calls = self.dictionary_pass_generic_calls;
-        program.dictionary_pass_effect_rows = self.dictionary_pass_effect_rows;
-        program.prebuilt_dependencies = self.prebuilt_dependencies;
-        program.linked_packages = self.linked_packages.clone();
-        program.entry_roots = self.entry_roots.clone();
-        program.pointer_width = self.pointer_width;
+        let mut program = LoweredProgram {
+            dictionary_pass_generic_calls: self.dictionary_pass_generic_calls,
+            dictionary_pass_effect_rows: self.dictionary_pass_effect_rows,
+            prebuilt_dependencies: self.prebuilt_dependencies,
+            linked_packages: self.linked_packages.clone(),
+            entry_roots: self.entry_roots.clone(),
+            pointer_width: self.pointer_width,
+            ..LoweredProgram::default()
+        };
         let mut diagnostics = validate_checked_module(module);
         if diagnostics.is_empty() {
             diagnostics.extend(program.snapshot(module));
@@ -16772,10 +16747,34 @@ fn bool_true_index(resolved: &ResolvedModule, sum: &crate::CheckedSumType) -> Op
             CheckedType::Wrapper { id, .. }
                 if resolved
                     .type_declarations()
-                    .get(&id)
+                    .get(id)
                     .is_some_and(|declaration| declaration.name == "True")
         )
     })
+}
+
+#[cfg(test)]
+impl LoweredProgram {
+    pub(crate) fn test_cstring_type(&self) -> CheckedType {
+        let metadata = self
+            .types
+            .iter()
+            .find(|(_, _, ty)| ty.builtin == Some(BuiltinType::CString))
+            .expect("CString declaration")
+            .2;
+        CheckedType::Wrapper {
+            id: metadata.semantic_id,
+            name: "std.cinterop.CString".to_owned(),
+            arguments: Vec::new(),
+            representation: Box::new(
+                metadata
+                    .representation
+                    .clone()
+                    .expect("CString representation"),
+            ),
+            introduction: crate::typecheck::WrapperIntroduction::Explicit,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -17425,16 +17424,18 @@ mod tests {
             .collect()
     }
 
-    fn normalized_modules(
-        program: &LoweredProgram,
-    ) -> Vec<(
+    /// A module's key, qualified name, parent, whether it is a companion, its
+    /// initialization index and its runtime categories.
+    type NormalizedModule = (
         ModuleId,
         String,
         Option<ModuleId>,
         bool,
         usize,
         Vec<&'static str>,
-    )> {
+    );
+
+    fn normalized_modules(program: &LoweredProgram) -> Vec<NormalizedModule> {
         program
             .modules
             .iter()
@@ -19763,8 +19764,7 @@ mod tests {
     fn representative_expressions() -> Vec<(&'static str, Expression)> {
         use staple_syntax::*;
         let syntax = compiler_syntax();
-        let mut expressions = Vec::new();
-        expressions.push((
+        let mut expressions = vec![(
             "Function",
             Expression::Function(Box::new(FunctionExpression {
                 generics: None,
@@ -19773,7 +19773,7 @@ mod tests {
                 effect_lower_bound: None,
                 body: Box::new(name_expression("value")),
             })),
-        ));
+        )];
         expressions.push((
             "TypeApplication",
             Expression::TypeApplication(Box::new(TypeApplicationExpression {
@@ -20977,8 +20977,7 @@ mod tests {
             calls
                 .iter()
                 .any(|call| call.arguments.iter().any(|argument| {
-                    argument.pass_mode == LoweredArgumentPassMode::Value
-                        && argument.temporary == false
+                    argument.pass_mode == LoweredArgumentPassMode::Value && !argument.temporary
                 }))
         );
         assert!(
@@ -25288,23 +25287,21 @@ mod tests {
         );
         assert_ne!(outer[0].body, inner[0].body);
         assert_ne!(outer[0].body_syntax, inner[0].body_syntax);
-        assert_eq!(
+        assert!(
             program
                 .functions
                 .get(outer[0].thunk)
                 .unwrap()
                 .class
-                .coroutine_body,
-            true
+                .coroutine_body
         );
-        assert_eq!(
+        assert!(
             program
                 .functions
                 .get(inner[0].thunk)
                 .unwrap()
                 .class
-                .coroutine_body,
-            true
+                .coroutine_body
         );
     }
 
@@ -25618,9 +25615,8 @@ mod tests {
         let orders = program
             .instances
             .iter()
-            .filter_map(|(id, instance)| {
-                (instance.template == identity).then(|| program.instance_runtime_order(id).unwrap())
-            })
+            .filter(|(_, instance)| instance.template == identity)
+            .map(|(id, _)| program.instance_runtime_order(id).unwrap())
             .collect::<Vec<_>>();
         assert!(
             orders.iter().any(Vec::is_empty),
@@ -25641,8 +25637,10 @@ mod tests {
                 "def build: () -> (<T> move T -> T) = () => make 42\n",
                 "let stored = build ()\n",
             ));
-            let mut program = LoweredProgram::default();
-            program.dictionary_pass_generic_calls = dictionary;
+            let mut program = LoweredProgram {
+                dictionary_pass_generic_calls: dictionary,
+                ..LoweredProgram::default()
+            };
             assert!(program.snapshot(&module).is_empty());
             if dictionary {
                 program.compute_dynamic_support();
@@ -25804,8 +25802,10 @@ mod tests {
             "let generic = apply 42\n",
         ));
         for dictionary in [false, true] {
-            let mut program = LoweredProgram::default();
-            program.dictionary_pass_generic_calls = dictionary;
+            let mut program = LoweredProgram {
+                dictionary_pass_generic_calls: dictionary,
+                ..LoweredProgram::default()
+            };
             assert!(program.snapshot(&module).is_empty());
             let calls = program
                 .calls
@@ -25889,8 +25889,10 @@ mod tests {
             "let nested = apply 42\n",
         ));
         for dictionary in [false, true] {
-            let mut program = LoweredProgram::default();
-            program.dictionary_pass_generic_calls = dictionary;
+            let mut program = LoweredProgram {
+                dictionary_pass_generic_calls: dictionary,
+                ..LoweredProgram::default()
+            };
             assert!(program.snapshot(&module).is_empty());
             if dictionary {
                 program.compute_dynamic_support();
@@ -25950,8 +25952,10 @@ mod tests {
                 "}\n",
                 "let stored = store 42\n",
             ));
-            let mut program = LoweredProgram::default();
-            program.dictionary_pass_generic_calls = dictionary;
+            let mut program = LoweredProgram {
+                dictionary_pass_generic_calls: dictionary,
+                ..LoweredProgram::default()
+            };
             assert!(program.snapshot(&module).is_empty());
             if dictionary {
                 program.compute_dynamic_support();
@@ -25989,8 +25993,10 @@ mod tests {
                 "def build: () -> (<T> move T -> Box<T>) = () => make 42\n",
                 "let stored = build ()\n",
             ));
-            let mut program = LoweredProgram::default();
-            program.dictionary_pass_generic_calls = dictionary;
+            let mut program = LoweredProgram {
+                dictionary_pass_generic_calls: dictionary,
+                ..LoweredProgram::default()
+            };
             assert!(program.snapshot(&module).is_empty());
             if dictionary {
                 program.compute_dynamic_support();
@@ -26099,8 +26105,10 @@ mod tests {
             let module = checked_program(&format!(
                 "{make_source}def build: () -> (<T> move T ->{state} (I32, T)) = () => make 42\nlet stored = build ()\n"
             ));
-            let mut program = LoweredProgram::default();
-            program.dictionary_pass_generic_calls = dictionary;
+            let mut program = LoweredProgram {
+                dictionary_pass_generic_calls: dictionary,
+                ..LoweredProgram::default()
+            };
             assert!(program.snapshot(&module).is_empty());
             if dictionary {
                 program.compute_dynamic_support();
@@ -26202,8 +26210,10 @@ mod tests {
             "def build: () -> (<T> move T -> (I32, T)) = () => make 42\n",
             "let stored = build ()\n",
         ));
-        let mut program = LoweredProgram::default();
-        program.dictionary_pass_generic_calls = true;
+        let mut program = LoweredProgram {
+            dictionary_pass_generic_calls: true,
+            ..LoweredProgram::default()
+        };
         assert!(program.snapshot(&module).is_empty());
         program.compute_dynamic_support();
         let probe = program
@@ -27672,9 +27682,8 @@ mod tests {
 
     #[test]
     fn validator_rejects_dangling_pattern_place_and_item_references() {
-        let module = checked_program(concat!(
-            "def places = (mut value: I32) => { value = value + 1; value }\n",
-        ));
+        let module =
+            checked_program("def places = (mut value: I32) => { value = value + 1; value }\n");
         let mut program = LoweredProgram::default();
         assert!(program.snapshot(&module).is_empty());
         assert!(program.validate().is_empty());
@@ -27860,30 +27869,6 @@ mod tests {
                     }
                 );
             }
-        }
-    }
-}
-
-#[cfg(test)]
-impl LoweredProgram {
-    pub(crate) fn test_cstring_type(&self) -> CheckedType {
-        let metadata = self
-            .types
-            .iter()
-            .find(|(_, _, ty)| ty.builtin == Some(BuiltinType::CString))
-            .expect("CString declaration")
-            .2;
-        CheckedType::Wrapper {
-            id: metadata.semantic_id,
-            name: "std.cinterop.CString".to_owned(),
-            arguments: Vec::new(),
-            representation: Box::new(
-                metadata
-                    .representation
-                    .clone()
-                    .expect("CString representation"),
-            ),
-            introduction: crate::typecheck::WrapperIntroduction::Explicit,
         }
     }
 }

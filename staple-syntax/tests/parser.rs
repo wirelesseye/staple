@@ -3609,7 +3609,8 @@ fn forall_does_not_change_expression_or_explicit_argument_parsing() {
     }
     assert!(parse("let value = f.<<T> T -> T>\n").is_err());
     parse("let identity: <T> T -> T = x => x\n").unwrap();
-    for keyword in ["const"] {
+    {
+        let keyword = "const";
         let error = parse(&format!("{keyword} identity: <T> T -> T = x => x\n")).unwrap_err();
         assert_eq!(
             error.message,

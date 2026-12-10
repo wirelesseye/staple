@@ -235,8 +235,7 @@ pub(super) fn select_concrete_trait_method(
     )
 }
 
-/// The same selection with an explicit instance-edge kind, so the
-/// `BufferClone` element copy records a `CloneMethod` edge instead of the
+/// The same selection with an explicit instance-edge kind instead of the
 /// generic trait-method kind.
 pub(super) fn select_concrete_trait_method_with_kind(
     program: &LoweredProgram,
@@ -355,12 +354,10 @@ pub(super) fn select_concrete_trait_method_with_kind(
                 },
             })
         }
-        TraitEvidence::DeclaredBound { .. } => {
-            return Err(internal_invariant(
-                origin.span.clone(),
-                "trait evidence was resolved before artifact selection",
-            ));
-        }
+        TraitEvidence::DeclaredBound { .. } => Err(internal_invariant(
+            origin.span.clone(),
+            "trait evidence was resolved before artifact selection",
+        )),
     }
 }
 
@@ -829,11 +826,11 @@ fn structural_debug_body(
                 requests.push(selected.request);
                 steps.push(DebugStep::Element {
                     index,
-                    delegate: DebugDelegate {
+                    delegate: Box::new(DebugDelegate {
                         value_type: element.value_type.clone(),
                         callee: selected.callee,
                         callee_type: selected.callee_type,
-                    },
+                    }),
                 });
             }
             steps.push(DebugStep::Write(")".to_string()));

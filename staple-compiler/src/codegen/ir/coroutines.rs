@@ -111,6 +111,7 @@ impl<'program, 'context> Backend<'program, 'context> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_coroutine_resume_dispatch(
         &self,
         function: FunctionValue<'context>,
@@ -383,6 +384,7 @@ impl<'program, 'context> Backend<'program, 'context> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_coroutine_creation(
         &self,
         frame_type: StructType<'context>,
@@ -1036,6 +1038,7 @@ pub(crate) enum ExternalAwaitKind {
 }
 
 impl<'program, 'context> Backend<'program, 'context> {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_external_await_suspend(
         &mut self,
         function: FunctionValue<'context>,
@@ -1293,6 +1296,7 @@ impl<'program, 'context> Backend<'program, 'context> {
 }
 
 impl<'program, 'context> Backend<'program, 'context> {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_coroutine_cancel_teardown(
         &mut self,
         resume_fn: FunctionValue<'context>,

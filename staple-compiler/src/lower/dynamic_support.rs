@@ -1265,6 +1265,52 @@ impl SupportWalker<'_> {
     }
 }
 
+/// Every type parameter id a type mentions, including inside schemes and
+/// effect rows' resource types.
+fn collect_parameter_ids(ty: &CheckedType, ids: &mut HashSet<crate::TypeParameterId>) {
+    match ty {
+        CheckedType::Parameter { id, .. } => {
+            ids.insert(*id);
+        }
+        CheckedType::Forall(scheme) => {
+            collect_parameter_ids(&scheme.body, ids);
+            for bound in &scheme.trait_bounds {
+                for argument in &bound.arguments {
+                    collect_parameter_ids(argument, ids);
+                }
+            }
+        }
+        CheckedType::Function(function) => {
+            collect_parameter_ids(&function.parameter, ids);
+            collect_parameter_ids(&function.result, ids);
+        }
+        CheckedType::Product(product) => {
+            for run in &product.runs {
+                if let Some(label) = &run.element.label {
+                    ids.insert(label.id);
+                }
+                collect_parameter_ids(&run.element.value_type, ids);
+                if let crate::RunCount::Symbolic(count) = &run.count {
+                    collect_parameter_ids(count, ids);
+                }
+            }
+        }
+        CheckedType::Sum(sum) => {
+            for alternative in &sum.alternatives {
+                collect_parameter_ids(alternative, ids);
+            }
+        }
+        CheckedType::Wrapper { representation, .. } => collect_parameter_ids(representation, ids),
+
+        CheckedType::Opaque { arguments, .. } | CheckedType::TypeConstructor { arguments, .. } => {
+            for argument in arguments {
+                collect_parameter_ids(argument, ids);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1821,54 +1867,8 @@ mod tests {
             "the corpus must contain effect-generic templates"
         );
         assert!(
-            in_scope <= IN_SCOPE_BASELINE,
+            in_scope == IN_SCOPE_BASELINE,
             "in-scope rejections rose to {in_scope}, above the {IN_SCOPE_BASELINE} baseline"
         );
-    }
-}
-
-/// Every type parameter id a type mentions, including inside schemes and
-/// effect rows' resource types.
-fn collect_parameter_ids(ty: &CheckedType, ids: &mut HashSet<crate::TypeParameterId>) {
-    match ty {
-        CheckedType::Parameter { id, .. } => {
-            ids.insert(*id);
-        }
-        CheckedType::Forall(scheme) => {
-            collect_parameter_ids(&scheme.body, ids);
-            for bound in &scheme.trait_bounds {
-                for argument in &bound.arguments {
-                    collect_parameter_ids(argument, ids);
-                }
-            }
-        }
-        CheckedType::Function(function) => {
-            collect_parameter_ids(&function.parameter, ids);
-            collect_parameter_ids(&function.result, ids);
-        }
-        CheckedType::Product(product) => {
-            for run in &product.runs {
-                if let Some(label) = &run.element.label {
-                    ids.insert(label.id);
-                }
-                collect_parameter_ids(&run.element.value_type, ids);
-                if let crate::RunCount::Symbolic(count) = &run.count {
-                    collect_parameter_ids(count, ids);
-                }
-            }
-        }
-        CheckedType::Sum(sum) => {
-            for alternative in &sum.alternatives {
-                collect_parameter_ids(alternative, ids);
-            }
-        }
-        CheckedType::Wrapper { representation, .. } => collect_parameter_ids(representation, ids),
-
-        CheckedType::Opaque { arguments, .. } | CheckedType::TypeConstructor { arguments, .. } => {
-            for argument in arguments {
-                collect_parameter_ids(argument, ids);
-            }
-        }
-        _ => {}
     }
 }

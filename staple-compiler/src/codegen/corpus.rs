@@ -4849,7 +4849,7 @@ mod tests {
         use crate::lower::census::assert_catalog_census;
         let lowered = lower(
             "def twice: I32 -> I32 = value => value + value\nlet answer = twice 21\n",
-            &workspace_root(),
+            workspace_root(),
         );
         let context = Context::create();
         let emitted = crate::codegen::lowered_emissions(&context, &lowered).expect("strict");

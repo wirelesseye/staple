@@ -2191,12 +2191,7 @@ mod tests {
                 >= 2,
             "{labels:?}"
         );
-        assert!(
-            labels
-                .iter()
-                .any(|token| *token == ("when_clauses", FUNCTION)),
-            "{labels:?}"
-        );
+        assert!(labels.contains(&("when_clauses", FUNCTION)), "{labels:?}");
     }
 
     #[test]

@@ -275,7 +275,7 @@ pub(super) fn environment_recipe_bound(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DictionaryRecipe {
     Environment(EnvironmentDictionaryRecipe),
-    Static(crate::specialization::ArtifactRequestKey),
+    Static(Box<crate::specialization::ArtifactRequestKey>),
     /// A generic implementation selected at abstract types, applied to the
     /// caller's descriptors and recipes. The dictionary is built in GC
     /// memory so it may outlive the frame.
@@ -331,7 +331,7 @@ pub(crate) struct BuilderMember {
 pub(crate) enum MemberDictionary {
     /// The dictionary being built (a defaulted member's own bound).
     Itself,
-    Recipe(DictionaryCallArgument),
+    Recipe(Box<DictionaryCallArgument>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -346,7 +346,7 @@ pub(crate) struct DictionaryCallArgument {
 #[derive(Debug, Clone)]
 pub(super) enum DictionarySelection {
     Environment(EnvironmentDictionaryRecipe),
-    Static(crate::specialization::ArtifactRequestKey),
+    Static(Box<crate::specialization::ArtifactRequestKey>),
     Build(Box<BuildSelection>),
     Structural(Box<StructuralSelection>),
 }
@@ -396,7 +396,7 @@ pub(super) struct GenericMember {
 #[derive(Debug, Clone)]
 pub(super) enum MemberDictionarySelection {
     Itself,
-    Select(crate::CheckedTraitBound, DictionarySelection),
+    Select(crate::CheckedTraitBound, Box<DictionarySelection>),
 }
 
 const SELECTION_DEPTH: usize = 8;
@@ -435,7 +435,7 @@ fn select_at_depth(
         // as at run-time types.
         return match static_request(program, obligation, origin) {
             Ok(super::artifact_closure::ClosureRequest::Artifact { key, .. }) => {
-                Ok(DictionarySelection::Static(key))
+                Ok(DictionarySelection::Static(Box::new(key)))
             }
             Ok(_) => unreachable!(),
             Err(error) => select_structural(program, environment, obligation, origin, depth)
@@ -514,7 +514,7 @@ fn select_at_depth(
             } else {
                 let selection =
                     select_at_depth(program, environment, &at_caller, origin, depth + 1)?;
-                MemberDictionarySelection::Select(at_caller, selection)
+                MemberDictionarySelection::Select(at_caller, Box::new(selection))
             });
         }
         let implementation = program
@@ -1054,10 +1054,10 @@ pub(super) fn materialize_recipe(
                     dictionaries.push(match dictionary {
                         MemberDictionarySelection::Itself => MemberDictionary::Itself,
                         MemberDictionarySelection::Select(obligation, nested) => {
-                            MemberDictionary::Recipe(DictionaryCallArgument {
+                            MemberDictionary::Recipe(Box::new(DictionaryCallArgument {
                                 obligation: obligation.clone(),
                                 recipe: materialize_recipe(program, nested, instance, origin)?,
-                            })
+                            }))
                         }
                     });
                 }
@@ -1491,6 +1491,7 @@ pub(super) fn plan_slot_call(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn instantiate_slot_call(
     program: &super::LoweredProgram,
     enclosing: &super::instance_resolution::ResolvedInstanceRequest,
@@ -2292,7 +2293,7 @@ pub(super) fn scan_instance(
                 else {
                     unreachable!()
                 };
-                if selected != key {
+                if *selected != **key {
                     return Err(vec![staple_syntax::Diagnostic::new(
                         origin.span.clone(),
                         "dictionary recipe selection changed",
@@ -2326,7 +2327,7 @@ pub(super) fn scan_instance(
                 else {
                     unreachable!()
                 };
-                if selected != key {
+                if *selected != **key {
                     return Err(vec![staple_syntax::Diagnostic::new(
                         origin.span.clone(),
                         "dictionary recipe selection changed",
@@ -2463,7 +2464,7 @@ pub(super) fn scan_initializer(
             else {
                 unreachable!()
             };
-            if selected != key {
+            if *selected != **key {
                 return Err(vec![staple_syntax::Diagnostic::new(
                     origin.span.clone(),
                     "initializer dictionary recipe selection changed",

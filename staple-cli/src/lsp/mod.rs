@@ -82,7 +82,7 @@ struct Server {
 /// How the server expands macro calls.
 enum MacroSetup {
     /// With compiled macros' libraries, built in the background.
-    Builds(macros::MacroBuilds),
+    Builds(Box<macros::MacroBuilds>),
     /// Not at all, for the reason given: a call that needs a library stays
     /// unexpanded and says why.
     Unavailable(String),
@@ -200,7 +200,7 @@ fn serve(arguments: Vec<std::ffi::OsString>) -> Result<(), String> {
             ..config
         })
     }) {
-        Ok(builds) => MacroSetup::Builds(builds),
+        Ok(builds) => MacroSetup::Builds(Box::new(builds)),
         Err(message) => {
             eprintln!("staple: macros are not expanded: {message}");
             MacroSetup::Unavailable(message)
@@ -3684,7 +3684,7 @@ mod tests {
             connection,
             documents: HashMap::new(),
             published_by_root: HashMap::new(),
-            macros: MacroSetup::Builds(macros),
+            macros: MacroSetup::Builds(Box::new(macros)),
             stdlib: Some(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()

@@ -487,12 +487,11 @@ impl<'a> OwnershipChecker<'a> {
                                 }
                             } else {
                                 let mut operand_function = plan.function.clone();
-                                operand_function.parameter = Box::new(
-                                    self.module
-                                        .type_of_expression(argument.syntax().id)
-                                        .expect("checked call operand type")
-                                        .clone(),
-                                );
+                                *operand_function.parameter = self
+                                    .module
+                                    .type_of_expression(argument.syntax().id)
+                                    .expect("checked call operand type")
+                                    .clone();
                                 let remap = |markers: &[crate::CheckedMutation]| {
                                     markers
                                         .iter()
@@ -728,10 +727,10 @@ impl<'a> OwnershipChecker<'a> {
             self.check_expression(argument, true);
             return;
         };
-        if callee.mutations.contains(&crate::CheckedMutation::Whole) {
-            if let Some(symbol) = self.module.symbol_for(argument.syntax().id) {
-                self.check_borrow_conflict(symbol, BorrowKind::Mutable, argument.syntax());
-            }
+        if callee.mutations.contains(&crate::CheckedMutation::Whole)
+            && let Some(symbol) = self.module.symbol_for(argument.syntax().id)
+        {
+            self.check_borrow_conflict(symbol, BorrowKind::Mutable, argument.syntax());
         }
         if callee.moves.contains(&crate::CheckedMutation::Whole) {
             self.check_expression(argument, true);

@@ -122,7 +122,7 @@ pub(crate) enum LoweredBoundTarget {
     /// intrinsic, or ordinary constructor call).
     Route(LoweredCallableCategory),
     /// A trait member read from a dictionary at a run-time obligation.
-    Dictionary(super::trait_dictionaries::DictionarySlotCall),
+    Dictionary(Box<super::trait_dictionaries::DictionarySlotCall>),
 }
 
 impl LoweredBoundTarget {
@@ -2933,8 +2933,7 @@ impl<'a> BodyCloner<'a> {
             function_type,
             ..
         } = &original.kind
-        {
-            if let Some(instance) = self.request_function(
+            && let Some(instance) = self.request_function(
                 *evaluator,
                 &original.origin,
                 function_type.clone(),
@@ -2943,12 +2942,12 @@ impl<'a> BodyCloner<'a> {
                 false,
                 false,
                 false,
-            ) {
-                self.body.bindings.insert(
-                    LoweredBindingSite::DerivedEvaluator(new),
-                    LoweredBoundTarget::Instance(instance),
-                );
-            }
+            )
+        {
+            self.body.bindings.insert(
+                LoweredBindingSite::DerivedEvaluator(new),
+                LoweredBoundTarget::Instance(instance),
+            );
         }
         new
     }
@@ -3186,6 +3185,7 @@ impl<'a> BodyCloner<'a> {
     // Binding sites to the specialization graph.
     // ------------------------------------------------------------------
 
+    #[allow(clippy::too_many_arguments)]
     fn request_function(
         &mut self,
         function: FunctionId,
@@ -3441,9 +3441,10 @@ impl<'a> BodyCloner<'a> {
                             &original.origin,
                         ) {
                             Ok(dispatch) => {
-                                self.body
-                                    .bindings
-                                    .insert(site, LoweredBoundTarget::Dictionary(dispatch));
+                                self.body.bindings.insert(
+                                    site,
+                                    LoweredBoundTarget::Dictionary(Box::new(dispatch)),
+                                );
                             }
                             Err(diagnostic) => self.diagnostics.push(diagnostic),
                         }
@@ -3722,7 +3723,7 @@ impl<'a> BodyCloner<'a> {
                     }
                     self.body
                         .bindings
-                        .insert(site, LoweredBoundTarget::Dictionary(dispatch));
+                        .insert(site, LoweredBoundTarget::Dictionary(Box::new(dispatch)));
                 }
                 Err(diagnostic) => self.diagnostics.push(diagnostic),
             }
@@ -3899,6 +3900,7 @@ impl<'a> BodyCloner<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bind_constructor_adapter(
         &mut self,
         site: LoweredBindingSite,
@@ -4285,6 +4287,7 @@ impl LoweredProgram {
 
     /// Records the conversions between a caller and a callee whose ABIs
     /// differ: `signature` is the callee's own (dynamic-shape) function type.
+    #[allow(clippy::too_many_arguments)]
     fn reabstraction_across(
         call_id: LoweredCallId,
         call: &LoweredCall,
@@ -4454,7 +4457,7 @@ impl<'a> BodyValidator<'a> {
             );
         }
         if let Some(template) = self.program.functions.get(self.instance.template) {
-            let template_parameters = template.parameters.iter().copied().collect::<Vec<_>>();
+            let template_parameters = template.parameters.to_vec();
             let body_parameters = self
                 .body
                 .parameters
@@ -4538,17 +4541,19 @@ impl<'a> BodyValidator<'a> {
                     .iter()
                     .zip(&self.body.dictionary_environment_recipes)
                 {
-                    if let Some(recipe) = recipe {
-                        if super::trait_dictionaries::environment_recipe_bound(
+                    if let Some(recipe) = recipe
+                        && super::trait_dictionaries::environment_recipe_bound(
                             self.program,
                             &declared,
                             recipe,
                         )
                         .as_ref()
                             != Some(bound)
-                        {
-                            self.report(self.body.origin.span.clone(), "instance dictionary prerequisite recipe carries the wrong obligation");
-                        }
+                    {
+                        self.report(
+                            self.body.origin.span.clone(),
+                            "instance dictionary prerequisite recipe carries the wrong obligation",
+                        );
                     }
                 }
                 if self.body.dictionary_obligations != expected {
@@ -5500,13 +5505,13 @@ impl<'a> BodyValidator<'a> {
             );
         }
         if let Some(provider) = use_.provider {
-            if let Some(provider_record) = self.body.resource_providers.get(provider) {
-                if use_.indirect != provider_record.indirect {
-                    self.report(
-                        use_.origin.span.clone(),
-                        "resource use indirectness disagrees with its concrete provider",
-                    );
-                }
+            if let Some(provider_record) = self.body.resource_providers.get(provider)
+                && use_.indirect != provider_record.indirect
+            {
+                self.report(
+                    use_.origin.span.clone(),
+                    "resource use indirectness disagrees with its concrete provider",
+                );
             }
             self.visit_provider(provider);
         }
@@ -5947,7 +5952,7 @@ impl<'a> BodyValidator<'a> {
             if let LoweredBoundTarget::Dictionary(dispatch) = target
                 && let Some(origin) = self.site_origin(*site)
             {
-                recipe_member_instances(&dispatch.recipe, &origin, &mut members);
+                recipe_member_instances(&dispatch.recipe, origin, &mut members);
             }
         }
         for (instance, origin) in members {
@@ -6290,13 +6295,10 @@ mod tests {
             .unwrap_or_else(|| panic!("no lowered function named {name}"))
     }
 
-    fn instance_of<'a>(
-        program: &'a LoweredProgram,
+    fn instance_of(
+        program: &LoweredProgram,
         function: FunctionId,
-    ) -> (
-        FunctionInstanceId,
-        &'a super::super::LoweredFunctionInstance,
-    ) {
+    ) -> (FunctionInstanceId, &super::super::LoweredFunctionInstance) {
         program
             .instances
             .iter()
@@ -6788,17 +6790,17 @@ mod tests {
                 );
             }
             for (_, call) in body.calls.iter() {
-                if let Some(evidence) = &call.evidence {
-                    if matches!(
+                if let Some(evidence) = &call.evidence
+                    && matches!(
                         call.target.category(),
                         LoweredCallableCategory::TraitImplementation
                             | LoweredCallableCategory::StructuralTraitMethod
-                    ) {
-                        assert!(
-                            !matches!(evidence, TraitEvidence::DeclaredBound { .. }),
-                            "a trait call keeps a deferred recipe"
-                        );
-                    }
+                    )
+                {
+                    assert!(
+                        !matches!(evidence, TraitEvidence::DeclaredBound { .. }),
+                        "a trait call keeps a deferred recipe"
+                    );
                 }
             }
         }
@@ -7008,10 +7010,10 @@ mod tests {
                 }
             }
             for (_, value) in body.callable_values.iter() {
-                if let Some(closure) = &value.closure {
-                    if !closure.captures.is_empty() {
-                        saw_capture = true;
-                    }
+                if let Some(closure) = &value.closure
+                    && !closure.captures.is_empty()
+                {
+                    saw_capture = true;
                 }
             }
             for (_, use_) in body.resource_uses.iter() {

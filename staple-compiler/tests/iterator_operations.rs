@@ -166,8 +166,7 @@ fn lazy_adapters_reject_effectful_functions() {
         "    ()\n",
         "}\n",
     ))
-    .err()
-    .expect("an effectful `map` function should be rejected");
+    .expect_err("an effectful `map` function should be rejected");
     assert!(
         errors.iter().any(|error| error.message.contains("IO")),
         "{errors:?}"
@@ -183,8 +182,7 @@ fn lazy_adapters_reject_effectful_inline_lambdas() {
         "    ()\n",
         "}\n",
     ))
-    .err()
-    .expect("an effectful inline `map` function should be rejected");
+    .expect_err("an effectful inline `map` function should be rejected");
     assert!(
         errors.iter().any(|error| error.message.contains("IO")),
         "{errors:?}"
@@ -197,8 +195,7 @@ fn consumers_propagate_their_function_effects() {
         "use std.io.println\n",
         "def quiet: () -> () = () => (1 .. 4) |> for_each (x => println \"${x}\")\n",
     ))
-    .err()
-    .expect("a pure function cannot call `for_each` with an effectful function");
+    .expect_err("a pure function cannot call `for_each` with an effectful function");
     assert!(
         errors.iter().any(|error| error.message.contains("IO")),
         "{errors:?}"
@@ -227,8 +224,7 @@ fn operations_are_iterator_members_rather_than_prelude_names() {
         "own count: 3\npipe count: 4\nnamed sum: 10\nnamed map: 18\n"
     );
     let errors = check("let total = map (0 .. 3) (x => x)\n")
-        .err()
-        .expect("`map` is no longer a free function");
+        .expect_err("`map` is no longer a free function");
     assert!(
         errors.iter().any(|error| error.message.contains("map")),
         "{errors:?}"

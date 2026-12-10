@@ -28,6 +28,14 @@ use staple_syntax::{
 
 mod product_spreads;
 
+/// The trait and subtype bounds a callable symbol declares.
+type DeclaredBounds = (Vec<CheckedTraitBound>, Vec<CheckedSubtypeBound>);
+
+/// A checked module with the diagnostics recovered from, or the diagnostics
+/// that stopped checking.
+type RecoveredCheck = Result<(TypedModule, Vec<Diagnostic>), Vec<Diagnostic>>;
+
+#[allow(clippy::enum_variant_names)]
 enum PlaceIssue {
     /// The root binding is not declared `mut` and cannot be reassigned.
     NotReassignable(String),
@@ -2522,6 +2530,7 @@ fn strip_effect_set_aliases(mut effects: CheckedEffectSet) -> CheckedEffectSet {
     effects
 }
 
+#[cfg(debug_assertions)]
 fn scheme_contains_alias(scheme: &CheckedScheme) -> bool {
     scheme.body.contains_alias()
         || scheme
@@ -2544,6 +2553,7 @@ fn function_contains_alias(function: &CheckedFunctionType) -> bool {
         || function.result.contains_alias()
 }
 
+#[cfg(debug_assertions)]
 fn product_contains_alias(product: &CheckedProductType) -> bool {
     product.runs.iter().any(|run| {
         run.element.value_type.contains_alias()
@@ -3994,14 +4004,14 @@ impl TypedModule {
             .filter_map(|parameter| self.resolved.type_parameter_for(parameter.syntax().id));
         let substitutions = parameters.zip(arguments.iter().cloned()).collect();
         let representation =
-            substitute_type(self.type_representations.get(&id)?.clone(), &substitutions);
+            substitute_type(self.type_representations.get(id)?.clone(), &substitutions);
         let mut ty = ty.clone();
         if let CheckedType::Wrapper {
             representation: target,
             ..
         } = &mut ty
         {
-            *target = Box::new(representation);
+            **target = representation;
         }
         Some(ty)
     }
@@ -4636,8 +4646,7 @@ pub struct TypeChecker {
     /// Direct declared bounds, without prerequisite expansion.
     function_declared_bounds: Arc<HashMap<FunctionId, Vec<CheckedTraitBound>>>,
     function_subtype_bounds: HashMap<FunctionId, Vec<CheckedSubtypeBound>>,
-    callable_symbol_bounds:
-        Arc<HashMap<SymbolId, (Vec<CheckedTraitBound>, Vec<CheckedSubtypeBound>)>>,
+    callable_symbol_bounds: Arc<HashMap<SymbolId, DeclaredBounds>>,
     declared_scheme_symbols: Arc<HashSet<SymbolId>>,
     explicit_application_schemes: HashMap<SyntaxId, CheckedScheme>,
     trait_method_types: HashMap<TraitMethodId, CheckedType>,
@@ -4889,7 +4898,7 @@ impl TypeChecker {
         self,
         module: ResolvedModule,
         recovering: bool,
-    ) -> std::thread::Result<Result<(TypedModule, Vec<Diagnostic>), Vec<Diagnostic>>> {
+    ) -> std::thread::Result<RecoveredCheck> {
         std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(move || self.check_inner(module, recovering))
@@ -7372,7 +7381,6 @@ impl TypeChecker {
         for implementation in Arc::make_mut(&mut self.trait_implementations) {
             link(&mut implementation.bounds);
         }
-        drop(link);
         if linked
             && let Some(projection) = self
                 .projection_parameters
@@ -7940,7 +7948,7 @@ impl TypeChecker {
     fn replace_symbol_value_type(&mut self, symbol: SymbolId, body: CheckedType) {
         match self.symbol_types.get_mut(&symbol) {
             Some(CheckedType::Forall(scheme)) if matches!(body, CheckedType::Function(_)) => {
-                scheme.body = Box::new(body);
+                *scheme.body = body;
             }
             // Error recovery may replace the entire function value with Error;
             // it must not leave a scheme with a non-function body behind.
@@ -8920,11 +8928,11 @@ impl TypeChecker {
                 let diagnostics_start = self.diagnostics.len();
                 if let Some(generics) = &function.generics {
                     let scheme = self.match_value_scheme(module, generics, &expected);
-                    if let CheckedType::Function(ty) = scheme.body.as_ref() {
-                        if self.impl_function_types.contains_key(&function.id) {
-                            Arc::make_mut(&mut self.impl_function_types)
-                                .insert(function.id, *ty.clone());
-                        }
+                    if let CheckedType::Function(ty) = scheme.body.as_ref()
+                        && self.impl_function_types.contains_key(&function.id)
+                    {
+                        Arc::make_mut(&mut self.impl_function_types)
+                            .insert(function.id, *ty.clone());
                     }
                     Arc::make_mut(&mut self.function_declared_bounds)
                         .insert(function.id, scheme.trait_bounds.clone());
@@ -9636,9 +9644,7 @@ impl TypeChecker {
         self.function_types
             .insert(function.id, checked_function_type.clone());
         if let Some(scheme) = self.function_schemes.get_mut(&function.id) {
-            scheme.body = Box::new(CheckedType::Function(Box::new(
-                checked_function_type.clone(),
-            )));
+            *scheme.body = CheckedType::Function(Box::new(checked_function_type.clone()));
         }
         if let Some(binding_syntax) = function.binding_syntax
             && let Some(symbol) = module.symbol_for(binding_syntax)
@@ -10767,7 +10773,7 @@ impl TypeChecker {
                 && matches!(&result, CheckedType::Function(_))
                 && function_type.result.as_ref() != &result
             {
-                function_type.result = Box::new(result);
+                *function_type.result = result;
                 changed = true;
             }
             if let Some(binding) = function.binding_syntax
@@ -14458,7 +14464,7 @@ impl TypeChecker {
                                 let selected_type = self.resolve_trait_method_use(
                                     module,
                                     call.callee.syntax().id,
-                                    &trait_methods,
+                                    trait_methods,
                                     Some(&thunk_type),
                                     expected,
                                     call.callee.syntax().span.clone(),
@@ -14704,7 +14710,7 @@ impl TypeChecker {
                                 let callee_type = self.resolve_trait_method_use(
                                     module,
                                     call.callee.syntax().id,
-                                    &trait_methods,
+                                    trait_methods,
                                     Some(&thunk_type),
                                     expected,
                                     call.callee.syntax().span.clone(),
@@ -16104,17 +16110,17 @@ impl TypeChecker {
                         expected,
                     );
                 }
-                if matches!(access.accessor, Accessor::Representation) {
-                    if let Some(payload) = value_type.unique_payload() {
-                        let payload = payload.clone();
-                        self.accesses.insert(
-                            access.syntax.id,
-                            CheckedAccess::Representation {
-                                dereference: vec![payload.clone()],
-                            },
-                        );
-                        return self.finish_expression_type(expression, payload, expected);
-                    }
+                if matches!(access.accessor, Accessor::Representation)
+                    && let Some(payload) = value_type.unique_payload()
+                {
+                    let payload = payload.clone();
+                    self.accesses.insert(
+                        access.syntax.id,
+                        CheckedAccess::Representation {
+                            dereference: vec![payload.clone()],
+                        },
+                    );
+                    return self.finish_expression_type(expression, payload, expected);
                 }
                 let (mut accessible, mut dereference) = peel_access_wrappers(&value_type);
 
@@ -16176,7 +16182,7 @@ impl TypeChecker {
                         }
                         if let Some(Type::Product(product)) = self
                             .type_declarations
-                            .get(&id)
+                            .get(id)
                             .and_then(|declaration| declaration.underlying())
                             && let [element] = product.elements.as_slice()
                             && matches!(&access.accessor, Accessor::Name(field) if element.name.as_deref() == Some(field))
@@ -16259,7 +16265,7 @@ impl TypeChecker {
                     }
                     CheckedType::Wrapper {
                         name, arguments, ..
-                    } if wrapper_named(&name, "SharedBuffer") => {
+                    } if wrapper_named(name, "SharedBuffer") => {
                         let Some(element) = arguments.first() else {
                             return CheckedType::Error;
                         };
@@ -17586,11 +17592,11 @@ impl TypeChecker {
                     Self::structural_coverage_pattern(CoveragePattern::Pattern(pattern)),
                     CoveragePattern::Pattern(pattern)
                         if matches!(pattern.binding_type(), Some((_, Type::Inferred(_))))
-                ) && matches!(
+                ) && !matches!(
                     Self::structural_coverage_pattern(CoveragePattern::Pattern(pattern)),
                     CoveragePattern::Pattern(Pattern::Binding(binding))
                         if module.type_for_pattern(binding.syntax.id).is_some()
-                ) == false
+                )
             }
         };
         if plain_wildcard(candidate[0]) && matrix.iter().all(|row| plain_wildcard(row[0])) {
@@ -18214,15 +18220,12 @@ impl TypeChecker {
                 target,
             );
         }
-        let natural_type = if matches!(natural_type, CheckedType::Forall(_)) && expected.is_some() {
-            self.subsume(
-                natural_type,
-                expected.unwrap(),
-                expression.syntax().span.clone(),
-            )
-        } else {
-            natural_type
-        };
+        let natural_type =
+            if let (CheckedType::Forall(_), Some(expected)) = (&natural_type, expected) {
+                self.subsume(natural_type, expected, expression.syntax().span.clone())
+            } else {
+                natural_type
+            };
         let diverges = natural_type == CheckedType::Never;
         let value_type = match expected {
             _ if self.did_return => natural_type,
@@ -19773,7 +19776,7 @@ impl TypeChecker {
             || value_scheme.as_ref().is_some_and(|scheme| {
                 self.trait_member_schemes
                     .values()
-                    .any(|member| schemes_alpha_equivalent(member, &scheme))
+                    .any(|member| schemes_alpha_equivalent(member, scheme))
             }))
             && parameters
                 .iter()
@@ -21144,8 +21147,7 @@ impl TypeChecker {
     }
 
     fn resolve_source_type(&mut self, module: &ResolvedModule, source_type: &Type) -> CheckedType {
-        let ty = self.resolve_source_type_inner(module, source_type);
-        ty
+        self.resolve_source_type_inner(module, source_type)
     }
 
     fn check_product_default(
@@ -22887,9 +22889,7 @@ pub(crate) fn array_length(source: &CheckedType, target: &CheckedType) -> Option
     if !wrapper_named(name, "Buffer") {
         return None;
     }
-    let Some(element) = arguments.first() else {
-        return None;
-    };
+    let element = arguments.first()?;
     // An `Inferred` element (e.g. from `erase_type_parameters`, or a source
     // `_`) is an unconstrained wildcard: any single homogeneous element type
     // satisfies it, not just a literal match against `Inferred` itself.
@@ -22912,8 +22912,8 @@ pub(crate) fn array_length(source: &CheckedType, target: &CheckedType) -> Option
 /// sides' boundaries differ. Symbolic runs pair only with each other. Each
 /// piece carries the first side's run, cut to the shared count, and the second
 /// side's element. Returns `None` when the shapes do not line up.
-pub(crate) fn zip_product_runs<'a, 'b>(
-    first: &'a [CheckedTypeRun],
+pub(crate) fn zip_product_runs<'b>(
+    first: &[CheckedTypeRun],
     second: &'b [CheckedTypeRun],
 ) -> Option<Vec<(CheckedTypeRun, &'b CheckedTypeElement)>> {
     let mut pieces = Vec::with_capacity(first.len().max(second.len()));
@@ -25777,16 +25777,16 @@ fn collect_rigid_parameters(
         CheckedType::Function(function) => {
             collect_rigid_parameters(&function.parameter, declared, substitutions);
             collect_rigid_parameters(&function.result, declared, substitutions);
-            if let Some(variable) = &function.effects.variable {
-                if !declared.contains(&variable.id) {
-                    substitutions.insert(
-                        variable.id,
-                        effect_substitution_type(CheckedEffectSet {
-                            variable: Some(variable.clone()),
-                            ..CheckedEffectSet::default()
-                        }),
-                    );
-                }
+            if let Some(variable) = &function.effects.variable
+                && !declared.contains(&variable.id)
+            {
+                substitutions.insert(
+                    variable.id,
+                    effect_substitution_type(CheckedEffectSet {
+                        variable: Some(variable.clone()),
+                        ..CheckedEffectSet::default()
+                    }),
+                );
             }
             for resource in &function.effects.resources {
                 collect_rigid_parameters(&resource.value_type, declared, substitutions);
@@ -26408,10 +26408,10 @@ fn infer_type_parameters_mode(
             // Substitution can reorder sum alternatives or remove `Never`.
             // Match concrete shapes before bare parameters so `Ok<T> | Error`
             // infers T from Ok and Error from the remaining alternatives.
-            fn match_one<'a>(
+            fn match_one(
                 allow_schemes: InferMode,
                 alternative: &CheckedType,
-                remaining: &mut Vec<&'a CheckedType>,
+                remaining: &mut Vec<&CheckedType>,
                 candidate: &mut HashMap<TypeParameterId, CheckedType>,
             ) -> bool {
                 let matches = remaining
@@ -28072,6 +28072,7 @@ pub(crate) fn product_item(product: &CheckedProductType) -> CheckedType {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn structural_trait_arguments(
     trait_id: TraitId,
     arguments: &[CheckedType],
@@ -28863,7 +28864,7 @@ mod opaque_sizedness_tests {
         let CheckedType::Function(body) = scheme.body.as_mut() else {
             unreachable!()
         };
-        body.result = Box::new(CheckedType::I32);
+        *body.result = CheckedType::I32;
         assert_eq!(substituted, CheckedType::Forall(Box::new(scheme)));
         assert!(!contains_type_parameter(&substituted));
         assert_eq!(
@@ -29197,18 +29198,18 @@ mod first_class_scheme_tests {
         let CheckedType::Function(body) = scheme.body.as_mut() else {
             unreachable!()
         };
-        body.result = Box::new(CheckedType::Parameter {
+        *body.result = CheckedType::Parameter {
             id: TypeParameterId(7),
             name: "Outer".into(),
             sized: true,
-        });
+        };
         let CheckedType::Forall(scheme) = &mut actual else {
             unreachable!()
         };
         let CheckedType::Function(body) = scheme.body.as_mut() else {
             unreachable!()
         };
-        body.result = Box::new(CheckedType::I32);
+        *body.result = CheckedType::I32;
         let mut inferred = HashMap::new();
         assert!(!infer_type_parameters(&template, &actual, &mut inferred));
         assert!(inferred.is_empty());
@@ -29476,13 +29477,13 @@ mod slotted_product_tests {
             result: Box::new(CheckedType::I32),
         };
         assert_eq!(function.slot_count(), 1);
-        function.parameter = Box::new(pair(true));
+        *function.parameter = pair(true);
         assert_eq!(function.slot_count(), 2);
-        function.parameter = Box::new(CheckedType::Parameter {
+        *function.parameter = CheckedType::Parameter {
             id: TypeParameterId(777),
             name: "A".into(),
             sized: true,
-        });
+        };
         assert_eq!(function.slot_count(), 1);
     }
 

@@ -128,6 +128,9 @@ impl From<u64> for Handle {
     }
 }
 
+/// A stream whose spans were renumbered, with the stream that replaces it.
+type RenumberedStream = (Weak<[SyntaxToken]>, Arc<[SyntaxToken]>);
+
 /// Per-call storage. [`Self::reset`] ends a call: it drops every value and
 /// starts a new generation, so old handles can no longer be read.
 #[derive(Default)]
@@ -143,7 +146,7 @@ pub(crate) struct Arena {
     parts: HashMap<u64, Vec<Syntax>>,
     /// Streams whose spans [`own_offsets`] renumbered, by the stream they
     /// replace, so the nodes of one parse share one copy.
-    renumbered: Vec<(Weak<[SyntaxToken]>, Arc<[SyntaxToken]>)>,
+    renumbered: Vec<RenumberedStream>,
 }
 
 impl Arena {
@@ -410,6 +413,45 @@ pub(crate) fn reset() {
     with_arena(Arena::reset);
 }
 
+/// The line and column of each token of a fragment, from the location of the
+/// fragment's own start. A token the start doesn't reach has none.
+fn token_locations(
+    tokens: &[SyntaxToken],
+    span: &Span,
+) -> Vec<Option<staple_syntax::SourceLocation>> {
+    let mut locations = vec![None; tokens.len()];
+    let Span::User {
+        range,
+        location: Some(start),
+        ..
+    } = span
+    else {
+        return locations;
+    };
+    let Some(first) = tokens
+        .iter()
+        .position(|token| token.span.start == range.start)
+    else {
+        return locations;
+    };
+    let (mut line, mut column) = (start.line, start.column);
+    for (index, token) in tokens.iter().enumerate().skip(first) {
+        locations[index] = Some(staple_syntax::SourceLocation { line, column });
+        let mut characters = token.text.chars().peekable();
+        while let Some(character) = characters.next() {
+            match character {
+                '\r' if characters.peek() == Some(&'\n') => {}
+                '\r' | '\n' => {
+                    line += 1;
+                    column = 1;
+                }
+                _ => column += 1,
+            }
+        }
+    }
+    locations
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,43 +561,4 @@ mod tests {
         reset();
         assert!(with_arena(|arena| arena.syntax(handle).is_none()));
     }
-}
-
-/// The line and column of each token of a fragment, from the location of the
-/// fragment's own start. A token the start doesn't reach has none.
-fn token_locations(
-    tokens: &[SyntaxToken],
-    span: &Span,
-) -> Vec<Option<staple_syntax::SourceLocation>> {
-    let mut locations = vec![None; tokens.len()];
-    let Span::User {
-        range,
-        location: Some(start),
-        ..
-    } = span
-    else {
-        return locations;
-    };
-    let Some(first) = tokens
-        .iter()
-        .position(|token| token.span.start == range.start)
-    else {
-        return locations;
-    };
-    let (mut line, mut column) = (start.line, start.column);
-    for (index, token) in tokens.iter().enumerate().skip(first) {
-        locations[index] = Some(staple_syntax::SourceLocation { line, column });
-        let mut characters = token.text.chars().peekable();
-        while let Some(character) = characters.next() {
-            match character {
-                '\r' if characters.peek() == Some(&'\n') => {}
-                '\r' | '\n' => {
-                    line += 1;
-                    column = 1;
-                }
-                _ => column += 1,
-            }
-        }
-    }
-    locations
 }

@@ -5988,9 +5988,7 @@ fn polymorphic_value_naming_an_associated_type_is_a_restriction() {
 fn nested_list_of_calls_check() {
     // Nested array arguments must infer through the inner list results, and a
     // trailing comma must remain part of the array syntax.
-    type_check(concat!(
-        "let rows: List<List<I32>> = List.of (List.of (1, 2), List.of (3,))\n",
-    ));
+    type_check("let rows: List<List<I32>> = List.of (List.of (1, 2), List.of (3,))\n");
 }
 
 #[test]
@@ -6379,7 +6377,6 @@ fn mutates_call_syntax_with_value_semantics() {
         .items
         .iter()
         .find_map(|item| {
-            let item = item;
             let Item::Binding(binding) = item else {
                 return None;
             };
@@ -12943,9 +12940,9 @@ fn checks_literal_match_exhaustiveness_and_reachability() {
 #[test]
 fn rejects_refutable_string_literal_binding_patterns() {
     let diagnostics = TypeChecker::new()
-        .check(resolve(concat!(
+        .check(resolve(
             "def invalid: String -> String = \"yes\" => \"matched\"\n",
-        )))
+        ))
         .expect_err_diagnostics("literal function patterns must be irrefutable");
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic
@@ -18517,9 +18514,7 @@ fn function_value_type_parameters_reject_unknown_subtype_bound_parameters() {
         "def f = <T where U <: I32> move x: T => x\n",
         "def f: <T where U <: I32> move T -> T = <V> move x: V => x\n",
     ] {
-        let diagnostics = resolve_result(source)
-            .err()
-            .expect("unknown subtype-bound parameter");
+        let diagnostics = resolve_result(source).expect_err("unknown subtype-bound parameter");
         assert!(
             diagnostics.iter().any(|d| d
                 .message
@@ -19309,6 +19304,7 @@ fn track_caller_requires_an_import_from_std_source() {
     }
 }
 
+#[test]
 fn caller_intrinsics_require_a_track_caller_body() {
     let program = "use std.source.Location\nlet here = Location.caller ()\n";
     // Baseline: the unmodified standard library is accepted.
@@ -19555,22 +19551,20 @@ fn comma_products_reject_adjacent_elements_and_doubled_trailing_commas() {
         ("a, b,,", "unexpected syntax"),
         ("a", "expected Ident<String>"),
     ] {
-        let source = format!(
-            "{PARSE_IMPORTS}{}",
-            format!(
-                concat!(
-                    "macro pair: move Braced<Syntax> -> Expr = move body => {{\n",
-                    "    let Braced (contents) = body\n",
-                    "    match (Parse.parse_all.<(Ident<String>, Ident<String>)> contents) {{\n",
-                    "        Ok _ => parse_quote {{ 0 }},\n",
-                    "        ParseError (message) => panic message,\n",
-                    "    }}\n",
-                    "}}\n",
-                    "let value: I32 = pair {{ {} }}\n",
-                ),
-                body
-            )
+        let definition = format!(
+            concat!(
+                "macro pair: move Braced<Syntax> -> Expr = move body => {{\n",
+                "    let Braced (contents) = body\n",
+                "    match (Parse.parse_all.<(Ident<String>, Ident<String>)> contents) {{\n",
+                "        Ok _ => parse_quote {{ 0 }},\n",
+                "        ParseError (message) => panic message,\n",
+                "    }}\n",
+                "}}\n",
+                "let value: I32 = pair {{ {} }}\n",
+            ),
+            body
         );
+        let source = format!("{PARSE_IMPORTS}{definition}");
         let diagnostics = resolve_result(&source).expect_err_diagnostics(body);
         assert!(
             diagnostics.iter().any(|diagnostic| diagnostic

@@ -1429,10 +1429,7 @@ impl<'a> TraitSelectionContext<'a> {
                 .cloned()
                 .map(|argument| substitute_type(argument, &substitutions))
                 .collect::<Vec<_>>();
-            if bound_arguments
-                .iter()
-                .any(|argument| contains_type_parameter(argument))
-            {
+            if bound_arguments.iter().any(contains_type_parameter) {
                 if !self.runtime.is_empty()
                     && !bound_arguments
                         .iter()
@@ -2294,27 +2291,6 @@ impl LoweredProgram {
         Some(substitute_type(representation.clone(), &substitutions))
     }
 
-    pub(crate) fn contains_recursive_payload(&self, ty: &CheckedType) -> bool {
-        if self.is_syntax_node_type(ty) {
-            return false;
-        }
-        match ty {
-            CheckedType::Opaque { .. } => self.recursive_representation(ty).is_some(),
-            CheckedType::Wrapper { representation, .. } => {
-                self.contains_recursive_payload(representation)
-            }
-            CheckedType::Product(product) => product
-                .runs
-                .iter()
-                .any(|run| self.contains_recursive_payload(&run.element.value_type)),
-            CheckedType::Sum(sum) => sum
-                .alternatives
-                .iter()
-                .any(|alternative| self.contains_recursive_payload(alternative)),
-            _ => false,
-        }
-    }
-
     pub(crate) fn resolve_recursive_payload(&self, payload: &CheckedType) -> Option<CheckedType> {
         if let CheckedType::Opaque {
             id,
@@ -2337,7 +2313,7 @@ impl LoweredProgram {
         let resolved = self.recursive_representation(representation)?;
         let mut payload = payload.clone();
         if let CheckedType::Wrapper { representation, .. } = &mut payload {
-            *representation = Box::new(resolved);
+            **representation = resolved;
         }
         Some(payload)
     }
@@ -4047,11 +4023,7 @@ impl LoweredProgram {
                     CheckedType::Inferred
                 };
             }
-            if query
-                .iter()
-                .take(explicit)
-                .any(|argument| contains_inferred_type(argument))
-            {
+            if query.iter().take(explicit).any(contains_inferred_type) {
                 continue;
             }
             let Some(completed) = context.resolve_obligation(bound.trait_id, &query) else {
@@ -4183,16 +4155,15 @@ impl LoweredProgram {
                         value: SubstitutionValue::Type(CheckedType::Never),
                     },
                 );
-            } else if let Some(entry) = concrete.entries.get_mut(&parameter) {
-                if let SubstitutionValue::Type(value) = &entry.value {
-                    if let Some(problem) = unresolved_type_problem_in_scope(value, &scope.types) {
-                        return Err(unresolved_parameter_diagnostic(
-                            origin, &relevant, parameter, "type", problem,
-                        ));
-                    }
-                    entry.value =
-                        SubstitutionValue::Type(substitute_type(value.clone(), &scope_map));
+            } else if let Some(entry) = concrete.entries.get_mut(&parameter)
+                && let SubstitutionValue::Type(value) = &entry.value
+            {
+                if let Some(problem) = unresolved_type_problem_in_scope(value, &scope.types) {
+                    return Err(unresolved_parameter_diagnostic(
+                        origin, &relevant, parameter, "type", problem,
+                    ));
                 }
+                entry.value = SubstitutionValue::Type(substitute_type(value.clone(), &scope_map));
             }
         }
         for parameter in relevant.effect_parameters() {
@@ -4204,13 +4175,11 @@ impl LoweredProgram {
                         value: SubstitutionValue::Effects(CheckedEffectSet::default()),
                     },
                 );
-            } else if let Some(entry) = concrete.entries.get_mut(&parameter) {
-                if let SubstitutionValue::Effects(value) = &entry.value {
-                    entry.value = SubstitutionValue::Effects(substitute_effect_set(
-                        value.clone(),
-                        &scope_map,
-                    ));
-                }
+            } else if let Some(entry) = concrete.entries.get_mut(&parameter)
+                && let SubstitutionValue::Effects(value) = &entry.value
+            {
+                entry.value =
+                    SubstitutionValue::Effects(substitute_effect_set(value.clone(), &scope_map));
             }
         }
         require_concrete_substitutions(&concrete, &relevant, origin)?;
@@ -6284,9 +6253,12 @@ mod tests {
             .resolve_instance_request(&InstanceResolutionRequest {
                 function: thunk,
                 origin: test_origin(),
-                function_type: match &program.functions.get(thunk).expect("thunk").signature {
-                    signature => signature.clone(),
-                },
+                function_type: program
+                    .functions
+                    .get(thunk)
+                    .expect("thunk")
+                    .signature
+                    .clone(),
                 substitutions: CallSubstitutions::default(),
                 evidence: None,
                 target: InstanceResolutionTarget::Nested(&outer),

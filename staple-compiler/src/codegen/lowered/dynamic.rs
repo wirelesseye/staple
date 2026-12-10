@@ -127,7 +127,7 @@ enum DynamicCalleeSource {
     /// A closure value evaluated at the call.
     Expression(ExpressionId),
     /// A trait member slot of a dictionary, which is the environment.
-    Slot(crate::lower::DictionarySlotCall),
+    Slot(Box<crate::lower::DictionarySlotCall>),
 }
 
 impl<'program, 'context> LoweredEmitter<'program, 'context> {
@@ -394,7 +394,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             owner,
             call_id,
             call,
-            &signature,
+            signature,
             closure,
             descriptors,
             values,
@@ -773,6 +773,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         Ok(dictionary)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_concrete_dynamic_call_with(
         &self,
         owner: EmissionOwner,
@@ -1979,15 +1980,15 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 Diagnostic::new(staple_syntax::Span::Compiler, "missing callable value")
             })?;
         let span = callable.origin.span.clone();
-        if callable.requires_initialization_check {
-            if let Some(symbol) = self.callable_symbol(&callable) {
-                if let Some(state) = environment.initialization_states.get(&symbol) {
-                    self.backend
-                        .build_initialization_check(*state, span.clone())?;
-                } else if let Some(state) = self.initialization_states.get(&symbol) {
-                    self.backend
-                        .build_initialization_check(state.as_pointer_value(), span.clone())?;
-                }
+        if callable.requires_initialization_check
+            && let Some(symbol) = self.callable_symbol(&callable)
+        {
+            if let Some(state) = environment.initialization_states.get(&symbol) {
+                self.backend
+                    .build_initialization_check(*state, span.clone())?;
+            } else if let Some(state) = self.initialization_states.get(&symbol) {
+                self.backend
+                    .build_initialization_check(state.as_pointer_value(), span.clone())?;
             }
         }
         let storage = *environment
@@ -2308,14 +2309,12 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         Diagnostic::new(span.clone(), "missing concrete closure capture")
                     })?;
                 let stored = if capture.access == crate::LoweredCaptureAccess::ByValue {
-                    let stored = self
-                        .load_dynamic_storage(
-                            self.backend.compile_type(&capture.value_type)?,
-                            pointer,
-                            "closure.capture",
-                        )
-                        .map_err(compiler_diagnostic)?;
-                    stored
+                    self.load_dynamic_storage(
+                        self.backend.compile_type(&capture.value_type)?,
+                        pointer,
+                        "closure.capture",
+                    )
+                    .map_err(compiler_diagnostic)?
                 } else {
                     pointer.into()
                 };
@@ -2431,6 +2430,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_descriptor_environment(
         &self,
         instance: FunctionInstanceId,
@@ -3503,12 +3503,6 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     }
                 }
                 LoweredCallStep::Invoke => break,
-                _ => {
-                    return Err(Diagnostic::new(
-                        span.clone(),
-                        "dynamic closure argument step is not yet implemented",
-                    ));
-                }
             }
         }
         let signature = match (&callee, &call.scheme) {
@@ -4676,9 +4670,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             _ => {}
         }
         let mut values = Vec::with_capacity(slots.len());
-        for index in 0..slots.len() {
+        for (index, ty) in types.iter().enumerate().take(slots.len()) {
             let pointer = slot_pointer(index)?;
-            let ty = self.backend.compile_type(types[index])?;
+            let ty = self.backend.compile_type(ty)?;
             values.push(
                 self.load_dynamic_storage(ty, pointer, "intrinsic.argument")
                     .map_err(compiler_diagnostic)?,
@@ -4988,6 +4982,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
     /// Instantiates a polymorphic closure inside a dynamic body. The
     /// descriptors are deep-copied into GC memory so the adapter can outlive
     /// this frame.
+    #[allow(clippy::too_many_arguments)]
     fn emit_dynamic_instantiation(
         &mut self,
         owner: EmissionOwner,
@@ -6461,7 +6456,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     .view
                     .callable_value(EmissionOwner::Instance(id), *value_id)
             {
-                let quantified = if callable.scheme.is_some() {
+                let quantified = if let Some(scheme) = &callable.scheme {
                     match callable.target {
                         LoweredCallableTarget::DirectFunction { function, .. } => self
                             .view
@@ -6475,7 +6470,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                             .iter()
                             .map(|entry| entry.parameter)
                             .collect(),
-                        _ => callable.scheme.as_ref().unwrap().type_parameter_ids(),
+                        _ => scheme.type_parameter_ids(),
                     }
                 } else {
                     Vec::new()
@@ -7023,6 +7018,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         self.backend.dynamic_byte_offset(value, offset)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn coerce_dynamic_value(
         &self,
         value: PointerValue<'context>,
@@ -7889,26 +7885,24 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         });
         let value = self.emit_dynamic_block(owner, loop_.body, environment)?;
         if !environment.returned {
-            if loop_.drops_body_result {
-                if let Some(value) = value {
-                    let result_type = self
-                        .view
-                        .block(owner, loop_.body)
-                        .and_then(|block| block.result)
-                        .and_then(|result| self.view.expression(owner, result))
-                        .map(|expression| {
-                            expression
-                                .coercion
-                                .as_ref()
-                                .map_or(&expression.value_type, |coercion| &coercion.target)
-                                .clone()
-                        })
-                        .ok_or_else(|| {
-                            Diagnostic::new(span.clone(), "loop body result is missing")
-                        })?;
-                    let descriptor = self.dynamic_descriptor(&result_type, environment, span)?;
-                    self.backend.drop_dynamic_value(descriptor, value)?;
-                }
+            if loop_.drops_body_result
+                && let Some(value) = value
+            {
+                let result_type = self
+                    .view
+                    .block(owner, loop_.body)
+                    .and_then(|block| block.result)
+                    .and_then(|result| self.view.expression(owner, result))
+                    .map(|expression| {
+                        expression
+                            .coercion
+                            .as_ref()
+                            .map_or(&expression.value_type, |coercion| &coercion.target)
+                            .clone()
+                    })
+                    .ok_or_else(|| Diagnostic::new(span.clone(), "loop body result is missing"))?;
+                let descriptor = self.dynamic_descriptor(&result_type, environment, span)?;
+                self.backend.drop_dynamic_value(descriptor, value)?;
             }
             self.backend
                 .builder
@@ -8596,7 +8590,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             let Some(symbol) = binding.symbol else {
                 continue;
             };
-            if !environment.initialization_states.contains_key(&symbol) {
+            if let std::collections::hash_map::Entry::Vacant(e) =
+                environment.initialization_states.entry(symbol)
+            {
                 let state = if self
                     .view
                     .symbol(symbol)
@@ -8613,7 +8609,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         .build_alloca(self.backend.context.i8_type(), "dynamic.binding.state")
                         .map_err(compiler_diagnostic)?
                 };
-                environment.initialization_states.insert(symbol, state);
+                e.insert(state);
             }
             self.backend
                 .builder
@@ -8661,30 +8657,25 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                             "uninitialized dynamic binding is not yet implemented",
                         ));
                     };
-                    if let Some(symbol) = binding.symbol {
-                        if binding.cell
-                            && self.view.symbol(symbol).is_some_and(|record| {
-                                record.captured
-                                    && (record.mutable_storage
-                                        || record.derived
-                                        || record.requires_initialization_check)
-                            })
-                        {
-                            let cell = environment.cells[&symbol];
-                            let ty = self.view.owner_symbol_type(owner, symbol).unwrap();
-                            let descriptor =
-                                self.dynamic_descriptor(ty, environment, &item.origin.span)?;
-                            let layout = self.backend.load_descriptor_layout(descriptor)?;
-                            let state =
-                                self.backend.dynamic_byte_offset(cell, layout.store_size)?;
-                            self.backend
-                                .builder
-                                .build_store(
-                                    state,
-                                    self.backend.context.i8_type().const_int(1, false),
-                                )
-                                .map_err(compiler_diagnostic)?;
-                        }
+                    if let Some(symbol) = binding.symbol
+                        && binding.cell
+                        && self.view.symbol(symbol).is_some_and(|record| {
+                            record.captured
+                                && (record.mutable_storage
+                                    || record.derived
+                                    || record.requires_initialization_check)
+                        })
+                    {
+                        let cell = environment.cells[&symbol];
+                        let ty = self.view.owner_symbol_type(owner, symbol).unwrap();
+                        let descriptor =
+                            self.dynamic_descriptor(ty, environment, &item.origin.span)?;
+                        let layout = self.backend.load_descriptor_layout(descriptor)?;
+                        let state = self.backend.dynamic_byte_offset(cell, layout.store_size)?;
+                        self.backend
+                            .builder
+                            .build_store(state, self.backend.context.i8_type().const_int(1, false))
+                            .map_err(compiler_diagnostic)?;
                     }
                     let pointer = self.emit_dynamic_expression(owner, value, environment)?;
                     if let Some(symbol) = binding.symbol {
@@ -9363,13 +9354,13 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                                 "missing or moved dynamic binding",
                             )
                         })?;
-                        if name.requires_initialization_check || name.mutable {
-                            if let Some(state) = self.initialization_states.get(&name.symbol) {
-                                self.backend.build_initialization_check(
-                                    state.as_pointer_value(),
-                                    expression.origin.span.clone(),
-                                )?;
-                            }
+                        if (name.requires_initialization_check || name.mutable)
+                            && let Some(state) = self.initialization_states.get(&name.symbol)
+                        {
+                            self.backend.build_initialization_check(
+                                state.as_pointer_value(),
+                                expression.origin.span.clone(),
+                            )?;
                         }
                         global.as_pointer_value()
                     }
@@ -9735,55 +9726,48 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     }
                 }
                 let mut writebacks = Vec::new();
-                if !callee_dynamic {
-                    if let Some(conversions) = self.view.conversions(owner) {
-                        for ((site, argument), conversion) in conversions {
-                            let Some(slot) = argument else {
-                                continue;
-                            };
-                            if *site != call_id {
-                                continue;
-                            }
-                            let source =
-                                slots.get(*slot).and_then(|slot| *slot).ok_or_else(|| {
-                                    Diagnostic::new(
-                                        call.origin.span.clone(),
-                                        "missing converted dynamic argument",
-                                    )
-                                })?;
-                            let destination = self
-                                .backend
-                                .entry_builder()
-                                .build_alloca(
-                                    self.backend.compile_type(&conversion.concrete)?,
-                                    "conversion.argument",
-                                )
-                                .map_err(compiler_diagnostic)?;
-                            let function = self.reabstraction_thunk_code(
+                if !callee_dynamic && let Some(conversions) = self.view.conversions(owner) {
+                    for ((site, argument), conversion) in conversions {
+                        let Some(slot) = argument else {
+                            continue;
+                        };
+                        if *site != call_id {
+                            continue;
+                        }
+                        let source = slots.get(*slot).and_then(|slot| *slot).ok_or_else(|| {
+                            Diagnostic::new(
+                                call.origin.span.clone(),
+                                "missing converted dynamic argument",
+                            )
+                        })?;
+                        let destination = self
+                            .backend
+                            .entry_builder()
+                            .build_alloca(
+                                self.backend.compile_type(&conversion.concrete)?,
+                                "conversion.argument",
+                            )
+                            .map_err(compiler_diagnostic)?;
+                        let function = self.reabstraction_thunk_code(
+                            owner,
+                            call_id,
+                            Some(*slot),
+                            &call.origin.span,
+                        )?;
+                        self.backend
+                            .builder
+                            .build_direct_call(function, &[destination.into(), source.into()], "")
+                            .map_err(compiler_diagnostic)?;
+                        if conversion.writeback {
+                            let function = self.reabstraction_writeback_code(
                                 owner,
                                 call_id,
-                                Some(*slot),
+                                *slot,
                                 &call.origin.span,
                             )?;
-                            self.backend
-                                .builder
-                                .build_direct_call(
-                                    function,
-                                    &[destination.into(), source.into()],
-                                    "",
-                                )
-                                .map_err(compiler_diagnostic)?;
-                            if conversion.writeback {
-                                let function = self.reabstraction_writeback_code(
-                                    owner,
-                                    call_id,
-                                    *slot,
-                                    &call.origin.span,
-                                )?;
-                                writebacks.push((function, source, destination));
-                            }
-                            slots[*slot] = Some(destination);
+                            writebacks.push((function, source, destination));
                         }
+                        slots[*slot] = Some(destination);
                     }
                 }
                 let signature = callee

@@ -156,6 +156,10 @@ struct SelectedMacro {
     effective_parameters: Vec<(MetaType, bool)>,
 }
 
+/// A closure unit's source hash, with the expansion it was taken from.
+type UnitHash = (Option<Rc<Vec<Item>>>, u64);
+
+#[allow(clippy::large_enum_variant)] // Short-lived: unpacked where it is returned.
 enum ModifierChainResult {
     Item(Item),
     Items(Vec<Item>),
@@ -185,7 +189,7 @@ enum SyntaxValue {
     Pattern(Pattern),
     Item(Box<Item>),
     Items(Vec<Item>),
-    Modifier(OpaqueModifier),
+    Modifier(Box<OpaqueModifier>),
     Visibility(VisibilitySyntax),
     Comma(Syntax),
     Equals(Syntax),
@@ -1743,7 +1747,7 @@ struct MacroExpander {
     macro_closures: HashMap<closure::ItemId, MacroClosure>,
     /// Each closure unit's source hash, with the expansion it was taken
     /// from, for `closure_inputs`.
-    unit_hashes: HashMap<closure::ItemId, (Option<Rc<Vec<Item>>>, u64)>,
+    unit_hashes: HashMap<closure::ItemId, UnitHash>,
     /// The declarations of the template overloads.
     template_items: HashSet<closure::ItemId>,
     /// The macro each declaration item defines.
@@ -1883,9 +1887,7 @@ impl MacroExpander {
         };
         let float_companion_modules = [float_companion("F32"), float_companion("F64")];
         let integer_companion_modules = crate::IntegerType::ALL.map(|integer| {
-            let Some(module) = number_types else {
-                return None;
-            };
+            let module = number_types?;
             let namespace = program.child_named(module, integer.name())?;
             program
                 .companion_blocks(namespace)
@@ -3703,8 +3705,8 @@ impl MacroExpander {
             current = self.expand_macro_call_metadata_invocation(module, *generated, depth + 1)?;
         }
         if !modifier_target_supported(&current)
-            && !(invocation.namespace.is_none()
-                && matches!(invocation.name.as_str(), "doc" | "no_prelude"))
+            && (invocation.namespace.is_some()
+                || !matches!(invocation.name.as_str(), "doc" | "no_prelude"))
         {
             self.diagnostics.push(Diagnostic::new(
                 invocation.syntax.span.clone(),
@@ -4685,7 +4687,7 @@ impl MacroExpander {
                     .keys()
                     .chain(imported_scope.modifiers.keys())
                 {
-                    install(&name, &name, scope);
+                    install(name, name, scope);
                 }
                 for name in imported_scope.helpers.keys() {
                     install(name, name, scope);
@@ -4960,11 +4962,11 @@ impl MacroExpander {
             Expression::StringTemplate(mut template) => {
                 for part in &mut template.parts {
                     if let staple_syntax::StringTemplatePart::Interpolation(interpolation) = part {
-                        interpolation.expression = Box::new(self.expand_expression(
+                        *interpolation.expression = self.expand_expression(
                             module,
                             (*interpolation.expression).clone(),
                             depth,
-                        ));
+                        );
                     }
                 }
                 Expression::StringTemplate(template)
@@ -5095,12 +5097,11 @@ impl MacroExpander {
                     || matches!(parameter, MetaType::Optional(inner) if **inner == MetaType::TypeParameters)
             })) {
                 for argument in arguments {
-                    if argument.syntax().tokens().iter().find(|token| !token.kind.is_trivia()).is_some_and(|token| token.text == "<") {
-                        if let Err(error) = staple_syntax::parse_type_parameters_prefix(argument.syntax(), &mut 0) {
+                    if argument.syntax().tokens().iter().find(|token| !token.kind.is_trivia()).is_some_and(|token| token.text == "<")
+                        && let Err(error) = staple_syntax::parse_type_parameters_prefix(argument.syntax(), &mut 0) {
                             self.diagnostics.push(Diagnostic::new(argument.syntax().span.clone(), error.message));
                             return None;
                         }
-                    }
                 }
             }
             let has_visibility_parameters = definitions.iter().any(|definition| {

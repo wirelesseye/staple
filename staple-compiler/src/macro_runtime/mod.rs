@@ -36,6 +36,10 @@ pub struct TestMacroCall {
     pub arguments: Vec<args::ArgTree>,
 }
 
+/// A prepared library's templates and the macro calls recorded for it.
+#[doc(hidden)]
+pub type PreparedLibrary = (Vec<(usize, staple_syntax::Syntax)>, Vec<TestMacroCall>);
+
 /// Expands, lowers, and emits a shared-library object for integration tests.
 #[doc(hidden)]
 pub fn prepare_macro_library_object(
@@ -44,7 +48,7 @@ pub fn prepare_macro_library_object(
     workspace: &std::path::Path,
     macro_names: &[&str],
     object_path: &std::path::Path,
-) -> Result<(Vec<(usize, staple_syntax::Syntax)>, Vec<TestMacroCall>), String> {
+) -> Result<PreparedLibrary, String> {
     use crate::codegen::{CodeGenerator, EmissionUnit, LibrarySpec};
     use crate::macro_expand::check_program::{CheckMode, check_programs, entry_function_name};
     use crate::macro_expand::compiled_call::record_calls;

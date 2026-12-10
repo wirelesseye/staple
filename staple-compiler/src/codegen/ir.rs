@@ -1076,7 +1076,8 @@ impl<'program, 'context> Backend<'program, 'context> {
                 FloatBinaryOperation::CopySign => "copysign",
             }
         );
-        let value = match operation {
+
+        match operation {
             FloatBinaryOperation::Add => self
                 .builder
                 .build_float_add(left, right, &name)
@@ -1118,8 +1119,7 @@ impl<'program, 'context> Backend<'program, 'context> {
                 &[left.into(), right.into()],
                 &name,
             ),
-        };
-        value
+        }
     }
 
     /// Emits a one-operand float operation backed by an LLVM intrinsic.

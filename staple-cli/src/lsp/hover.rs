@@ -800,8 +800,8 @@ impl Collector<'_> {
                 }
             }
             UseKind::Renamed { item, alias } => {
-                self.imported_name(declaration, &item, &item, false);
-                self.imported_name(declaration, &alias, &item, true);
+                self.imported_name(declaration, item, item, false);
+                self.imported_name(declaration, alias, item, true);
             }
             UseKind::Dotted | UseKind::Namespace | UseKind::Glob => {}
         }
@@ -3916,9 +3916,8 @@ mod tests {
 
     #[test]
     fn function_type_hover_shows_mut_and_move_markers_together() {
-        let source = concat!(
-            "def mutate_and_consume: (mut I32, move I32) -> () = (mut first, move second) => ()\n",
-        );
+        let source =
+            "def mutate_and_consume: (mut I32, move I32) -> () = (mut first, move second) => ()\n";
         let path = std::env::temp_dir().join("staple-hover-mut-move-test.sta");
         let program = ProgramLoader::new()
             .with_standard_library_root(
@@ -4010,7 +4009,7 @@ mod tests {
 
     #[test]
     fn function_type_hover_parenthesizes_a_function_parameter() {
-        let source = concat!("def foo: (() -> I32) -> I32 = x => x ()\n",);
+        let source = "def foo: (() -> I32) -> I32 = x => x ()\n";
         let path = std::env::temp_dir().join("staple-hover-nested-function-param-test.sta");
         let program = ProgramLoader::new()
             .with_standard_library_root(
@@ -4728,7 +4727,7 @@ let result: String = Box.choose.<I32, String> (Box 1, "yes")
         let path = root.join("main.sta");
         let program = ProgramLoader::new()
             .with_module_root(&root)
-            .with_package_root(&root.join("root.sta"))
+            .with_package_root(root.join("root.sta"))
             .with_package_name("example")
             .with_standard_library_root(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))

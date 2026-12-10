@@ -1146,8 +1146,8 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     .builder
                     .build_switch(tag, merge, &cases)
                     .map_err(|error| Diagnostic::new(span.clone(), error.to_string()))?;
-                for index in 0..sum.alternatives.len() {
-                    self.backend.builder.position_at_end(cases[index].1);
+                for (index, (_, case)) in cases.iter().enumerate() {
+                    self.backend.builder.position_at_end(*case);
                     if let Some(dropped) = alternatives.iter().find(|entry| entry.index == index) {
                         let payload = self.backend.extract_sum_alternative(
                             sum_value,
@@ -2748,13 +2748,13 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     .builder
                     .build_load(
                         self.backend.compile_type(parameter_types[index])?,
-                        parameter.clone().into_pointer_value(),
+                        (*parameter).into_pointer_value(),
                         "extern.argument",
                     )
                     .map_err(compiler_diagnostic)?;
                 arguments.push(loaded.into());
             } else {
-                arguments.push(parameter.clone().into());
+                arguments.push((*parameter).into());
             }
         }
         Ok(arguments)
@@ -4560,8 +4560,8 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         match &access.kind {
             crate::LoweredAccessKind::Representation { dereference } => {
                 if dereference.is_empty() {
-                    let base_type = self.access_base_type(owner, access.base, &span)?;
-                    self.syntax_node_contents(base, &base_type, &span)
+                    let base_type = self.access_base_type(owner, access.base, span)?;
+                    self.syntax_node_contents(base, &base_type, span)
                 } else {
                     if access.take_unique {
                         return self.emit_unique_take(
@@ -4575,21 +4575,21 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         self.backend
                             .load_shared_payloads(base, dereference, span.clone())?;
                     let payload_type = dereference.last().cloned().unwrap_or(CheckedType::Error);
-                    self.syntax_node_contents(payload.as_any_value_enum(), &payload_type, &span)
+                    self.syntax_node_contents(payload.as_any_value_enum(), &payload_type, span)
                 }
             }
             // A scalar access is the value itself, dereference chain included,
             // or what a syntax node's box holds.
             crate::LoweredAccessKind::Scalar { dereference } => {
                 if dereference.is_empty() {
-                    let base_type = self.access_base_type(owner, access.base, &span)?;
-                    self.syntax_node_contents(base, &base_type, &span)
+                    let base_type = self.access_base_type(owner, access.base, span)?;
+                    self.syntax_node_contents(base, &base_type, span)
                 } else {
                     let payload =
                         self.backend
                             .load_shared_payloads(base, dereference, span.clone())?;
                     let payload_type = dereference.last().cloned().unwrap_or(CheckedType::Error);
-                    self.syntax_node_contents(payload.as_any_value_enum(), &payload_type, &span)
+                    self.syntax_node_contents(payload.as_any_value_enum(), &payload_type, span)
                 }
             }
             crate::LoweredAccessKind::SyntaxNodeField { index, dereference } => {
@@ -7174,8 +7174,8 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             } else if let BasicMetadataValueEnum::StructValue(product) = value
                 && product.get_type().count_fields() as usize <= parameter_count
             {
-                for index in 0..parameter_count {
-                    slots[index] = Some(
+                for (index, slot) in slots.iter_mut().enumerate().take(parameter_count) {
+                    *slot = Some(
                         self.backend
                             .extract_product_element(product, index, "argument.element")?
                             .into(),
@@ -8703,7 +8703,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                             }
                             let value = value_as_basic(value)
                                 .ok_or_else(|| unsupported("index argument"))?;
-                            let llvm_type = self.backend.compile_type(&types[element])?;
+                            let llvm_type = self.backend.compile_type(types[element])?;
                             let pointer = self.backend.build_argument_temporary(
                                 value,
                                 llvm_type,
@@ -8740,7 +8740,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                                 }
                                 let value = value_as_basic(value)
                                     .ok_or_else(|| unsupported("index argument"))?;
-                                let llvm_type = self.backend.compile_type(&types[element])?;
+                                let llvm_type = self.backend.compile_type(types[element])?;
                                 let pointer = self.backend.build_argument_temporary(
                                     value,
                                     llvm_type,

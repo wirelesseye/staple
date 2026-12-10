@@ -1061,6 +1061,16 @@ impl MacroExpander {
     }
 }
 
+/// Feeds `item`'s text, without trivia, to `hasher`.
+fn hash_item_text(hasher: &mut impl std::hash::Hasher, item: &Item) {
+    use std::hash::Hash;
+    for token in item.syntax().tokens() {
+        if !token.kind.is_trivia() {
+            token.text.hash(hasher);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::ProgramLoader;
@@ -1133,15 +1143,5 @@ mod tests {
             "let a = m 1\n",
         ));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    }
-}
-
-/// Feeds `item`'s text, without trivia, to `hasher`.
-fn hash_item_text(hasher: &mut impl std::hash::Hasher, item: &Item) {
-    use std::hash::Hash;
-    for token in item.syntax().tokens() {
-        if !token.kind.is_trivia() {
-            token.text.hash(hasher);
-        }
     }
 }

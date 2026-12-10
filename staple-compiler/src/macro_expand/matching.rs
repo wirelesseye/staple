@@ -86,6 +86,7 @@ impl MetaType {
 }
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)] // Short-lived: read as soon as it is matched.
 pub(super) enum MatchedValue {
     Syntax(SyntaxValue),
     /// A product, an optional, a type body or a separated list. Matching
@@ -446,7 +447,7 @@ fn delimiter_argument_value(
         }
         DelimitedMetaContents::Sequence(element) => {
             match_sequence_contents(syntax, first + 1, last, element, next_syntax_id)
-                .map(|values| DelimitedValueContents::Sequence(values.into()))
+                .map(DelimitedValueContents::Sequence)
         }
         DelimitedMetaContents::Separated { element, separator } => {
             match_separated_contents(syntax, first + 1, last, element, separator, next_syntax_id)
@@ -680,9 +681,9 @@ fn match_slotted_contents(
                 for doc in docs.into_iter().rev() {
                     sequence.insert(
                         0,
-                        MatchedValue::Syntax(SyntaxValue::Modifier(OpaqueModifier {
+                        MatchedValue::Syntax(SyntaxValue::Modifier(Box::new(OpaqueModifier {
                             invocation: doc,
-                        })),
+                        }))),
                     );
                 }
                 return Some(values);
@@ -750,9 +751,9 @@ fn match_sequence_contents(
             && let Some((docs, doc_end)) = leading_doc_modifiers(parent, cursor, end)
         {
             for doc in docs {
-                values.push(MatchedValue::Syntax(SyntaxValue::Modifier(
+                values.push(MatchedValue::Syntax(SyntaxValue::Modifier(Box::new(
                     OpaqueModifier { invocation: doc },
-                )));
+                ))));
             }
             cursor = doc_end;
             continue;
@@ -853,7 +854,7 @@ pub(super) fn match_syntax_fragment(
         MetaType::Sequence(element) => {
             let values =
                 match_sequence_contents(syntax, 0, syntax.tokens().len(), element, next_syntax_id)?;
-            return Some(MatchedValue::Sequence(values.into()));
+            return Some(MatchedValue::Sequence(values));
         }
         MetaType::TypeParameter | MetaType::TypeParameters => {
             let (value, consumed) = parse_parameter_syntax(expected, syntax, next_syntax_id)?;
@@ -985,7 +986,7 @@ pub(super) fn match_syntax_leaf(
             {
                 return None;
             }
-            SyntaxValue::Modifier(OpaqueModifier { invocation })
+            SyntaxValue::Modifier(Box::new(OpaqueModifier { invocation }))
         }
         MetaType::Visibility => {
             let (value, ids) = expression()?;
@@ -1103,11 +1104,15 @@ pub(super) fn candidate_ends(
     (cursor + 1..=end).filter(|candidate| !tokens[candidate - 1].kind.is_trivia())
 }
 
+/// The matched arguments, how many call arguments they consumed, and the
+/// effective parameters.
+type MatchedArguments = (Vec<MacroArgument>, usize, Vec<(MetaType, bool)>);
+
 pub(super) fn match_macro_arguments(
     definition: &MacroDefinition,
     arguments: &[&Expression],
     call_metadata: Option<&MacroCallMetadata>,
-) -> Option<(Vec<MacroArgument>, usize, Vec<(MetaType, bool)>)> {
+) -> Option<MatchedArguments> {
     let mut matched = Vec::with_capacity(definition.parameters.len());
     let mut effective = Vec::new();
     let mut parameter_index = 0;
@@ -1148,22 +1153,22 @@ fn match_macro_parameter_suffix(
         MetaType::Optional(element) => {
             let checkpoint = matched.len();
             let effective_checkpoint = effective.len();
-            if let Some(argument) = arguments.get(argument_index) {
-                if match_syntax_fragment(element, argument.syntax(), &mut 0).is_some() {
-                    matched.push(MacroArgument::Optional(Some((*argument).clone())));
-                    effective.push(((**element).clone(), false));
-                    if let Some(consumed) = match_macro_parameter_suffix(
-                        rest,
-                        arguments,
-                        argument_index + 1,
-                        matched,
-                        effective,
-                    ) {
-                        return Some(consumed);
-                    }
-                    matched.truncate(checkpoint);
-                    effective.truncate(effective_checkpoint);
+            if let Some(argument) = arguments.get(argument_index)
+                && match_syntax_fragment(element, argument.syntax(), &mut 0).is_some()
+            {
+                matched.push(MacroArgument::Optional(Some((*argument).clone())));
+                effective.push(((**element).clone(), false));
+                if let Some(consumed) = match_macro_parameter_suffix(
+                    rest,
+                    arguments,
+                    argument_index + 1,
+                    matched,
+                    effective,
+                ) {
+                    return Some(consumed);
                 }
+                matched.truncate(checkpoint);
+                effective.truncate(effective_checkpoint);
             }
             matched.push(MacroArgument::Optional(None));
             let result =

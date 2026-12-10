@@ -188,10 +188,10 @@ fn active_slot_with_shapes(
     let mut start = None;
     for token in staple_syntax::lex(tail) {
         if token.kind.is_trivia() {
-            if depth == 0 {
-                if let Some(left) = start.take() {
-                    arguments += argument_slots(&tail[left..token.span.start], base + left, shape)?;
-                }
+            if depth == 0
+                && let Some(left) = start.take()
+            {
+                arguments += argument_slots(&tail[left..token.span.start], base + left, shape)?;
             }
             continue;
         }
@@ -353,12 +353,12 @@ fn active_call_tail_for_slots(tail: &str, slots: usize) -> bool {
         }
         previous = ch;
     }
-    if slots > 1 && delimiters.is_empty() {
-        if let Some(slot) = active_slot(tail) {
-            if slot >= slots || (slot + 1 == slots && tail.ends_with([')', ']', '}'])) {
-                return false;
-            }
-        }
+    if slots > 1
+        && delimiters.is_empty()
+        && let Some(slot) = active_slot(tail)
+        && (slot >= slots || (slot + 1 == slots && tail.ends_with([')', ']', '}'])))
+    {
+        return false;
     }
     true
 }

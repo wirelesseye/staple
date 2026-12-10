@@ -773,12 +773,12 @@ impl ClosureIndex {
                 if track
                     && targets.is_empty()
                     && reference.path.len() == 1
-                    && !Self::namespace(
+                    && Self::namespace(
                         lookup,
                         reference.definition.unwrap_or(module),
                         &reference.path[0],
                     )
-                    .is_some()
+                    .is_none()
                 {
                     let context = reference.definition.unwrap_or(module);
                     let pair = (context, reference.path[0].clone());
@@ -1159,10 +1159,8 @@ impl ClosureIndex {
             {
                 wanted.extend(resolved.methods.iter().cloned());
                 for target in &resolved.items {
-                    if closure.items.insert(*target) {
-                        if follow(target) {
-                            work.push(*target);
-                        }
+                    if closure.items.insert(*target) && follow(target) {
+                        work.push(*target);
                     }
                 }
                 let called = resolved.macros.iter().chain(&resolved.modifiers);
@@ -1171,10 +1169,8 @@ impl ClosureIndex {
                     if is_template(*target) {
                         let template = self.resolved(lookup, *target);
                         for item in &template.quoted {
-                            if closure.items.insert(*item) {
-                                if follow(item) {
-                                    work.push(*item);
-                                }
+                            if closure.items.insert(*item) && follow(item) {
+                                work.push(*item);
                             }
                         }
                     }
@@ -1248,10 +1244,8 @@ impl ClosureIndex {
                     });
                     if reachable {
                         for bound in bounds {
-                            if closure.items.insert(bound) {
-                                if follow(&bound) {
-                                    work.push(bound);
-                                }
+                            if closure.items.insert(bound) && follow(&bound) {
+                                work.push(bound);
                             }
                         }
                         closure.items.insert(origin);

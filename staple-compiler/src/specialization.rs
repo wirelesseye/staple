@@ -49,8 +49,6 @@ pub(crate) enum CanonicalType {
     NumberLiteral(u64),
     String,
     StringLiteralSet(Vec<String>),
-    SharedBuffer(Box<CanonicalType>),
-    Buffer(Box<CanonicalType>),
     CChar,
     RawOpaquePtr,
     RawOpaqueMutPtr,
@@ -175,9 +173,7 @@ impl CanonicalType {
         };
         1 + match self {
             CanonicalType::Forall { body, .. } => body.nesting_depth(),
-            CanonicalType::SharedBuffer(inner)
-            | CanonicalType::Buffer(inner)
-            | CanonicalType::RawMutPtr { pointee: inner }
+            CanonicalType::RawMutPtr { pointee: inner }
             | CanonicalType::RawPtr { pointee: inner } => inner.nesting_depth(),
             CanonicalType::Nominal { arguments, .. }
             | CanonicalType::Sum {
@@ -1408,12 +1404,13 @@ impl SpecializationCatalog {
         if key.is_dynamic() {
             return format!("{}_dynamic", instance_ordinal_name(ordinal));
         }
-        if key.substitutions().is_empty() && key.evidence().is_none() {
-            if let Some(candidate) = declared(key) {
-                if !candidate.is_empty() && !seen.contains(&candidate) {
-                    return candidate;
-                }
-            }
+        if key.substitutions().is_empty()
+            && key.evidence().is_none()
+            && let Some(candidate) = declared(key)
+            && !candidate.is_empty()
+            && !seen.contains(&candidate)
+        {
+            return candidate;
         }
         instance_ordinal_name(ordinal)
     }
@@ -1673,9 +1670,7 @@ mod tests {
 
     fn node_count(value_type: &CanonicalType) -> usize {
         match value_type {
-            CanonicalType::SharedBuffer(payload)
-            | CanonicalType::Buffer(payload)
-            | CanonicalType::RawMutPtr { pointee: payload }
+            CanonicalType::RawMutPtr { pointee: payload }
             | CanonicalType::RawPtr { pointee: payload } => 1 + node_count(payload),
             CanonicalType::Nominal { arguments, .. } => {
                 1 + arguments.iter().map(node_count).sum::<usize>()
@@ -2339,10 +2334,7 @@ mod tests {
             trait_id: TraitId(1),
             method: TraitMethodId(2),
             structural: StructuralTraitMethod::Index,
-            arguments: arguments
-                .iter()
-                .map(|argument| concrete(argument))
-                .collect(),
+            arguments: arguments.iter().map(concrete).collect(),
         };
 
         assert_eq!(

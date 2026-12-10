@@ -1733,7 +1733,6 @@ impl CompiledMacroBackend {
         if let Some(inputs) = request.inputs {
             self.note_unchanged(&lib_name, inputs, &dylib_path);
         }
-        drop(step);
 
         {
             let mut stats = self.stats.lock().expect("macro stats");
@@ -2075,6 +2074,7 @@ fn find_cached_closure_library(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn closure_library_fingerprint(
     program: &Program,
     check_program: &Program,

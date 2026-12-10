@@ -1,0 +1,3 @@
+# `Uri` caches parsed metadata in a `Cell` its `Hash` and `Eq` ignore, so it is
+# a sound map key.
+ignore-interior-mutability = ["lsp_types::Uri"]

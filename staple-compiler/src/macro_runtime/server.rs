@@ -270,7 +270,7 @@ fn worker_loop(requests: mpsc::Receiver<WorkerRequest>) {
                         libraries.push(library);
                         Message::Loaded { library: id }
                     }
-                    Err(error) => error,
+                    Err(error) => *error,
                 };
                 let _ = reply.send(response);
             }
@@ -395,12 +395,12 @@ mod dynamic {
         templates: Arc<TemplateTable>,
     }
 
-    fn internal(message: String) -> Message {
-        Message::Error {
+    fn internal(message: String) -> Box<Message> {
+        Box::new(Message::Error {
             kind: ErrorKind::Internal,
             message,
             output: Vec::new(),
-        }
+        })
     }
 
     impl LoadedLibrary {
@@ -414,7 +414,7 @@ mod dynamic {
             path: &str,
             templates: Vec<(usize, Syntax)>,
             loaded: &[LoadedLibrary],
-        ) -> Result<Self, Message> {
+        ) -> Result<Self, Box<Message>> {
             let spelled = CString::new(path).map_err(|error| internal(error.to_string()))?;
             let handle = unsafe { dlopen(spelled.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
             if handle.is_null() {
@@ -467,11 +467,11 @@ mod dynamic {
             let (status, output) = capture_output(|| unsafe { init() });
             if status != 0 {
                 arena::reset();
-                return Err(Message::Error {
+                return Err(Box::new(Message::Error {
                     kind: ErrorKind::Exit,
                     message: format!("exited with status {}", library.exit_status()),
                     output,
-                });
+                }));
             }
             Ok(library)
         }
@@ -666,12 +666,12 @@ mod dynamic {
             _path: &str,
             _templates: Vec<(usize, Syntax)>,
             _loaded: &[LoadedLibrary],
-        ) -> Result<Self, Message> {
-            Err(Message::Error {
+        ) -> Result<Self, Box<Message>> {
+            Err(Box::new(Message::Error {
                 kind: ErrorKind::Internal,
                 message: "macro server is only supported on Unix".to_owned(),
                 output: Vec::new(),
-            })
+            }))
         }
 
         pub(super) fn call(

@@ -224,17 +224,13 @@ impl MacroExpander {
         if Some(helper.module) == self.syntax_module && helper.binding.kind == BindingKind::Extern {
             SyntaxIntrinsic::from_name(&helper.binding.name)
         } else if helper.binding.kind == BindingKind::Extern
-            && self
-                .float_companion_modules
-                .iter()
-                .any(|module| *module == Some(helper.module))
+            && self.float_companion_modules.contains(&Some(helper.module))
         {
             SyntaxIntrinsic::from_float_name(&helper.binding.name)
         } else if helper.binding.kind == BindingKind::Extern
             && self
                 .integer_companion_modules
-                .iter()
-                .any(|module| *module == Some(helper.module))
+                .contains(&Some(helper.module))
         {
             SyntaxIntrinsic::from_integer_name(&helper.binding.name)
         } else {

@@ -665,10 +665,10 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("no lowered function named {name}"))
     }
 
-    fn instances_of<'a>(
-        program: &'a LoweredProgram,
+    fn instances_of(
+        program: &LoweredProgram,
         template: crate::FunctionId,
-    ) -> Vec<(FunctionInstanceId, &'a LoweredFunctionInstance)> {
+    ) -> Vec<(FunctionInstanceId, &LoweredFunctionInstance)> {
         program
             .instances
             .iter()
@@ -1577,10 +1577,10 @@ pub(crate) mod tests {
             .next()
             .expect("task instance");
         let body = task.body.as_ref().expect("task body");
-        let bound = body.bindings.values().any(|target| match target {
-            LoweredBoundTarget::Instance(_) => true,
-            _ => false,
-        });
+        let bound = body
+            .bindings
+            .values()
+            .any(|target| matches!(target, LoweredBoundTarget::Instance(_)));
         assert!(bound, "the creation site binds its body thunk instance");
 
         let lowered = lower(concat!(

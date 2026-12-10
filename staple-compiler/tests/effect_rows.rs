@@ -29,9 +29,7 @@ fn accepted(source: &str) {
 
 /// Asserts the program is rejected with a diagnostic containing `needle`.
 fn rejected(source: &str, needle: &str) {
-    let diagnostics = check(source)
-        .err()
-        .expect("expected the program to be rejected");
+    let diagnostics = check(source).expect_err("expected the program to be rejected");
     assert!(
         diagnostics
             .iter()

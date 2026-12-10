@@ -353,7 +353,7 @@ impl Syntax {
             .iter()
             .filter(|(origin_name, _)| origin_name == name);
         if last {
-            origins.last().map(|(_, span)| span)
+            origins.next_back().map(|(_, span)| span)
         } else {
             origins.next().map(|(_, span)| span)
         }

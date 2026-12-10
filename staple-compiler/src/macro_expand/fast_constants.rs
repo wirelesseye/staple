@@ -136,7 +136,7 @@ impl MacroExpander {
         };
         let span = value.syntax().span.clone();
         let folded = self.fold_expression(module, value, &expected, &span, visiting)?;
-        self.default_types(folded, &span)
+        Self::default_types(folded)
     }
 
     /// The type `ty`, read in `module`, as far as folding needs it.
@@ -161,7 +161,7 @@ impl MacroExpander {
 
     /// Gives each untyped number its default type, `I32` or `F64`. A literal
     /// that doesn't fit is the type checker's to report.
-    fn default_types(&mut self, folded: Folded, span: &Span) -> Result<Folded, Stop> {
+    fn default_types(folded: Folded) -> Result<Folded, Stop> {
         Ok(match folded {
             Folded::Integer(value, None) => {
                 let (min, max) = integer_range(IntegerType::I32).ok_or(Stop::Declined)?;
@@ -175,7 +175,7 @@ impl MacroExpander {
                 slotted,
                 elements: elements
                     .into_iter()
-                    .map(|(name, element)| Ok((name, self.default_types(element, span)?)))
+                    .map(|(name, element)| Ok((name, Self::default_types(element)?)))
                     .collect::<Result<_, Stop>>()?,
             },
             folded => folded,
@@ -288,11 +288,13 @@ impl MacroExpander {
                 }
                 let folded =
                     self.fold_expression(module, &ascription.value, &ascribed, span, visiting)?;
-                let folded = self.default_types(folded, span)?;
+                let folded = Self::default_types(folded)?;
                 self.check_expected(folded, expected)
             }
             Expression::Call(call) => {
-                let float = self.from_bits_float(module, call).ok_or(Stop::Declined)?;
+                let float = self
+                    .float_called_from_bits(module, call)
+                    .ok_or(Stop::Declined)?;
                 let folded = self.fold_from_bits(float, &call.argument)?;
                 self.check_expected(folded, expected)
             }
@@ -515,7 +517,7 @@ impl MacroExpander {
 
     /// The float type whose `from_bits` `call` calls: the item `from_bits`
     /// or `F.from_bits` names is a float companion's own `from_bits`.
-    fn from_bits_float(
+    fn float_called_from_bits(
         &self,
         module: ModuleId,
         call: &staple_syntax::CallExpression,

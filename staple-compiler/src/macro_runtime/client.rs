@@ -37,6 +37,9 @@ struct RegisteredLibrary {
     server_handle: Option<u32>,
 }
 
+/// A library's path, the templates it was given and its handle.
+type LoadedServerLibrary = (PathBuf, Vec<(usize, Syntax)>, u32);
+
 /// Client for a lazily started `staple __macro-server` child process.
 pub struct MacroClient {
     server_binary: PathBuf,
@@ -56,7 +59,7 @@ pub struct MacroClient {
     /// What the running server has loaded: each library's path, the
     /// templates it was given and its handle. A library registered again
     /// with the same templates reuses the handle.
-    server_libraries: Vec<(PathBuf, Vec<(usize, Syntax)>, u32)>,
+    server_libraries: Vec<LoadedServerLibrary>,
 }
 
 /// How long the client spent starting servers and loading libraries.

@@ -162,8 +162,7 @@ fn matches_binding_a_non_copy_payload_still_require_ownership() {
         "    _ => take value,\n",
         "}\n",
     ))
-    .err()
-    .expect("binding a borrowed payload must be rejected");
+    .expect_err("binding a borrowed payload must be rejected");
     assert!(
         errors
             .iter()
@@ -215,7 +214,7 @@ fn shared_payloads_cannot_be_extracted_by_automatic_patterns() {
         "type Token wrap I32\n",
         "impl !Copy Token {}\n",
         "def extract = value: Shared<Option<Token>> => Token :: match value { Some token => token, None() => Token 0 }\n",
-    )).err().expect("Shared payload extraction must fail");
+    )).expect_err("Shared payload extraction must fail");
     assert!(
         errors
             .iter()
@@ -259,7 +258,7 @@ fn borrowed_matches_protect_their_owner() {
         let source = format!(
             "{TAG}\nuse std.unique.(Unique)\ndef inspect = value: Tag => () :: ()\ndef bad = () => {{ let initial: Option<Tag> = Some (Tag 1); let mut owner = Unique initial; match owner {{ Some tag => {{ {body} }}, None() => () }} }}\n"
         );
-        let errors = check(&source).err().expect("owner must remain borrowed");
+        let errors = check(&source).expect_err("owner must remain borrowed");
         assert!(
             errors
                 .iter()
@@ -355,9 +354,8 @@ fn shared_payload_borrows_reject_replacement_through_an_alias() {
             "}\n",
         )
     );
-    let errors = check(&source)
-        .err()
-        .expect("alias replacement must be rejected during a payload borrow");
+    let errors =
+        check(&source).expect_err("alias replacement must be rejected during a payload borrow");
     assert!(
         errors
             .iter()
