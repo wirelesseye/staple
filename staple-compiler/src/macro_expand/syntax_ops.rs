@@ -740,21 +740,29 @@ impl SyntaxNodeAtom {
 
 /// Reads one `SyntaxNode` atom, as argument matching reads one: a
 /// punctuation token, a balanced group, or the first syntax that parses as an
-/// expression, item, type, or pattern.
+/// expression, item, type, or pattern. A `!` belongs to the atom after it.
 pub(crate) fn parse_syntax_node_atom(
     rest: &Syntax,
     next_syntax_id: &mut usize,
 ) -> Result<(SyntaxNodeAtom, Syntax, usize), LeafFailure> {
     let tokens = rest.tokens();
     let first = skip_trivia(tokens, 0, tokens.len());
-    let Some(token) = tokens.get(first) else {
+    if first == tokens.len() {
         return Err(LeafFailure::Mismatch);
-    };
-    let end = match token.kind {
-        TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
-            matching_close(tokens, first).ok_or(LeafFailure::Mismatch)? + 1
+    }
+    let mut operand = first;
+    while tokens[operand].kind == TokenKind::Bang {
+        let next = skip_trivia(tokens, operand + 1, tokens.len());
+        if next == tokens.len() {
+            break;
         }
-        _ => first + 1,
+        operand = next;
+    }
+    let end = match tokens[operand].kind {
+        TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+            matching_close(tokens, operand).ok_or(LeafFailure::Mismatch)? + 1
+        }
+        _ => operand + 1,
     };
     let atom = syntax_slice(rest, first, end);
     let atom_tokens = atom

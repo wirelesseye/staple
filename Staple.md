@@ -86,7 +86,7 @@ variadic products, spreads, and products with `mut` or `move` elements are
 inspection only: a `Type` value is spliced as written. A macro body is a compile-time Staple function
 whose parameters use a slotted list, followed by a single `=>` before the
 body — never a curried `a => b => body` chain. Every parameter consumes one
-atomic syntax unit, and every parameter needs a type, either from the macro's
+atomic syntax unit, which may begin with `!` (as in `if !ready { ... }`), and every parameter needs a type, either from the macro's
 annotation (`macro identity: move Expr -> Expr = move expr => expr`) or
 written on the parameter (`macro identity = move expr: Expr => expr`). Returning
 a parameter moves it, so these take it with `move` (see
@@ -214,7 +214,7 @@ of the three delimiter types.
 Captured sequences may be passed through compile-time helpers and destructured
 as `Sequence<()>` or `Sequence (first: T, rest: Sequence<T>)`. `Sequence
 SyntaxNode` uses shortest structural atoms, treating a nested balanced delimiter
-as one atom. In contrast, `Parenthesized<Syntax>`, `Bracketed<Syntax>`, and
+as one atom and a `!` as part of the atom after it. In contrast, `Parenthesized<Syntax>`, `Bracketed<Syntax>`, and
 `Braced<Syntax>` capture their entire contents as one opaque fragment, including
 trivia and syntax that is not yet structurally supported. A single fixed
 content never needs the grouping parens that separate multiple ones, so
@@ -2255,7 +2255,7 @@ standard-library definition, so local items or imports named `Convert`, `Eq`,
 
 | Operator(s) | Precedence | Associativity | Desugars to |
 |---|---|---|---|
-| `?` (postfix) | 9 | — | `match (Try.branch operand) { Ok output => output, residual => return residual }` |
+| `?` (postfix) | — | — | `match (Try.branch operand) { Ok output => output, residual => return residual }` |
 | `-`, `!` (prefix) | 8 | — | `Neg.negate`, `Not.not` |
 | `as` | 7.5 | left | `Convert.convert.<_, Type> expression` |
 | `*`, `/`, `%` | 7 | left | `Multiply.multiply`, `Divide.divide`, `Remainder.remainder` |
@@ -2266,9 +2266,11 @@ standard-library definition, so local items or imports named `Convert`, `Eq`,
 | `\|\|` | 1 | left | not a call; see below |
 | `\|>` | 0 | left | receiver-first function, companion, or trait call |
 
-Function application and access bind tighter than every operator above, and
-postfix `?` (see [Propagating with `?`](#propagating-with-)) ends the call or pipeline stage
-on its left.
+Access binds tightest, then the prefix operators, then function application,
+then `as` and the binary operators. Postfix `?` (see
+[Propagating with `?`](#propagating-with-)) ends the call or pipeline stage on
+its left, or belongs to a prefix operator's operand when it directly follows
+one.
 Chaining two non-associative operators at the same precedence (for example
 `1 == 2 == 3`) is a parse error; parenthesize to disambiguate. The standard
 integer implementations of `Add`, `Subtract`, `Multiply`, `Divide`,
@@ -2284,13 +2286,22 @@ whenever both sides are defined. `Divide.divide` and `Remainder.remainder` are
 trait-based: they call the prelude's `range`/`range_inclusive` functions
 directly, which construct `Range<T>`/`RangeInclusive<T>` values.
 
-The prefix operators `-` and `!` bind tighter than every binary operator but
-looser than application and access, so `-a.b` negates `a.b` and `-a * b` is
-`(-a) * b`; a call or larger operand must be parenthesized (`-(f x)`). They
+The prefix operators `-` and `!` bind tighter than application and every
+binary operator but looser than access, so `-a.b` negates `a.b`, `-a * b` is
+`(-a) * b`, and `!is_empty list` is `(!is_empty) list`. A call or larger operand
+must be parenthesized: `!(is_empty list)` negates the call. A postfix `?` on the
+operand applies first (`!x?` is `!(x?)`), and so does `await`
+(`!await run ()` is `!(await run ())`). They
 stack (`- -x`, `!!x`). `-` desugars to `Neg.negate` and `!` to `Not.not`, both
 prefix trait calls of the form `Trait.method operand`. `Neg` is implemented for
 the signed integer types and `F32`/`F64` (in terms of `Subtract`, so unsigned
 integers have no `Neg`); `Not` is implemented for `Bool`.
+
+A `!` with its operand is one argument of a function or macro call, with or
+without space after the `!`, so `check !flag "flag is set"` passes two
+arguments and `if !ready { run () }` needs no parentheses. A `-` doesn't begin
+an argument: `f -x` is a subtraction, and passing a negation needs parentheses,
+`f (-x)`.
 
 `&&` and `||` are boolean and/or. Unlike every other operator, they are not
 backed by a trait and cannot be overloaded: both operands and the result are
@@ -4516,8 +4527,9 @@ else { fallback }
 
 Each branch is an ordinary `Expr`, so `if ready { run () } else 0` is also
 valid — braces are just the usual block expression. The condition is a single
-atomic argument: a compound condition is parenthesised, `if (count > 0) { ... }`,
-the same convention `while` and `for` use. Without a trailing `else` the
+atomic argument, which may begin with `!`: `if !ready { ... }`,
+`if !(is_empty list) { ... }`. A compound condition is parenthesised,
+`if (count > 0) { ... }`, the same convention `while` and `for` use. Without a trailing `else` the
 fallback is `()`. It lowers to the same first-true-branch semantics as `when`,
 and branch types join normally.
 
@@ -5121,7 +5133,7 @@ the body, so `continue` advances normally. `break` exits the iteration and
 `return` exits the enclosing function. Normal exhaustion produces `()`, making
 the complete `for` expression unit-valued.
 
-Function application binds more tightly than operators, so a compound
+Function application binds more tightly than binary operators, so a compound
 iterator expression must be parenthesized as one macro argument. In particular,
 ranges are written:
 
@@ -6718,8 +6730,10 @@ must be contained in it. A `Try` type whose `Residual` is `Never`, such as
 
 `?` ends the application on its left: `f a b ?` is `(f a b) ?`, and so is a
 `|>` pipeline so far, so `x |> parse ? |> check ?` is `((x |> parse) ? |> check) ?`.
-It binds tighter than every prefix and binary operator, and `await`'s operand
-is the call it prefixes, so `await fetch url ?` is `(await (fetch url)) ?`.
+It binds tighter than every binary operator. Directly after a prefix
+operator's operand it applies first, so `!x ?` is `!(x ?)`, while `!f x ?` is
+`((!f) x) ?`. `await`'s operand is the call it prefixes, so
+`await fetch url ?` is `(await (fetch url)) ?`.
 Accesses may follow (`load path ?.port`) and `?` can repeat, but a juxtaposed
 argument cannot: `f x ? y` is a parse error. Parenthesize instead, as in
 `f (x ?) y` or `(f x ?) y`. By convention a space separates `?` from its

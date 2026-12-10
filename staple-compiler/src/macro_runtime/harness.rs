@@ -480,6 +480,24 @@ def syntax_node_reads_one_atom: () -> I32 = () => {
         False => 0,
     }
 }
+def syntax_node_reads_a_not_with_its_atom: () -> I32 = () => {
+    let mut input = stream (syntax_from_string "!(a b) !!c d")
+    let first: SyntaxNode = match (Parse.parse.<SyntaxNode> input) {
+        Ok value => value,
+        ParseError _ => Comma,
+    }
+    let second: SyntaxNode = match (Parse.parse.<SyntaxNode> input) {
+        Ok value => value,
+        ParseError _ => Comma,
+    }
+    match (string_from_syntax (Splice.splice first) == "!(a b)") {
+        True => match (string_from_syntax (Splice.splice second) == "!!c") {
+            True => match (string_from_syntax (remaining input) == " d") { True => 1, False => 0 },
+            False => 0,
+        },
+        False => 0,
+    }
+}
 def fork_commits: () -> I32 = () => {
     let mut input = stream (syntax_from_string "a b")
     let mut fork = input
@@ -715,6 +733,7 @@ def nine_slots_parse: () -> I32 = () => match (Parse.parse_all.<(I; I; I; I; I; 
                 ("bracketed_parses", 1),
                 ("comma_product_allows_one_trailing_comma", 1),
                 ("syntax_node_reads_one_atom", 1),
+                ("syntax_node_reads_a_not_with_its_atom", 1),
                 ("identifier_spelling_is_checked", 1),
                 ("identifier_spelling_accepts_its_name", 1),
                 ("parse_errors_name_the_position", 1),

@@ -1825,6 +1825,56 @@ fn fills_whole_slotted_parameter(parameter: &CheckedType, actual: &CheckedType) 
     }
 }
 
+/// For an application whose callee applies prefix operators, as in `!f x`, the
+/// prefixed callee (`!f`) and the operand of its innermost operator (`f`).
+fn applied_prefix_operator(call: &staple_syntax::CallExpression) -> Option<(&Expression, &Expression)> {
+    let mut callee = call.callee.as_ref();
+    let mut operand = loop {
+        if let Some(operand) = prefix_operand(callee) {
+            break operand;
+        }
+        let Expression::Call(inner) = callee else {
+            return None;
+        };
+        callee = &inner.callee;
+    };
+    while let Some(inner) = prefix_operand(operand) {
+        operand = inner;
+    }
+    Some((callee, operand))
+}
+
+/// The operand of a prefix operator, which is the trait call it desugars to
+/// by now. The call keeps the operator's source, which tells it from a
+/// `Not.not x` the program wrote.
+fn prefix_operand(expression: &Expression) -> Option<&Expression> {
+    let Expression::Call(call) = expression else {
+        return None;
+    };
+    let Expression::Access(access) = call.callee.as_ref() else {
+        return None;
+    };
+    let operator = match &access.accessor {
+        Accessor::Name(name) if name == "negate" => "-",
+        Accessor::Name(name) if name == "not" => "!",
+        _ => return None,
+    };
+    (access.syntax.text().trim() == operator).then_some(call.argument.as_ref())
+}
+
+/// Suggests negating the result of a call where the program negates the
+/// function: `!f x` means `(!f) x`.
+fn negated_call_hint(call: &staple_syntax::CallExpression) -> String {
+    let text = call.syntax.text();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let applied = text.trim_start_matches(['!', '-', ' ']);
+    let operators = text[..text.len() - applied.len()].trim_end();
+    let operator = operators.chars().last().unwrap_or('!');
+    format!(
+        "`{operator}` applies to the function, not to the call; write `{operators}({applied})` to negate the call"
+    )
+}
+
 /// Suggests spreading a whole slotted value, quoting the call as written.
 fn whole_argument_hint(call: &staple_syntax::CallExpression) -> String {
     format!(
@@ -13709,6 +13759,22 @@ impl TypeChecker {
                 let (root, _) = call_chain_root_and_arity(expression);
                 if root.syntax().pipe_stage && !self.pipe_targets.contains_key(&root.syntax().id) {
                     return self.check_pipe_stage(module, expression, expected);
+                }
+                if let Some((callee, function)) = applied_prefix_operator(call)
+                    && self.clone().check_expression(module, callee) == CheckedType::Error
+                    && (!self
+                        .pipe_trait_candidates(module, function.syntax().id)
+                        .is_empty()
+                        || matches!(
+                            self.clone().check_expression(module, function).scheme_body(),
+                            CheckedType::Function(_)
+                        ))
+                {
+                    self.diagnostics.push(Diagnostic::new(
+                        call.syntax.span.clone(),
+                        negated_call_hint(call),
+                    ));
+                    return CheckedType::Error;
                 }
                 if call.spread {
                     let argument = module

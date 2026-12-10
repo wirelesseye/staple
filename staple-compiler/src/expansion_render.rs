@@ -515,11 +515,27 @@ fn render_expr(program: &Program, expression: &Expression) -> String {
                 splice(program, &call.syntax, &[&call.callee, &call.argument])
             }
         }
-        Expression::Unary(unary) => format!(
-            "{}{}",
-            unary.operator.text(),
-            render_expr(program, &unary.operand),
-        ),
+        Expression::Unary(unary) => {
+            let operand = render_expr(program, &unary.operand);
+            // A spliced operand can be looser than the operator, which the
+            // source doesn't show.
+            let looser = matches!(
+                unary.operand.as_ref(),
+                Expression::Call(_)
+                    | Expression::Await(_)
+                    | Expression::Binary(_)
+                    | Expression::Logical(_)
+                    | Expression::Conversion(_)
+                    | Expression::Pipe(_)
+                    | Expression::Function(_)
+                    | Expression::TypeAscription(_)
+            );
+            if looser {
+                format!("{}({operand})", unary.operator.text())
+            } else {
+                format!("{}{operand}", unary.operator.text())
+            }
+        }
         Expression::Try(try_) => format!("{} ?", render_expr(program, &try_.operand)),
         Expression::Conversion(conversion) => format!(
             "{} as {}",

@@ -4249,7 +4249,7 @@ companion F32 {
     @track_caller
     pub def clamp = (value: F32; lo: F32; hi: F32) => F32 :: {
         // A NaN bound makes `lo <= hi` false as well.
-        if (!(lo <= hi)) {
+        if !(lo <= hi) {
             panic "clamp: invalid bounds"
         }
         if (value < lo) {
@@ -4398,7 +4398,7 @@ companion F64 {
     @track_caller
     pub def clamp = (value: F64; lo: F64; hi: F64) => F64 :: {
         // A NaN bound makes `lo <= hi` false as well.
-        if (!(lo <= hi)) {
+        if !(lo <= hi) {
             panic "clamp: invalid bounds"
         }
         if (value < lo) {

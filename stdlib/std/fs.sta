@@ -502,7 +502,7 @@ pub def read_dir = path: Path =>{IO} Result<List<DirEntry>, FsError | InvalidUtf
 /// Names that are not UTF-8 are reported as an OS error (EILSEQ).
 pub def remove_dir_all = path: Path =>{IO} Result<(), FsError> :: {
     let info = symlink_metadata path ?
-    if (!Metadata.is_dir info) { return remove_file path }
+    if !(Metadata.is_dir info) { return remove_file path }
     let entries = match (read_dir path) {
         Ok value => value,
         InvalidUtf8 => { return fs_error_from_errno (__staple_fs_errno_value 6) },
