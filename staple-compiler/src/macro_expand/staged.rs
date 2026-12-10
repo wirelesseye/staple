@@ -74,6 +74,13 @@ impl MacroExpander {
         }
         let key = definition.key.clone();
         if self.macros_ready.contains(&key) {
+            if self.deferring_builds == 0 && self.deferred_builds.remove(&key) {
+                let built = self.build_deferred(definition, call_span);
+                if built.is_err() {
+                    self.macros_ready.remove(&key);
+                }
+                built?;
+            }
             return Ok(false);
         }
         if self.macros_failed.contains(&key) {
@@ -107,6 +114,36 @@ impl MacroExpander {
             }
             Err(()) => Err(()),
         }
+    }
+
+    /// Makes a macro ready to be invoked, with its library built. A macro
+    /// made ready for a closure may expand items that invoke other macros,
+    /// so this doesn't defer builds even when the caller's caller does.
+    pub(super) fn ensure_invocable(
+        &mut self,
+        definition: &MacroDefinition,
+        call_span: &Span,
+    ) -> Result<bool, ()> {
+        let deferring = std::mem::take(&mut self.deferring_builds);
+        let ready = self.ensure_ready(definition, call_span);
+        self.deferring_builds = deferring;
+        ready
+    }
+
+    /// Builds the library of a macro made ready without one, now that it is
+    /// invoked. Its closure is already expanded.
+    fn build_deferred(&mut self, definition: &MacroDefinition, call_span: &Span) -> Result<(), ()> {
+        let start = definition.declaration.syntax.id;
+        let closure = match self.macro_closures.get(&start) {
+            Some(closure) => closure.clone(),
+            None => self.macro_closure(start),
+        };
+        self.stage_stack.push(StageNode::Macro(definition.key.clone()));
+        let saved = self.save_state();
+        let outcome = self.prepare_compiled_macro(definition, &closure, call_span);
+        self.restore_state(saved);
+        self.stage_stack.pop();
+        outcome
     }
 
     fn make_ready(&mut self, definition: &MacroDefinition, call_span: &Span) -> Result<(), ()> {
@@ -272,6 +309,10 @@ impl MacroExpander {
         let Some(shell) = self.program_shell.clone() else {
             return Ok(());
         };
+        if self.deferring_builds > 0 {
+            self.deferred_builds.insert(definition.key.clone());
+            return Ok(());
+        }
         self.checked_units.extend(closure.items.iter().copied());
         let program_started = std::time::Instant::now();
         let wanted_items = self.with_syntax_library(closure.items.clone(), call_span)?;
@@ -686,7 +727,10 @@ impl MacroExpander {
                             return Err(());
                         }
                     }
-                    self.ensure_ready(&used_definition, call_span)?;
+                    self.deferring_builds += 1;
+                    let ready = self.ensure_ready(&used_definition, call_span);
+                    self.deferring_builds -= 1;
+                    ready?;
                 }
             }
             for item in &closure.items {

@@ -16597,6 +16597,23 @@ impl Lowerer {
     }
 
     pub fn lower(&self, module: &TypedModule) -> Result<LoweredModule, Vec<Diagnostic>> {
+        let (program, diagnostics) = self.lower_source(module);
+        self.finish_lowering(program, diagnostics)
+    }
+
+    /// Lowers `module` as [`Lowerer::lower`] does, and drops it as soon as
+    /// its declarations and bodies are copied into the lowered program, so
+    /// the checked program and the instance bodies are never held at once.
+    pub fn lower_owned(&self, module: TypedModule) -> Result<LoweredModule, Vec<Diagnostic>> {
+        let (program, diagnostics) = self.lower_source(&module);
+        drop(module);
+        self.finish_lowering(program, diagnostics)
+    }
+
+    /// Copies `module` into a new lowered program and checks that every
+    /// runtime source construct has a lowered counterpart. Nothing after this
+    /// reads `module`.
+    fn lower_source(&self, module: &TypedModule) -> (LoweredProgram, Vec<Diagnostic>) {
         let mut program = LoweredProgram::default();
         program.dictionary_pass_generic_calls = self.dictionary_pass_generic_calls;
         program.dictionary_pass_effect_rows = self.dictionary_pass_effect_rows;
@@ -16608,6 +16625,18 @@ impl Lowerer {
         if diagnostics.is_empty() {
             diagnostics.extend(program.snapshot(module));
         }
+        // Only the copy adds to the template arenas this compares against.
+        if diagnostics.is_empty() {
+            diagnostics.extend(program.validate_source_coverage(module));
+        }
+        (program, diagnostics)
+    }
+
+    fn finish_lowering(
+        &self,
+        mut program: LoweredProgram,
+        mut diagnostics: Vec<Diagnostic>,
+    ) -> Result<LoweredModule, Vec<Diagnostic>> {
         if diagnostics.is_empty()
             && (program.dictionary_pass_generic_calls || program.dictionary_pass_effect_rows)
         {
@@ -16649,9 +16678,6 @@ impl Lowerer {
         }
         if diagnostics.is_empty() {
             diagnostics.extend(program.validate_closed_catalog());
-        }
-        if diagnostics.is_empty() {
-            diagnostics.extend(program.validate_source_coverage(module));
         }
         if diagnostics.is_empty() {
             Ok(LoweredModule { program })

@@ -1535,7 +1535,7 @@ impl CompiledMacroBackend {
                     .filter(|id| linked.contains(check_graph.package(*id).name.as_str())),
             );
         }
-        let lowered = lowerer.lower(&typed)?;
+        let lowered = lowerer.lower_owned(typed)?;
         step("lower");
 
         let mut entry_symbols = Vec::with_capacity(entry_meta.len());

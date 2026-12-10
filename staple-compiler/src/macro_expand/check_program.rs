@@ -186,9 +186,14 @@ impl MacroExpander {
             self.soft_stage += soft;
             let span = definition.declaration.syntax.span.clone();
             // A check of every or of the invoked macros checks the macro
-            // itself, so no library is built for a macro only it makes ready.
+            // itself, and a package library holds every macro of its
+            // package, so no library is built for a macro only this makes
+            // ready. A package library's macros may still be invoked by its
+            // own code, which builds their libraries then.
             self.readying_for_check = mode != CheckMode::PackageLibrary;
+            self.deferring_builds += 1;
             let _ = self.ensure_ready(definition, &span);
+            self.deferring_builds -= 1;
             self.readying_for_check = false;
             self.soft_stage -= soft;
         }
@@ -1363,7 +1368,7 @@ pub fn prepare_package_library(
     let resolved = NameResolver::pre_expanded(next_syntax_id).resolve_program(check)?;
     let typed = TypeChecker::new().check(resolved)?;
     let binding_types = compile_time_binding_types(&typed);
-    let lowered = Lowerer::new().lower(&typed)?;
+    let lowered = Lowerer::new().lower_owned(typed)?;
 
     let mut found = Vec::new();
     for module in expanded.modules() {

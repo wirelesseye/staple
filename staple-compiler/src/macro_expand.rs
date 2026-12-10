@@ -1787,6 +1787,13 @@ struct MacroExpander {
     /// Macro declarations whose closure libraries have already been prepared
     /// by the active [`MacroBackend`].
     prepared_macros: HashSet<SyntaxId>,
+    /// Set while macros are made ready because a closure calls them, rather
+    /// than because they are being invoked: an overload that is never
+    /// selected, such as one that only reports an error, gets no library.
+    deferring_builds: usize,
+    /// Macros made ready while `deferring_builds` was set, whose libraries
+    /// are built at their first invocation.
+    deferred_builds: HashSet<MacroKey>,
     /// Closure units some closure or constant library's check program held,
     /// whether or not the library built. The code check after expansion
     /// skips them.
@@ -2742,6 +2749,8 @@ impl MacroExpander {
             macros_failed: HashSet::new(),
             program_shell: Some(Arc::new(program.clone())),
             prepared_macros: HashSet::new(),
+            deferring_builds: 0,
+            deferred_builds: HashSet::new(),
             checked_units: HashSet::new(),
             syntax_library_items: Vec::new(),
             syntax_library_names: HashSet::new(),
@@ -4160,7 +4169,7 @@ impl MacroExpander {
         call_span: Span,
     ) -> Option<Vec<Item>> {
         self.record_invoked(definition);
-        let refreshed = match self.ensure_ready(definition, &call_span) {
+        let refreshed = match self.ensure_invocable(definition, &call_span) {
             Ok(true) => self.definitions.get(&definition.key).cloned(),
             Ok(false) => None,
             Err(()) => return None,
@@ -5363,7 +5372,7 @@ impl MacroExpander {
         call_span: Span,
     ) -> Option<SyntaxValue> {
         self.record_invoked(definition);
-        let refreshed = match self.ensure_ready(definition, &call_span) {
+        let refreshed = match self.ensure_invocable(definition, &call_span) {
             Ok(true) => self.definitions.get(&definition.key).cloned(),
             Ok(false) => None,
             Err(()) => return None,

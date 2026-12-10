@@ -120,6 +120,51 @@ pub def main = () => compiled_engine_panics 1
     );
 }
 
+/// Making `c` ready expands `b`'s and `a`'s callers, which run those macros
+/// while `c`'s own library is still to be built.
+#[test]
+fn a_macro_run_while_another_is_made_ready_has_its_library() {
+    let source = "\
+use std.syntax.*
+
+let result: I32 = deferred_outer 3
+
+macro deferred_outer: move Expr -> Expr = move value => { let n = calls_middle (); value }
+def calls_middle: () -> I32 = () => deferred_middle 2
+macro deferred_middle: move Expr -> Expr = move value => { let n = calls_inner (); value }
+def calls_inner: () -> I32 = () => deferred_inner 1
+macro deferred_inner: move Expr -> Expr = move value => { let n = 1; value }
+";
+    resolve(source).unwrap_or_else(|errors| panic!("{errors:?}"));
+}
+
+/// A macro first made ready for another's closure, whose library then fails
+/// to build, is reported at its first invocation only.
+#[test]
+fn a_macro_whose_deferred_library_fails_is_reported_once() {
+    let source = "\
+use std.syntax.*
+
+let first: I32 = fails_outer 3
+let second: I32 = fails_inner 4
+let third: I32 = fails_inner 5
+
+macro fails_outer: move Expr -> Expr = move value => { let n = calls_fails_inner (); value }
+def calls_fails_inner: () -> I32 = () => fails_inner 1
+macro fails_inner: move Expr -> Expr = move value => { let n: I32 = \"text\"; value }
+";
+    let messages = compiled_messages(source);
+    let reports = messages
+        .iter()
+        .filter(|message| message.contains("expected `I32`, found `String`"))
+        .count();
+    assert_eq!(reports, 1, "{messages:#?}");
+    assert!(
+        !messages.iter().any(|message| message.contains("internal error")),
+        "{messages:#?}"
+    );
+}
+
 /// The messages of the diagnostics `source` gets with the compiled engine.
 fn compiled_messages(source: &str) -> Vec<String> {
     match resolve(source) {

@@ -26029,6 +26029,23 @@ impl InferMode {
     };
 }
 
+/// Whether substituting into `sum` certainly leaves a sum, so the caller can
+/// skip building the substituted alternatives. That holds when the
+/// alternatives are two or more nominal types of distinct declarations:
+/// substitution keeps each one the same declaration, so normalization
+/// neither merges nor removes any.
+fn sum_stays_a_sum(sum: &CheckedSumType) -> bool {
+    if sum.alternatives.len() < 2 {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    sum.alternatives.iter().all(|alternative| match alternative {
+        CheckedType::Wrapper { id, .. } => seen.insert((false, *id)),
+        CheckedType::Opaque { id, .. } => seen.insert((true, *id)),
+        _ => false,
+    })
+}
+
 fn infer_type_parameters_mode(
     allow_schemes: InferMode,
     template: &CheckedType,
@@ -26215,15 +26232,21 @@ fn infer_type_parameters_mode(
                 )
         }
         CheckedType::Sum(template) => {
-            let normalized = normalize_substituted_sum(
-                template
-                    .alternatives
-                    .iter()
-                    .cloned()
-                    .map(|alternative| substitute_type(alternative, substitutions))
-                    .collect(),
-            );
-            if !matches!(normalized, CheckedType::Sum(_)) {
+            let normalized = if sum_stays_a_sum(template) {
+                None
+            } else {
+                Some(normalize_substituted_sum(
+                    template
+                        .alternatives
+                        .iter()
+                        .cloned()
+                        .map(|alternative| substitute_type(alternative, substitutions))
+                        .collect(),
+                ))
+            };
+            if let Some(normalized) = normalized
+                && !matches!(normalized, CheckedType::Sum(_))
+            {
                 return infer_type_parameters_mode(
                     allow_schemes,
                     &normalized,

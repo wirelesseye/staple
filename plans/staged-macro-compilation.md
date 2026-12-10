@@ -1084,36 +1084,39 @@ Open questions:
 
 ### The cold macro build
 
-With a cold macro cache, checking `hello_world.sta` takes about 60 s and
-4.7 GB. It builds 13 closure libraries in 40 s (five for `if`, one per
-overload that isn't a template), then the package library. A CPU sample puts
-17.6 s in type checking, 16.7 s in lowering, 6.4 s in LLVM and 2 s in
-expansion. Memory isn't returned between libraries. A warm check takes 1.2 s
-and 650 MB. The cold cost comes back more often than "once" suggests:
+With a cold macro cache, checking `hello_world.sta` takes about 24 s and
+3.5 GB, down from 60 s and 4.7 GB. A warm check takes 1.1 s and 650 MB. Three
+changes did it:
+
+- **Libraries are built at the first invocation.** A macro that another's
+  closure calls is made ready, its closure expanded, but gets no library until
+  something runs it. The standard library's 13 closure libraries became 2
+  (`when` and `typegroup`); its error-only `if` overloads needed none.
+- **Lowering drops the checked program** once it has copied it
+  (`Lowerer::lower_owned`), which saved 1 GB.
+- **Type inference doesn't rebuild a sum it can't change**, one whose
+  alternatives are distinct nominal types. That took 2 s off each of the
+  package library's type check and lowering.
+
+What is left is the package library's type check (3 s), lowering (5 s) and
+codegen (3.4 s), and `typegroup`'s library. Lowering's copy of every instance
+body, non-generic ones included, is now the peak. Tried without gain: freeing
+the expanded program early (64 MB), and the allocator's purge options.
+
+The cold cost also comes back more often than "once" suggests:
 
 - The CLI keys its cache on the executable's hash, so every rebuild of the
   compiler makes the next check cold, even with the standard library's macros
   prebuilt by `install-stdlib.sh`.
 - Processes that start cold at the same time each build the same library.
   Test threads after a source change did this and exhausted a 16 GB machine.
-- The whole standard library's macros are built, though `hello_world` uses
-  few of them.
 
-**Proposals, cheapest first.** Measure a cold build with
-`STAPLE_MACRO_STATS=1` and a profiler after the first item before choosing
-among the rest.
+**Remaining proposals:**
 
 - **Build each library once.** Take a lock on the cache entry while building
   it, so a second process waits for the first and then reads its result. This
   alone stops the parallel blow-up.
-- **Fewer front-end passes.** Type checking and lowering take most of the
-  time, repeated for each closure library. Build the closures of one package
-  together, with one entry each, or share the checked and lowered standard
-  library between them. The five `if` libraries are the clearest case.
-- **Build on demand.** Build a closure the first time a program expands a
-  macro that needs it, not every closure in the standard library up front.
-- **Lower peak memory.** Drop each library's checked and lowered program once
-  its object is written, instead of keeping all of them until the end.
+- **Don't copy non-generic bodies** when lowering materializes instances.
 - **A cache key that survives rebuilds.** Key the CLI's cache on what decides
   the generated code (compiler version, the sources that lower and generate
   code, host and features) rather than the whole executable. A key that is
