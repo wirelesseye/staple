@@ -1310,7 +1310,8 @@ impl CheckedJuxtaposedCallPlan {
 impl PartialEq for CheckedTypeElement {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
-            && self.label.as_ref().map(|label| label.id) == other.label.as_ref().map(|label| label.id)
+            && self.label.as_ref().map(|label| label.id)
+                == other.label.as_ref().map(|label| label.id)
             && types_equivalent(&self.value_type, &other.value_type)
     }
 }
@@ -1325,7 +1326,10 @@ pub struct CheckedLabel {
 impl CheckedTypeElement {
     /// This element with its label replaced by the name `substitutions` gives
     /// the label's parameter: the literal string, or no name for `""`.
-    pub(crate) fn with_label_substituted(mut self, substitutions: &HashMap<TypeParameterId, CheckedType>) -> Self {
+    pub(crate) fn with_label_substituted(
+        mut self,
+        substitutions: &HashMap<TypeParameterId, CheckedType>,
+    ) -> Self {
         if let Some(label) = &self.label
             && let Some(value) = substitutions.get(&label.id)
         {
@@ -1827,7 +1831,9 @@ fn fills_whole_slotted_parameter(parameter: &CheckedType, actual: &CheckedType) 
 
 /// For an application whose callee applies prefix operators, as in `!f x`, the
 /// prefixed callee (`!f`) and the operand of its innermost operator (`f`).
-fn applied_prefix_operator(call: &staple_syntax::CallExpression) -> Option<(&Expression, &Expression)> {
+fn applied_prefix_operator(
+    call: &staple_syntax::CallExpression,
+) -> Option<(&Expression, &Expression)> {
     let mut callee = call.callee.as_ref();
     let mut operand = loop {
         if let Some(operand) = prefix_operand(callee) {
@@ -3713,9 +3719,7 @@ impl TypedModule {
         // types make thousands of such queries about a few hundred types.
         let mut key = String::new();
         let cacheable = copy_answer_key(value_type, &mut key);
-        if cacheable
-            && let Some(answer) = self.copy_answers.get(&key)
-        {
+        if cacheable && let Some(answer) = self.copy_answers.get(&key) {
             return answer;
         }
         let resolved = self.resolve_recursive_payload(value_type);
@@ -4083,9 +4087,9 @@ impl TypedModule {
             .resolved()
             .declaration_syntax(DefinitionId::Symbol(symbol))?;
         let function = self.function_for(syntax)?;
-        Some(CheckedType::Function(
-            Box::new(self.type_of_function(function)?.clone()),
-        ))
+        Some(CheckedType::Function(Box::new(
+            self.type_of_function(function)?.clone(),
+        )))
     }
 
     pub fn companion_type_of_symbol(&self, symbol: SymbolId) -> Option<TypeId> {
@@ -5997,7 +6001,10 @@ impl TypeChecker {
     fn collect_label_parameters(&mut self, module: &ResolvedModule) {
         let mut products = HashSet::new();
         for implementation in module.trait_implementations() {
-            let header = implementation.arguments.iter().map(|argument| (argument, true));
+            let header = implementation
+                .arguments
+                .iter()
+                .map(|argument| (argument, true));
             // A bound on the rest, as `Describe ([NB]: B, [NC]: C, ...T)`,
             // passes the rest's names on.
             let bounds = implementation
@@ -6019,19 +6026,31 @@ impl TypeChecker {
                             && matches!(&bound.supertype, Type::Named(named) if named.namespace.is_none() && named.name == "String")
                     });
                     let message = if !implementation.parameters.contains(&id) {
-                        Some(format!("element label `{name}` must be a parameter of this implementation"))
+                        Some(format!(
+                            "element label `{name}` must be a parameter of this implementation"
+                        ))
                     } else if !bounded {
-                        Some(format!("element label `{name}` must be bounded `{name} <: String`"))
+                        Some(format!(
+                            "element label `{name}` must be bounded `{name} <: String`"
+                        ))
                     } else if in_header
                         && implementation
                             .arguments
                             .iter()
                             .any(|argument| type_mentions_parameter(module, argument, id))
-                        || product.elements.iter().filter(|other| {
-                            other.label && module.type_parameter_for(other.syntax.id) == Some(id)
-                        }).count() > 1
+                        || product
+                            .elements
+                            .iter()
+                            .filter(|other| {
+                                other.label
+                                    && module.type_parameter_for(other.syntax.id) == Some(id)
+                            })
+                            .count()
+                            > 1
                     {
-                        Some(format!("element label `{name}` can only name one element of the header"))
+                        Some(format!(
+                            "element label `{name}` can only name one element of the header"
+                        ))
                     } else {
                         None
                     };
@@ -8554,32 +8573,36 @@ impl TypeChecker {
                         result: Box::new(result),
                     }))
                 }
-                crate::IntrinsicFunction::StringAdd => CheckedType::Function(Box::new(CheckedFunctionType {
-                    default: None,
-                    parameter: Box::new(CheckedType::Product(CheckedProductType::from_elements(
-                        false,
-                        Vec::new(),
-                        vec![
-                            CheckedTypeElement {
-                                name: None,
-                                label: None,
-                                value_type: CheckedType::String,
-                                default: None,
-                            },
-                            CheckedTypeElement {
-                                name: None,
-                                label: None,
-                                value_type: CheckedType::String,
-                                default: None,
-                            },
-                        ],
-                        false,
-                    ))),
-                    mutations: Vec::new(),
-                    moves: Vec::new(),
-                    effects: CheckedEffectSet::default(),
-                    result: Box::new(CheckedType::String),
-                })),
+                crate::IntrinsicFunction::StringAdd => {
+                    CheckedType::Function(Box::new(CheckedFunctionType {
+                        default: None,
+                        parameter: Box::new(CheckedType::Product(
+                            CheckedProductType::from_elements(
+                                false,
+                                Vec::new(),
+                                vec![
+                                    CheckedTypeElement {
+                                        name: None,
+                                        label: None,
+                                        value_type: CheckedType::String,
+                                        default: None,
+                                    },
+                                    CheckedTypeElement {
+                                        name: None,
+                                        label: None,
+                                        value_type: CheckedType::String,
+                                        default: None,
+                                    },
+                                ],
+                                false,
+                            ),
+                        )),
+                        mutations: Vec::new(),
+                        moves: Vec::new(),
+                        effects: CheckedEffectSet::default(),
+                        result: Box::new(CheckedType::String),
+                    }))
+                }
                 crate::IntrinsicFunction::BufferWithCapacity
                 | crate::IntrinsicFunction::BufferLength
                 | crate::IntrinsicFunction::BufferCapacity
@@ -9285,8 +9308,7 @@ impl TypeChecker {
                 let moves = pattern_parameter_moves(&inner.pattern);
                 let markers_inferred =
                     function.markers_from_annotation && mutations.is_empty() && moves.is_empty();
-                if !markers_inferred
-                    && (mutations != expected.mutations || moves != expected.moves)
+                if !markers_inferred && (mutations != expected.mutations || moves != expected.moves)
                 {
                     self.diagnostics.push(Diagnostic::new(
                         inner.pattern.syntax().span.clone(),
@@ -9341,7 +9363,8 @@ impl TypeChecker {
             let Some(function_type) = self.function_types.get(&function.id).cloned() else {
                 continue;
             };
-            let parameter_ids = type_parameter_ids(&CheckedType::Function(Box::new(function_type.clone())));
+            let parameter_ids =
+                type_parameter_ids(&CheckedType::Function(Box::new(function_type.clone())));
             let inherited = declared_bounds
                 .iter()
                 .filter(|bound| {
@@ -9613,12 +9636,17 @@ impl TypeChecker {
         self.function_types
             .insert(function.id, checked_function_type.clone());
         if let Some(scheme) = self.function_schemes.get_mut(&function.id) {
-            scheme.body = Box::new(CheckedType::Function(Box::new(checked_function_type.clone())));
+            scheme.body = Box::new(CheckedType::Function(Box::new(
+                checked_function_type.clone(),
+            )));
         }
         if let Some(binding_syntax) = function.binding_syntax
             && let Some(symbol) = module.symbol_for(binding_syntax)
         {
-            self.replace_symbol_value_type(symbol, CheckedType::Function(Box::new(checked_function_type)));
+            self.replace_symbol_value_type(
+                symbol,
+                CheckedType::Function(Box::new(checked_function_type)),
+            );
         }
         if let Some(context) = self.generic_member_conformance_context(module, function_id) {
             for diagnostic in &mut self.diagnostics[diagnostic_start..] {
@@ -10746,7 +10774,10 @@ impl TypeChecker {
                 && let Some(symbol) = module.symbol_for(binding)
                 && let Some(function_type) = self.function_types.get(&function.id).cloned()
             {
-                self.replace_symbol_value_type(symbol, CheckedType::Function(Box::new(function_type)));
+                self.replace_symbol_value_type(
+                    symbol,
+                    CheckedType::Function(Box::new(function_type)),
+                );
             }
         }
 
@@ -11889,11 +11920,10 @@ impl TypeChecker {
                     self.expression_types
                         .insert(assignment.target.syntax().id, arguments[2].clone());
                     if let Expression::Integer(literal) = index.index.as_ref()
-                        && integer_literal_index(&literal.literal)
-                            .is_some_and(|position| {
-                                structural_index_length(&arguments[0])
-                                    .is_some_and(|length| position >= length)
-                            })
+                        && integer_literal_index(&literal.literal).is_some_and(|position| {
+                            structural_index_length(&arguments[0])
+                                .is_some_and(|length| position >= length)
+                        })
                     {
                         self.diagnostics.push(Diagnostic::new(
                             literal.syntax.span.clone(),
@@ -13232,9 +13262,15 @@ impl TypeChecker {
                             &expected.mutations,
                             &expected.moves,
                         );
-                    } else if !parameter_markers_agree(&function.pattern, &mutations, &expected.mutations)
-                        || !parameter_markers_agree(&function.pattern, &moves, &expected.moves)
-                    {
+                    } else if !parameter_markers_agree(
+                        &function.pattern,
+                        &mutations,
+                        &expected.mutations,
+                    ) || !parameter_markers_agree(
+                        &function.pattern,
+                        &moves,
+                        &expected.moves,
+                    ) {
                         self.diagnostics.push(Diagnostic::new(
                             function.pattern.syntax().span.clone(),
                             "parameter `mut`/`move` markers differ from the expected function type",
@@ -13766,7 +13802,9 @@ impl TypeChecker {
                         .pipe_trait_candidates(module, function.syntax().id)
                         .is_empty()
                         || matches!(
-                            self.clone().check_expression(module, function).scheme_body(),
+                            self.clone()
+                                .check_expression(module, function)
+                                .scheme_body(),
                             CheckedType::Function(_)
                         ))
                 {
@@ -14405,8 +14443,10 @@ impl TypeChecker {
                                     &mut HashMap::new(),
                                 ) {
                                     transformed.push((*method, root, selected, candidate.clone()));
-                                    self.trait_method_types
-                                        .insert(*method, CheckedType::Function(Box::new(candidate)));
+                                    self.trait_method_types.insert(
+                                        *method,
+                                        CheckedType::Function(Box::new(candidate)),
+                                    );
                                 }
                             }
                             if !transformed.is_empty() {
@@ -14956,43 +14996,39 @@ impl TypeChecker {
                     // `(U16, Bool)` rather than as `(U16, False)`, which a
                     // product does not widen to afterward. Other arguments
                     // keep their own type and coerce into the parameter.
-                    let result_expected_owned =
-                        match (&raw_callee_type, expected) {
-                            (CheckedType::Function(function), Some(expected_result))
-                                if !function.is_slotted()
-                                    && function.default.is_none()
-                                    && match call.argument.as_ref() {
-                                        Expression::Integer(_) | Expression::Float(_) => true,
-                                        Expression::Product(_) => {
-                                            contains_type_parameter(&function.parameter)
-                                                && !matches!(
-                                                    function.parameter.as_ref(),
-                                                    CheckedType::Product(product)
-                                                        if product
-                                                            .iter_positions()
-                                                            .skip(1)
-                                                            .any(|field| field.default.is_some())
-                                                )
-                                        }
-                                        _ => false,
-                                    } =>
-                            {
-                                let mut substitutions = HashMap::new();
-                                infer_type_parameters_for_expected(
-                                    &function.result,
-                                    expected_result,
-                                    &mut substitutions,
-                                )
-                                .then(|| {
-                                    substitute_type(
-                                        function.parameter.as_ref().clone(),
-                                        &substitutions,
-                                    )
-                                })
-                                .filter(|parameter| !contains_type_parameter(parameter))
-                            }
-                            _ => None,
-                        };
+                    let result_expected_owned = match (&raw_callee_type, expected) {
+                        (CheckedType::Function(function), Some(expected_result))
+                            if !function.is_slotted()
+                                && function.default.is_none()
+                                && match call.argument.as_ref() {
+                                    Expression::Integer(_) | Expression::Float(_) => true,
+                                    Expression::Product(_) => {
+                                        contains_type_parameter(&function.parameter)
+                                            && !matches!(
+                                                function.parameter.as_ref(),
+                                                CheckedType::Product(product)
+                                                    if product
+                                                        .iter_positions()
+                                                        .skip(1)
+                                                        .any(|field| field.default.is_some())
+                                            )
+                                    }
+                                    _ => false,
+                                } =>
+                        {
+                            let mut substitutions = HashMap::new();
+                            infer_type_parameters_for_expected(
+                                &function.result,
+                                expected_result,
+                                &mut substitutions,
+                            )
+                            .then(|| {
+                                substitute_type(function.parameter.as_ref().clone(), &substitutions)
+                            })
+                            .filter(|parameter| !contains_type_parameter(parameter))
+                        }
+                        _ => None,
+                    };
                     let argument_expected = if call.spread {
                         None
                     } else {
@@ -15457,7 +15493,10 @@ impl TypeChecker {
                         let product = product.clone();
                         let CheckedType::Function(instantiated_original) = normalize(
                             self,
-                            substitute_type(CheckedType::Function(Box::new(original)), &substitutions),
+                            substitute_type(
+                                CheckedType::Function(Box::new(original)),
+                                &substitutions,
+                            ),
                         ) else {
                             unreachable!()
                         };
@@ -15697,7 +15736,9 @@ impl TypeChecker {
                             );
                             for skipped_default in &mut skipped {
                                 let CheckedType::Function(function) = substitute_type(
-                                    CheckedType::Function(Box::new(skipped_default.function.clone())),
+                                    CheckedType::Function(Box::new(
+                                        skipped_default.function.clone(),
+                                    )),
                                     &substitutions,
                                 ) else {
                                     unreachable!()
@@ -15764,106 +15805,112 @@ impl TypeChecker {
                             _ => None,
                         };
                         if let Some(template) = template {
-                        let constructor_parameters =
-                            type_parameter_ids(&CheckedType::Function(template.clone()));
-                        let mut selected_alternative = None;
-                        let mut substitutions = HashMap::new();
-                        if let Some(expected) = expected {
-                            infer_type_parameters(
-                                &template.result,
-                                expected,
-                                &mut substitutions,
-                            );
-                        }
-                        let argument_source = self
-                            .expression_coercions
-                            .get(&call.argument.syntax().id)
-                            .map(|coercion| coercion.source.clone())
-                            .unwrap_or_else(|| argument_type.clone());
-                        if !matches!(argument_source.desugared(), CheckedType::Sum(_))
-                            && let CheckedType::Sum(sum) = template.parameter.desugared()
-                        {
-                            let matches = sum
-                                .alternatives
-                                .iter()
-                                .filter(|alternative| {
+                            let constructor_parameters =
+                                type_parameter_ids(&CheckedType::Function(template.clone()));
+                            let mut selected_alternative = None;
+                            let mut substitutions = HashMap::new();
+                            if let Some(expected) = expected {
+                                infer_type_parameters(
+                                    &template.result,
+                                    expected,
+                                    &mut substitutions,
+                                );
+                            }
+                            let argument_source = self
+                                .expression_coercions
+                                .get(&call.argument.syntax().id)
+                                .map(|coercion| coercion.source.clone())
+                                .unwrap_or_else(|| argument_type.clone());
+                            if !matches!(argument_source.desugared(), CheckedType::Sum(_))
+                                && let CheckedType::Sum(sum) = template.parameter.desugared()
+                            {
+                                let matches = sum
+                                    .alternatives
+                                    .iter()
+                                    .filter(|alternative| {
+                                        infer_type_parameters(
+                                            alternative,
+                                            &argument_source,
+                                            &mut HashMap::new(),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>();
+                                if let [alternative] = matches.as_slice() {
                                     infer_type_parameters(
                                         alternative,
                                         &argument_source,
-                                        &mut HashMap::new(),
-                                    )
-                                })
-                                .collect::<Vec<_>>();
-                            if let [alternative] = matches.as_slice() {
-                                infer_type_parameters(
-                                    alternative,
-                                    &argument_source,
-                                    &mut substitutions,
-                                );
-                                selected_alternative = Some((*alternative).clone());
-                            } else if matches.len() > 1
-                                && !constructor_parameters.iter().all(|id| substitutions.contains_key(id))
-                            {
-                                self.diagnostics.push(Diagnostic::new(
+                                        &mut substitutions,
+                                    );
+                                    selected_alternative = Some((*alternative).clone());
+                                } else if matches.len() > 1
+                                    && !constructor_parameters
+                                        .iter()
+                                        .all(|id| substitutions.contains_key(id))
+                                {
+                                    self.diagnostics.push(Diagnostic::new(
                                     call.callee.syntax().span.clone(),
                                     "could not infer all compile-time parameters: the argument matches more than one alternative",
                                 ));
-                                return CheckedType::Error;
-                            }
-                        }
-                        let instantiated = substitute_type(
-                            CheckedType::Function(template.clone()),
-                            &substitutions,
-                        );
-                        // A solution may name a parameter of the enclosing
-                        // generic. That parameter is known here, so only the
-                        // constructor's own parameters need solving.
-                        if constructor_parameters
-                            .iter()
-                            .all(|id| substitutions.contains_key(id))
-                            && !contains_inferred_type(&instantiated)
-                        {
-                            raw_callee_type = instantiated.clone();
-                            self.expression_types
-                                .insert(call.callee.syntax().id, instantiated.clone());
-                            // The argument was checked against the erased
-                            // parameter. Re-check it against the concrete one
-                            // so its sum injection and record types are known.
-                            let stale_coercion = self
-                                .expression_coercions
-                                .get(&call.argument.syntax().id)
-                                .is_some_and(|coercion| {
-                                    contains_inferred_type(&coercion.source)
-                                        || contains_inferred_type(&coercion.target)
-                                });
-                            if (contains_inferred_type(&argument_type) || stale_coercion)
-                                && let CheckedType::Function(function) = &instantiated
-                            {
-                                // Field types flow in through the alternative, so a
-                                // nested constructor learns its parameters too.
-                                let argument_expected = selected_alternative
-                                    .map(|alternative| substitute_type(alternative, &substitutions))
-                                    .unwrap_or_else(|| function.parameter.as_ref().clone());
-                                let before = self.diagnostics.len();
-                                let checked = self.check_expression_expected(
-                                    module,
-                                    &call.argument,
-                                    Some(&argument_expected),
-                                );
-                                if self.diagnostics.len() == before
-                                    && !contains_inferred_type(&checked)
-                                {
-                                    argument_type = self.coerce_expression_type(
-                                        call.argument.syntax().id,
-                                        checked,
-                                        &function.parameter,
-                                        call.argument.syntax().span.clone(),
-                                    );
-                                    self.expression_types
-                                        .insert(call.argument.syntax().id, argument_type.clone());
+                                    return CheckedType::Error;
                                 }
                             }
-                        }
+                            let instantiated = substitute_type(
+                                CheckedType::Function(template.clone()),
+                                &substitutions,
+                            );
+                            // A solution may name a parameter of the enclosing
+                            // generic. That parameter is known here, so only the
+                            // constructor's own parameters need solving.
+                            if constructor_parameters
+                                .iter()
+                                .all(|id| substitutions.contains_key(id))
+                                && !contains_inferred_type(&instantiated)
+                            {
+                                raw_callee_type = instantiated.clone();
+                                self.expression_types
+                                    .insert(call.callee.syntax().id, instantiated.clone());
+                                // The argument was checked against the erased
+                                // parameter. Re-check it against the concrete one
+                                // so its sum injection and record types are known.
+                                let stale_coercion = self
+                                    .expression_coercions
+                                    .get(&call.argument.syntax().id)
+                                    .is_some_and(|coercion| {
+                                        contains_inferred_type(&coercion.source)
+                                            || contains_inferred_type(&coercion.target)
+                                    });
+                                if (contains_inferred_type(&argument_type) || stale_coercion)
+                                    && let CheckedType::Function(function) = &instantiated
+                                {
+                                    // Field types flow in through the alternative, so a
+                                    // nested constructor learns its parameters too.
+                                    let argument_expected = selected_alternative
+                                        .map(|alternative| {
+                                            substitute_type(alternative, &substitutions)
+                                        })
+                                        .unwrap_or_else(|| function.parameter.as_ref().clone());
+                                    let before = self.diagnostics.len();
+                                    let checked = self.check_expression_expected(
+                                        module,
+                                        &call.argument,
+                                        Some(&argument_expected),
+                                    );
+                                    if self.diagnostics.len() == before
+                                        && !contains_inferred_type(&checked)
+                                    {
+                                        argument_type = self.coerce_expression_type(
+                                            call.argument.syntax().id,
+                                            checked,
+                                            &function.parameter,
+                                            call.argument.syntax().span.clone(),
+                                        );
+                                        self.expression_types.insert(
+                                            call.argument.syntax().id,
+                                            argument_type.clone(),
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                     if let Some(expected_result) = expected
@@ -15872,36 +15919,40 @@ impl TypeChecker {
                         && implicit_wrapper_representation(expected_result).is_none()
                         && !checked_type_contains_slice(&raw_callee_type)
                     {
-                        let expected_callee = CheckedType::Function(Box::new(CheckedFunctionType {
-                            default: None,
-                            parameter: Box::new(widen_literal_type(argument_type.clone())),
-                            mutations: match &raw_callee_type {
-                                CheckedType::Function(function) => function.mutations.clone(),
-                                _ => Vec::new(),
-                            },
-                            moves: match &raw_callee_type {
-                                CheckedType::Function(function) => function.moves.clone(),
-                                _ => Vec::new(),
-                            },
-                            effects: match &raw_callee_type {
-                                // An effect variable the argument determines is
-                                // part of the expectation, so a function that
-                                // passes its own variable on still matches.
-                                CheckedType::Function(function) => {
-                                    let mut substitutions = HashMap::new();
-                                    if function.effects.variable.is_some() {
-                                        infer_type_parameters(
-                                            &function.parameter,
-                                            &argument_type,
-                                            &mut substitutions,
-                                        );
+                        let expected_callee =
+                            CheckedType::Function(Box::new(CheckedFunctionType {
+                                default: None,
+                                parameter: Box::new(widen_literal_type(argument_type.clone())),
+                                mutations: match &raw_callee_type {
+                                    CheckedType::Function(function) => function.mutations.clone(),
+                                    _ => Vec::new(),
+                                },
+                                moves: match &raw_callee_type {
+                                    CheckedType::Function(function) => function.moves.clone(),
+                                    _ => Vec::new(),
+                                },
+                                effects: match &raw_callee_type {
+                                    // An effect variable the argument determines is
+                                    // part of the expectation, so a function that
+                                    // passes its own variable on still matches.
+                                    CheckedType::Function(function) => {
+                                        let mut substitutions = HashMap::new();
+                                        if function.effects.variable.is_some() {
+                                            infer_type_parameters(
+                                                &function.parameter,
+                                                &argument_type,
+                                                &mut substitutions,
+                                            );
+                                        }
+                                        substitute_effect_set(
+                                            function.effects.clone(),
+                                            &substitutions,
+                                        )
                                     }
-                                    substitute_effect_set(function.effects.clone(), &substitutions)
-                                }
-                                _ => CheckedEffectSet::default(),
-                            },
-                            result: Box::new(expected_result.clone()),
-                        }));
+                                    _ => CheckedEffectSet::default(),
+                                },
+                                result: Box::new(expected_result.clone()),
+                            }));
                         // The synthesized callee is not an argument position, so
                         // it must not be thunk-ified: a nullary call's expected
                         // callee has an empty-product parameter, which the
@@ -16466,17 +16517,17 @@ impl TypeChecker {
             }
             Expression::CString(_) => self.cstring_type(module),
             Expression::Integer(integer) => {
-                let decoded =
-                    match staple_syntax::number_literal::decode_integer(&integer.literal) {
-                        Ok(decoded) => decoded,
-                        Err(error) => {
-                            self.diagnostics.push(Diagnostic::new(
-                                integer.syntax.span.clone(),
-                                error.to_string(),
-                            ));
-                            return CheckedType::Error;
-                        }
-                    };
+                let decoded = match staple_syntax::number_literal::decode_integer(&integer.literal)
+                {
+                    Ok(decoded) => decoded,
+                    Err(error) => {
+                        self.diagnostics.push(Diagnostic::new(
+                            integer.syntax.span.clone(),
+                            error.to_string(),
+                        ));
+                        return CheckedType::Error;
+                    }
+                };
                 if let Some(CheckedType::NumberLiteral(expected_value)) = expected
                     && decoded.suffix.is_none()
                 {
@@ -16528,8 +16579,10 @@ impl TypeChecker {
                 let decoded = match staple_syntax::number_literal::decode_float(&float.literal) {
                     Ok(decoded) => decoded,
                     Err(error) => {
-                        self.diagnostics
-                            .push(Diagnostic::new(float.syntax.span.clone(), error.to_string()));
+                        self.diagnostics.push(Diagnostic::new(
+                            float.syntax.span.clone(),
+                            error.to_string(),
+                        ));
                         return CheckedType::Error;
                     }
                 };
@@ -16637,7 +16690,11 @@ impl TypeChecker {
                     id: *id,
                     name: name.clone(),
                     arguments: arguments.clone(),
-                    representation: Box::new(self.unfold_for_patterns(module, &representation, &inner)),
+                    representation: Box::new(self.unfold_for_patterns(
+                        module,
+                        &representation,
+                        &inner,
+                    )),
                     introduction: *introduction,
                 }
             }
@@ -16677,7 +16734,9 @@ impl TypeChecker {
                     let column = patterns
                         .iter()
                         .filter_map(|pattern| match pattern {
-                            Pattern::Product(shape) if shape.elements.len() == product.runs.len() => {
+                            Pattern::Product(shape)
+                                if shape.elements.len() == product.runs.len() =>
+                            {
                                 Some(shape.elements[index].clone())
                             }
                             _ => None,
@@ -16707,7 +16766,11 @@ impl TypeChecker {
         // Coverage sees only what is unfolded, so open up the stand-ins the
         // arms look inside.
         let coverage_source = if self.ordinary_syntax_types {
-            let arms = match_.arms.iter().map(|arm| &arm.pattern).collect::<Vec<_>>();
+            let arms = match_
+                .arms
+                .iter()
+                .map(|arm| &arm.pattern)
+                .collect::<Vec<_>>();
             self.unfold_for_patterns(module, &source, &arms)
         } else {
             source.clone()
@@ -16720,7 +16783,12 @@ impl TypeChecker {
 
         for arm in &match_.arms {
             self.check_match_pattern(module, &arm.pattern, &source);
-            if !self.match_pattern_is_useful(module, &coverage_source, &previous_patterns, &arm.pattern) {
+            if !self.match_pattern_is_useful(
+                module,
+                &coverage_source,
+                &previous_patterns,
+                &arm.pattern,
+            ) {
                 self.diagnostics.push(Diagnostic::new(
                     arm.pattern.syntax().span.clone(),
                     "unreachable match arm",
@@ -17513,18 +17581,23 @@ impl TypeChecker {
         // is exponential.
         let plain_wildcard = |pattern: CoveragePattern<'_>| match pattern {
             CoveragePattern::Any => true,
-            CoveragePattern::Pattern(pattern) => matches!(
-                Self::structural_coverage_pattern(CoveragePattern::Pattern(pattern)),
-                CoveragePattern::Pattern(pattern)
-                    if matches!(pattern.binding_type(), Some((_, Type::Inferred(_))))
-            ) && matches!(
-                Self::structural_coverage_pattern(CoveragePattern::Pattern(pattern)),
-                CoveragePattern::Pattern(Pattern::Binding(binding))
-                    if module.type_for_pattern(binding.syntax.id).is_some()
-            ) == false,
+            CoveragePattern::Pattern(pattern) => {
+                matches!(
+                    Self::structural_coverage_pattern(CoveragePattern::Pattern(pattern)),
+                    CoveragePattern::Pattern(pattern)
+                        if matches!(pattern.binding_type(), Some((_, Type::Inferred(_))))
+                ) && matches!(
+                    Self::structural_coverage_pattern(CoveragePattern::Pattern(pattern)),
+                    CoveragePattern::Pattern(Pattern::Binding(binding))
+                        if module.type_for_pattern(binding.syntax.id).is_some()
+                ) == false
+            }
         };
         if plain_wildcard(candidate[0]) && matrix.iter().all(|row| plain_wildcard(row[0])) {
-            let tails = matrix.iter().map(|row| row[1..].to_vec()).collect::<Vec<_>>();
+            let tails = matrix
+                .iter()
+                .map(|row| row[1..].to_vec())
+                .collect::<Vec<_>>();
             return self.coverage_is_useful(module, &types[1..], &tails, &candidate[1..]);
         }
         let first_type = types[0].desugared();
@@ -18426,9 +18499,7 @@ impl TypeChecker {
                         .and_then(|index| resolved_trait.declaration.members.get(index));
                     undetermined_parse_target = match member.map(|member| member.name.as_str()) {
                         Some("parse_quote") => Some(crate::macro_expand::NO_PARSE_QUOTE_CONTEXT),
-                        Some("parse" | "parse_all") => {
-                            Some(crate::macro_expand::NO_PARSE_TARGET)
-                        }
+                        Some("parse" | "parse_all") => Some(crate::macro_expand::NO_PARSE_TARGET),
                         _ => undetermined_parse_target,
                     };
                 }
@@ -18702,10 +18773,9 @@ impl TypeChecker {
                 if self.standard_memory_handles.contains(id) {
                     return rejected("a memory handle");
                 }
-                if self
-                    .drop_trait
-                    .is_some_and(|drop| self.trait_obligation_available(drop, std::slice::from_ref(value_type)))
-                {
+                if self.drop_trait.is_some_and(|drop| {
+                    self.trait_obligation_available(drop, std::slice::from_ref(value_type))
+                }) {
                     return rejected("which has a `Drop` implementation");
                 }
                 if !visiting.insert(*id) {
@@ -20862,7 +20932,11 @@ impl TypeChecker {
                 consumed_calls,
             },
         );
-        self.finish_expression_type(expression, CheckedType::Function(Box::new(residual)), expected)
+        self.finish_expression_type(
+            expression,
+            CheckedType::Function(Box::new(residual)),
+            expected,
+        )
     }
 
     fn check_call_argument(
@@ -21129,8 +21203,10 @@ impl TypeChecker {
                         }
                     },
                     Err(error) => {
-                        self.diagnostics
-                            .push(Diagnostic::new(literal.syntax.span.clone(), error.to_string()));
+                        self.diagnostics.push(Diagnostic::new(
+                            literal.syntax.span.clone(),
+                            error.to_string(),
+                        ));
                         CheckedType::Error
                     }
                 }
@@ -21885,7 +21961,10 @@ impl TypeChecker {
         if !self.ordinary_syntax_types
             || self.resolving_named_types.is_empty()
             || !declaration.recursive_constructor
-            || !matches!(kind, TypeDeclarationKind::Wrapper | TypeDeclarationKind::From)
+            || !matches!(
+                kind,
+                TypeDeclarationKind::Wrapper | TypeDeclarationKind::From
+            )
         {
             return None;
         }
@@ -21926,7 +22005,10 @@ impl TypeChecker {
         // A type marked `@recursive_constructor` is a handle to syntax, so it
         // may refer to itself directly.
         if (self.recursive_construction_depth <= started_at && !declaration.recursive_constructor)
-            || !matches!(kind, TypeDeclarationKind::Wrapper | TypeDeclarationKind::From)
+            || !matches!(
+                kind,
+                TypeDeclarationKind::Wrapper | TypeDeclarationKind::From
+            )
         {
             return None;
         }
@@ -22012,7 +22094,11 @@ impl TypeChecker {
 
     /// A recursive type's self-reference stand-in, replaced by the type with
     /// its representation. Anything else is returned as it is.
-    fn unfold_self_reference(&mut self, module: &ResolvedModule, value_type: &CheckedType) -> CheckedType {
+    fn unfold_self_reference(
+        &mut self,
+        module: &ResolvedModule,
+        value_type: &CheckedType,
+    ) -> CheckedType {
         if !self.ordinary_syntax_types {
             return value_type.clone();
         }
@@ -22031,9 +22117,10 @@ impl TypeChecker {
             }
         }
         if let CheckedType::Opaque { id, arguments, .. } = value_type
-            && self.type_declarations.get(id).is_some_and(|declaration| {
-                declaration.kind() == TypeDeclarationKind::Alias
-            })
+            && self
+                .type_declarations
+                .get(id)
+                .is_some_and(|declaration| declaration.kind() == TypeDeclarationKind::Alias)
             && !self.resolving_named_types.contains_key(id)
         {
             return self.instantiate_type_declaration(module, *id, arguments.clone());
@@ -22148,7 +22235,9 @@ impl TypeChecker {
                 introduction: WrapperIntroduction::Explicit,
             };
         }
-        if let Some(reference) = self.lazy_syntax_reference(&declaration, id, &display_name, &arguments) {
+        if let Some(reference) =
+            self.lazy_syntax_reference(&declaration, id, &display_name, &arguments)
+        {
             return reference;
         }
         if let Some(&started_at) = self.resolving_named_types.get(&id) {
@@ -22450,7 +22539,11 @@ impl TypeChecker {
                 }
                 runs.push(CheckedTypeRun {
                     element: CheckedTypeElement {
-                        name: if element.label { None } else { element.name.clone() },
+                        name: if element.label {
+                            None
+                        } else {
+                            element.name.clone()
+                        },
                         label,
                         value_type,
                         default: element.default.clone(),
@@ -22722,22 +22815,27 @@ impl TypeChecker {
 
 /// The alternative of `sum` that `declared` refines: the same wrapper with a
 /// string literal type where the alternative has `String`.
-fn refined_alternative<'a>(sum: &'a CheckedSumType, declared: &CheckedType) -> Option<&'a CheckedType> {
+fn refined_alternative<'a>(
+    sum: &'a CheckedSumType,
+    declared: &CheckedType,
+) -> Option<&'a CheckedType> {
     let CheckedType::Wrapper {
-        id, arguments: refined, ..
+        id,
+        arguments: refined,
+        ..
     } = declared
     else {
         return None;
     };
     sum.alternatives.iter().find(|alternative| {
         matches!(alternative, CheckedType::Wrapper { id: other, arguments, .. }
-            if other == id
-                && arguments.len() == refined.len()
-                && refined.iter().zip(arguments).all(|(refined, argument)| {
-                    refined == argument
-                        || (matches!(refined, CheckedType::StringLiteralSet(_))
-                            && *argument == CheckedType::String)
-                }))
+        if other == id
+            && arguments.len() == refined.len()
+            && refined.iter().zip(arguments).all(|(refined, argument)| {
+                refined == argument
+                    || (matches!(refined, CheckedType::StringLiteralSet(_))
+                        && *argument == CheckedType::String)
+            }))
     })
 }
 
@@ -24069,12 +24167,12 @@ fn substitute_slot_markers(
     // A marker on a spread position marks every position the spread
     // becomes, so `(move H; move T)` keeps `T`'s slots moved once `T` binds
     // more than one of them.
-    let spread_positions = |run: &CheckedTypeRun| {
-        match substitute_type(run.element.value_type.clone(), substitutions) {
+    let spread_positions =
+        |run: &CheckedTypeRun| match substitute_type(run.element.value_type.clone(), substitutions)
+        {
             CheckedType::Product(expanded) => expanded.position_count(),
             _ => 1,
-        }
-    };
+        };
     let substituted_product = matches!(substituted.desugared(), CheckedType::Product(_));
     canonical_mutations(
         markers
@@ -26090,11 +26188,13 @@ fn sum_stays_a_sum(sum: &CheckedSumType) -> bool {
         return false;
     }
     let mut seen = HashSet::new();
-    sum.alternatives.iter().all(|alternative| match alternative {
-        CheckedType::Wrapper { id, .. } => seen.insert((false, *id)),
-        CheckedType::Opaque { id, .. } => seen.insert((true, *id)),
-        _ => false,
-    })
+    sum.alternatives
+        .iter()
+        .all(|alternative| match alternative {
+            CheckedType::Wrapper { id, .. } => seen.insert((false, *id)),
+            CheckedType::Opaque { id, .. } => seen.insert((true, *id)),
+            _ => false,
+        })
 }
 
 fn infer_type_parameters_mode(
@@ -28028,7 +28128,9 @@ pub(crate) fn structural_trait_arguments(
     }
     if Some(trait_id) == lift_trait {
         // Products have their own implementations in `std.syntax`.
-        let [target @ CheckedType::Sum(sum)] = arguments else { return None };
+        let [target @ CheckedType::Sum(sum)] = arguments else {
+            return None;
+        };
         if sum.alternatives.iter().all(|alternative| {
             resolve_obligation(trait_id, std::slice::from_ref(alternative)).is_some()
         }) {

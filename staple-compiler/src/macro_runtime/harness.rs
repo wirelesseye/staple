@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use staple_project::PackageId;
 use staple_syntax::{Diagnostic, Item};
 
-use crate::macro_expand::check_program::{
-    CheckMode, build_check_program_with, check_programs,
-};
+use crate::macro_expand::check_program::{CheckMode, build_check_program_with, check_programs};
 use crate::macro_expand::lower_quote::TemplateTable;
 use crate::{
     CodeGenerator, LoweredModule, Lowerer, NameResolver, Program, ProgramLoader, TypeChecker,
@@ -71,10 +69,9 @@ fn check_runs_from(
         .with_standard_library_root(library.to_path_buf())
         .load_source(source, &root)
         .expect("the source should load");
-    let (program, analysis, _) = crate::macro_expand::expand_program_checked(
-        program, true, Some(mode), false,
-    )
-    .expect("the source should expand");
+    let (program, analysis, _) =
+        crate::macro_expand::expand_program_checked(program, true, Some(mode), false)
+            .expect("the source should expand");
     let snapshot = analysis.check.expect("the check snapshot is kept");
     let mut next = analysis.next_syntax_id;
     if whole_dependencies {
@@ -103,14 +100,8 @@ fn check_runs_from(
                 .iter()
                 .filter(|checked| program.package_of(checked.module) == package)
                 .collect::<Vec<_>>();
-            let (check, templates) = build_check_program_with(
-                &program,
-                &snapshot,
-                package,
-                &checked,
-                &mut next,
-                false,
-            );
+            let (check, templates) =
+                build_check_program_with(&program, &snapshot, package, &checked, &mut next, false);
             CheckRun {
                 package,
                 program: check,
@@ -136,7 +127,10 @@ pub(crate) fn check_run_for_with(source: &str, whole_dependencies: bool) -> Chec
         CheckMode::Invoked
     };
     let mut runs = check_runs_with(source, mode, whole_dependencies);
-    assert!(!runs.is_empty(), "the source should produce a check program");
+    assert!(
+        !runs.is_empty(),
+        "the source should produce a check program"
+    );
     if runs.len() == 1 {
         return runs.remove(0);
     }
@@ -188,7 +182,10 @@ pub(crate) fn instance_symbol(lowered: &LoweredModule, name: &str) -> Option<Str
 #[cfg(test)]
 pub(crate) fn check_run_with_library(source: &str, library: &std::path::Path) -> CheckRun {
     let mut runs = check_runs_from(source, CheckMode::All, true, library);
-    assert!(!runs.is_empty(), "the source should produce a check program");
+    assert!(
+        !runs.is_empty(),
+        "the source should produce a check program"
+    );
     let own = runs
         .iter()
         .rposition(|run| !entry_items(run).is_empty())
@@ -201,7 +198,10 @@ pub(crate) fn check_run_with_library(source: &str, library: &std::path::Path) ->
 /// The syntax runtime's symbols are mapped from its table, so compiled macro
 /// code calls the host's implementations. A test that provides its own extern
 /// function maps it inside `f`.
-pub(crate) fn with_jit<T>(lowered: &LoweredModule, f: impl FnOnce(&inkwell::execution_engine::ExecutionEngine<'_>) -> T) -> T {
+pub(crate) fn with_jit<T>(
+    lowered: &LoweredModule,
+    f: impl FnOnce(&inkwell::execution_engine::ExecutionEngine<'_>) -> T,
+) -> T {
     with_jit_threshold(lowered, None, f)
 }
 
@@ -219,7 +219,9 @@ pub(crate) fn with_jit_threshold<T>(
         text.as_bytes(),
         "macro-check",
     );
-    let llvm = context.create_module_from_ir(buffer).expect("the IR should parse");
+    let llvm = context
+        .create_module_from_ir(buffer)
+        .expect("the IR should parse");
     llvm.verify().expect("the IR should verify");
     if let Some(threshold) = collection_threshold {
         llvm.get_global("__staple_gc_threshold")
@@ -242,10 +244,15 @@ pub(crate) fn with_jit_threshold<T>(
     // frame, which outlives every call `f` makes.
     type Main = unsafe extern "C" fn() -> i32;
     let main = unsafe { engine.get_function::<Main>("main") }.expect("a whole program has `main`");
-    assert_eq!(unsafe { main.call() }, 0, "module initialization should succeed");
+    assert_eq!(
+        unsafe { main.call() },
+        0,
+        "module initialization should succeed"
+    );
     type SetStackBottom = unsafe extern "C" fn(*mut u8);
-    let set_stack_bottom = unsafe { engine.get_function::<SetStackBottom>("__staple_gc_set_stack_bottom") }
-        .expect("the collector is linked");
+    let set_stack_bottom =
+        unsafe { engine.get_function::<SetStackBottom>("__staple_gc_set_stack_bottom") }
+            .expect("the collector is linked");
     let mut marker = 0u8;
     unsafe { set_stack_bottom.call(&mut marker) };
     f(&engine)
@@ -308,8 +315,9 @@ pub(crate) fn compiled_calls(source: &str) -> Vec<CallOutcome> {
             .into_iter()
             .map(|call| {
                 let name = entry_function_name(&call.declaration);
-                let symbol = instance_symbol(&lowered, &crate::resolve::mangle_function_name(&name))
-                    .unwrap_or_else(|| panic!("`{name}` is instantiated"));
+                let symbol =
+                    instance_symbol(&lowered, &crate::resolve::mangle_function_name(&name))
+                        .unwrap_or_else(|| panic!("`{name}` is instantiated"));
                 let function = unsafe { engine.get_function::<Entry>(&symbol) }
                     .unwrap_or_else(|_| panic!("`{symbol}` is emitted"));
                 begin_call(CallContext {
@@ -348,7 +356,6 @@ mod tests {
     use super::*;
     use crate::macro_expand::check_program::CheckMode;
 
-
     /// The checked standard-library program lowers. A program with no entry
     /// point leaves closure items unreachable, which is not a failure.
     #[test]
@@ -363,7 +370,9 @@ mod tests {
                     let real = diagnostics
                         .iter()
                         .map(ToString::to_string)
-                        .filter(|message| !message.contains("is not reachable from any runtime root"))
+                        .filter(|message| {
+                            !message.contains("is not reachable from any runtime root")
+                        })
                         .collect::<Vec<_>>();
                     assert!(real.is_empty(), "{real:#?}");
                 }
@@ -371,13 +380,16 @@ mod tests {
         }
     }
 
-
-
-
     /// Compiles `source` once and runs each named zero-argument `I32` probe.
     fn run_probes(source: &str, probes: &[(&str, i32)]) {
-        let source = format!("use std.syntax.*\n{source}\nmacro touch = () => {{\n    let _ = {}\n    syntax_from_string \"()\"\n}}\n",
-            probes.iter().map(|(name, _)| format!("{name} ()")).collect::<Vec<_>>().join(" + "));
+        let source = format!(
+            "use std.syntax.*\n{source}\nmacro touch = () => {{\n    let _ = {}\n    syntax_from_string \"()\"\n}}\n",
+            probes
+                .iter()
+                .map(|(name, _)| format!("{name} ()"))
+                .collect::<Vec<_>>()
+                .join(" + ")
+        );
         let run = check_run_for(&source);
         let lowered = lower_run(&run).expect("the probes should lower");
         install_templates(&run);
@@ -779,9 +791,11 @@ macro touch = () => {
             .err()
             .expect("a spelling set should not emit");
         assert!(
-            diagnostics.iter().any(|diagnostic| diagnostic
-                .to_string()
-                .contains("an identifier spelling must be one string literal, found \"a\" | \"b\"")),
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.to_string().contains(
+                    "an identifier spelling must be one string literal, found \"a\" | \"b\""
+                )),
             "{diagnostics:#?}"
         );
     }
@@ -1260,7 +1274,11 @@ def long_list: () -> I32 = () => {
     size (grow (2000, empty), 0)
 }
 "#,
-            &[("sequence_alternatives", 1), ("call_fields", 1), ("long_list", 2000)],
+            &[
+                ("sequence_alternatives", 1),
+                ("call_fields", 1),
+                ("long_list", 2000),
+            ],
         );
     }
 
@@ -1656,13 +1674,17 @@ def nested_sequence_clone: () -> I32 = () => {
         let library = library_with_origin_access();
         let syntax = library.join("std/syntax.sta");
         let mut text = std::fs::read_to_string(&syntax).unwrap();
-        text.push_str("pub def clone_call_box: CallExpr -> CallExpr = value => __clone_syntax value\n");
+        text.push_str(
+            "pub def clone_call_box: CallExpr -> CallExpr = value => __clone_syntax value\n",
+        );
         std::fs::write(&syntax, text).unwrap();
         let run = check_run_with_library(
             "use std.syntax.*\nmacro touch = () => {\n    let _ = clone_call_box\n    syntax_from_string \"()\"\n}\n",
             &library,
         );
-        let diagnostics = lower_run(&run).err().expect("aliasing a box should not lower");
+        let diagnostics = lower_run(&run)
+            .err()
+            .expect("aliasing a box should not lower");
         let _ = std::fs::remove_dir_all(library);
         assert!(
             diagnostics
@@ -1841,8 +1863,10 @@ macro touch = () => {
                     .unwrap_or_else(|| panic!("`{name}` is instantiated"));
                 let probe = unsafe { engine.get_function::<Probe>(&symbol).unwrap() };
                 let handle = unsafe { probe.call(std::ptr::null()) };
-                crate::macro_runtime::arena::with_arena(|arena| arena.syntax(handle.into()).cloned())
-                    .expect("a quotation gives syntax")
+                crate::macro_runtime::arena::with_arena(|arena| {
+                    arena.syntax(handle.into()).cloned()
+                })
+                .expect("a quotation gives syntax")
             };
             (call("from_helper"), call("from_entry"))
         });
@@ -1862,11 +1886,21 @@ macro touch = () => {
             let local = token("local");
             assert_eq!(local.hygiene, Some((module.0, mark)), "a quoted name");
             assert!(
-                matches!(&local.origin, Some(staple_syntax::Span::User { location: Some(_), .. })),
+                matches!(
+                    &local.origin,
+                    Some(staple_syntax::Span::User {
+                        location: Some(_),
+                        ..
+                    })
+                ),
                 "a quoted token points back into the macro source: {:?}",
                 local.origin
             );
-            assert_eq!(token("caller").hygiene, None, "a spliced name keeps the caller's");
+            assert_eq!(
+                token("caller").hygiene,
+                None,
+                "a spliced name keeps the caller's"
+            );
         }
     }
 
@@ -2019,7 +2053,13 @@ macro touch = () => {
         for (name, texts_expected) in expected {
             assert_eq!(&texts(name), texts_expected, "`{name}`");
         }
-        let category = |name: &str| outcome(&outcomes, name).compiled.as_ref().unwrap().category();
+        let category = |name: &str| {
+            outcome(&outcomes, name)
+                .compiled
+                .as_ref()
+                .unwrap()
+                .category()
+        };
         assert_eq!(category("raw"), "syntax fragment");
         assert_eq!(category("mark"), "item sequence");
         assert_eq!(category("declare"), "item");
@@ -2064,15 +2104,33 @@ macro touch = () => {
             panic!("a constructed identifier has hygiene");
         };
         assert_eq!(name_module, module);
-        assert!(names.iter().all(|hygiene| *hygiene == names[0]), "{names:?}");
-        let quoted = hygiene("let").into_iter().chain(hygiene("x")).collect::<Vec<_>>();
+        assert!(
+            names.iter().all(|hygiene| *hygiene == names[0]),
+            "{names:?}"
+        );
+        let quoted = hygiene("let")
+            .into_iter()
+            .chain(hygiene("x"))
+            .collect::<Vec<_>>();
         assert_eq!(quoted.len(), 2);
-        assert!(quoted.iter().all(|hygiene| matches!(hygiene, Some((quoted_module, mark))
-            if *quoted_module == module && *mark != name_mark && (first..next).contains(mark))));
+        assert!(
+            quoted
+                .iter()
+                .all(|hygiene| matches!(hygiene, Some((quoted_module, mark))
+            if *quoted_module == module && *mark != name_mark && (first..next).contains(mark)))
+        );
         // The argument was written at the call site.
         assert_eq!(hygiene("1"), [None]);
-        let id = outcome.compiled.as_ref().unwrap().id().expect("an item has an id");
-        assert!(id.0 >= check_run_for(source).program.next_syntax_id(), "{id:?} is renumbered");
+        let id = outcome
+            .compiled
+            .as_ref()
+            .unwrap()
+            .id()
+            .expect("an item has an id");
+        assert!(
+            id.0 >= check_run_for(source).program.next_syntax_id(),
+            "{id:?} is renumbered"
+        );
     }
 }
 
@@ -2179,18 +2237,29 @@ mod library_tests {
             let bind: unsafe extern "C" fn(Resolver) -> *const c_char =
                 unsafe { std::mem::transmute(bind) };
             let missing = unsafe { bind(resolve) };
-            (!missing.is_null())
-                .then(|| unsafe { CStr::from_ptr(missing) }.to_string_lossy().into_owned())
+            (!missing.is_null()).then(|| {
+                unsafe { CStr::from_ptr(missing) }
+                    .to_string_lossy()
+                    .into_owned()
+            })
         }
 
         fn bind_and_init(&self) {
-            assert_eq!(self.bind(resolve_host_symbol), None, "every host symbol binds");
+            assert_eq!(
+                self.bind(resolve_host_symbol),
+                None,
+                "every host symbol binds"
+            );
 
             let init = self
                 .symbol("__staple_library_init")
                 .expect("library exports `__staple_library_init`");
             let init: unsafe extern "C" fn() -> i32 = unsafe { std::mem::transmute(init) };
-            assert_eq!(unsafe { init() }, 0, "initialization finishes without `exit`");
+            assert_eq!(
+                unsafe { init() },
+                0,
+                "initialization finishes without `exit`"
+            );
         }
 
         fn entry(&self, index: usize) -> unsafe extern "C" fn(u64) -> u64 {
@@ -2244,14 +2313,14 @@ mod library_tests {
         );
     }
 
-    fn build_library(
-        run: &CheckRun,
-        entries: Vec<String>,
-        dir: &Path,
-    ) -> PathBuf {
+    fn build_library(run: &CheckRun, entries: Vec<String>, dir: &Path) -> PathBuf {
         let lowered = lower_run(run).expect("check program should lower");
         let object_path = dir.join("macro_lib.o");
-        let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+        let ext = if cfg!(target_os = "macos") {
+            "dylib"
+        } else {
+            "so"
+        };
         let lib_path = dir.join(format!("libmacro.{ext}"));
         let spec = LibrarySpec {
             entries,
@@ -2440,7 +2509,11 @@ mod library_tests {
         let lib_path = build_library(&run1, vec![symbol1], &temp.0);
         let manifest = build_manifest(
             &run1.expanded,
-            &[(module1, call1.declaration.syntax.id, "__staple_entry.0".to_owned())],
+            &[(
+                module1,
+                call1.declaration.syntax.id,
+                "__staple_entry.0".to_owned(),
+            )],
             &run1.templates,
         )
         .expect("manifest builds");

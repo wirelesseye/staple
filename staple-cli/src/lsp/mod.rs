@@ -311,10 +311,12 @@ impl Server {
             .builds()
             .map_or_else(crossbeam_channel::never, |macros| macros.finished.clone());
         loop {
-            let analysis_due = (!pending.is_empty()).then(|| {
-                (last_message + ANALYSIS_DELAY).min(first_pending + MAX_ANALYSIS_DELAY)
-            });
-            let build_due = self.macros.builds().and_then(macros::MacroBuilds::next_start);
+            let analysis_due = (!pending.is_empty())
+                .then(|| (last_message + ANALYSIS_DELAY).min(first_pending + MAX_ANALYSIS_DELAY));
+            let build_due = self
+                .macros
+                .builds()
+                .and_then(macros::MacroBuilds::next_start);
             let wait = analysis_due
                 .into_iter()
                 .chain(build_due)
@@ -966,7 +968,10 @@ impl Server {
         program: staple_compiler::Program,
         path: &Path,
         text: &str,
-    ) -> (Option<staple_compiler::ResolvedModule>, Vec<StapleDiagnostic>) {
+    ) -> (
+        Option<staple_compiler::ResolvedModule>,
+        Vec<StapleDiagnostic>,
+    ) {
         match &mut self.macros {
             MacroSetup::Builds(macros) => {
                 let source = macros::ProgramSource {
@@ -977,10 +982,10 @@ impl Server {
                 macros.resolve(program, &source)
             }
             MacroSetup::Unavailable(reason) => {
-                let backend = staple_compiler::macro_build::UnavailableMacroBackend::new(reason.clone());
+                let backend =
+                    staple_compiler::macro_build::UnavailableMacroBackend::new(reason.clone());
                 staple_compiler::with_macro_backend(Box::new(backend), || {
-                    NameResolver::new()
-                        .resolve_program_recovering(program)
+                    NameResolver::new().resolve_program_recovering(program)
                 })
             }
             #[cfg(test)]
@@ -1691,7 +1696,10 @@ impl TestResolver {
     fn resolve_program_recovering(
         self,
         program: staple_compiler::Program,
-    ) -> (Option<staple_compiler::ResolvedModule>, Vec<StapleDiagnostic>) {
+    ) -> (
+        Option<staple_compiler::ResolvedModule>,
+        Vec<StapleDiagnostic>,
+    ) {
         self.run(|resolver| resolver.resolve_program_recovering(program))
     }
 
@@ -3662,10 +3670,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "staple-lsp-{test}-{}-{nonce}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("staple-lsp-{test}-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("main.sta");
         std::fs::write(&path, "").unwrap();
@@ -3744,8 +3750,14 @@ mod tests {
         let first = macro_source(&name, "$value");
         let diagnostics = analyze_text(&mut server, &client, &uri, &first);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert!(diagnostics[0].message.contains("is being compiled"), "{diagnostics:?}");
-        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::INFORMATION));
+        assert!(
+            diagnostics[0].message.contains("is being compiled"),
+            "{diagnostics:?}"
+        );
+        assert_eq!(
+            diagnostics[0].severity,
+            Some(DiagnosticSeverity::INFORMATION)
+        );
         assert_eq!(build_queued(&mut server), macros::BuildOutcome::Changed);
         let diagnostics = analyze_text(&mut server, &client, &uri, &first);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -3784,7 +3796,10 @@ mod tests {
         let Err(reason) = macros::MacroBuilds::new(config) else {
             panic!("builds set up without a macro server");
         };
-        assert!(reason.starts_with("could not find the macro server `"), "{reason}");
+        assert!(
+            reason.starts_with("could not find the macro server `"),
+            "{reason}"
+        );
         let (mut server, client, uri, root, name) = compiled_macro_server("no_macro_server", 64);
         server.macros = MacroSetup::Unavailable(reason.clone());
 
@@ -3803,7 +3818,8 @@ mod tests {
             .find(|diagnostic| diagnostic.range.start.line == 7)
             .unwrap_or_else(|| panic!("{diagnostics:?}"));
         assert!(
-            call.message.ends_with(&format!("` is not expanded: {reason}")),
+            call.message
+                .ends_with(&format!("` is not expanded: {reason}")),
             "{diagnostics:?}"
         );
 
@@ -3837,7 +3853,10 @@ mod tests {
             diagnostics[0].message, "constant `Area` is being compiled",
             "{diagnostics:?}"
         );
-        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::INFORMATION));
+        assert_eq!(
+            diagnostics[0].severity,
+            Some(DiagnosticSeverity::INFORMATION)
+        );
         assert_eq!(diagnostics[0].range.start.line, 2, "{diagnostics:?}");
         assert_eq!(build_queued(&mut server), macros::BuildOutcome::Changed);
         let diagnostics = analyze_text(&mut server, &client, &uri, &first);
@@ -3890,12 +3909,17 @@ mod tests {
              let number: I32 = {name} 1\n"
         );
         let diagnostics = analyze_text(&mut server, &client, &uri, &source);
-        assert!(diagnostics[0].message.contains("is being compiled"), "{diagnostics:?}");
+        assert!(
+            diagnostics[0].message.contains("is being compiled"),
+            "{diagnostics:?}"
+        );
         assert_eq!(build_queued(&mut server), macros::BuildOutcome::Changed);
 
         let diagnostics = analyze_text(&mut server, &client, &uri, &source);
         assert!(!diagnostics.is_empty());
-        let wrong_line = source[..source.find("let wrong").unwrap()].matches('\n').count() as u32;
+        let wrong_line = source[..source.find("let wrong").unwrap()]
+            .matches('\n')
+            .count() as u32;
         assert!(
             diagnostics
                 .iter()

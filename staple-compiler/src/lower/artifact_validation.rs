@@ -267,7 +267,8 @@ impl LoweredProgram {
                     .map(|_| ())
                     .map_err(|diagnostic| {
                         (
-                            crate::CheckedType::Function(Box::new(function_type.clone())).to_string(),
+                            crate::CheckedType::Function(Box::new(function_type.clone()))
+                                .to_string(),
                             diagnostic,
                         )
                     }),

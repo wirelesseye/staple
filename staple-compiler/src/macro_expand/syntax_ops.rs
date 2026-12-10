@@ -27,7 +27,8 @@ pub(crate) fn describe_position(syntax: &Syntax, cursor: usize) -> String {
         return "end of input".to_owned();
     };
     let position = syntax.token_range.start + offset;
-    let start = staple_syntax::stream_start(&syntax.tokens).unwrap_or(staple_syntax::StreamStart::FILE);
+    let start =
+        staple_syntax::stream_start(&syntax.tokens).unwrap_or(staple_syntax::StreamStart::FILE);
     let (mut line, mut column) = (start.line, start.column);
     for token in &syntax.token_stream()[..position] {
         for character in token.text.chars() {
@@ -104,10 +105,14 @@ pub(crate) fn root_hygiene(syntax: &Syntax) -> Option<(usize, u64)> {
 /// The line and column where each of `syntax`'s tokens starts, counted from
 /// where its stream starts.
 fn token_locations(syntax: &Syntax) -> Vec<staple_syntax::SourceLocation> {
-    let start = staple_syntax::stream_start(&syntax.tokens).unwrap_or(staple_syntax::StreamStart::FILE);
+    let start =
+        staple_syntax::stream_start(&syntax.tokens).unwrap_or(staple_syntax::StreamStart::FILE);
     let (mut line, mut column) = (start.line, start.column);
     let mut locations = Vec::with_capacity(syntax.token_range.len());
-    for (index, token) in syntax.token_stream()[..syntax.token_range.end].iter().enumerate() {
+    for (index, token) in syntax.token_stream()[..syntax.token_range.end]
+        .iter()
+        .enumerate()
+    {
         if index >= syntax.token_range.start {
             locations.push(staple_syntax::SourceLocation { line, column });
         }
@@ -187,7 +192,12 @@ pub(crate) fn fill_quote<E>(
         cursor = name_at + 1;
     }
     let offset = number_stream(&mut output);
-    let source: Arc<str> = Arc::from(output.iter().map(|token| token.text.as_str()).collect::<String>());
+    let source: Arc<str> = Arc::from(
+        output
+            .iter()
+            .map(|token| token.text.as_str())
+            .collect::<String>(),
+    );
     let mut syntax = contents.clone();
     syntax.id = id;
     syntax.tokens = Arc::from(output);
@@ -628,10 +638,7 @@ pub(crate) fn parse_leaf(
                 )
             } else {
                 // Nothing written means private; nothing is consumed.
-                (
-                    ParsedLeaf::Visibility(private_visibility()),
-                    0,
-                )
+                (ParsedLeaf::Visibility(private_visibility()), 0)
             }
         }
     };
@@ -862,7 +869,10 @@ mod modifier_stream_tests {
         let mut next = 1;
         let mut offset = 0;
         let mut out = Vec::new();
-        while syntax.tokens()[offset..].iter().any(|token| !token.kind.is_trivia()) {
+        while syntax.tokens()[offset..]
+            .iter()
+            .any(|token| !token.kind.is_trivia())
+        {
             let rest = syntax_slice(&syntax, offset, tokens);
             let Ok((ParsedLeaf::Modifier(modifier), consumed)) =
                 parse_leaf(LeafKind::Modifier, None, &rest, &mut next)

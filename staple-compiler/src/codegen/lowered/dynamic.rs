@@ -541,9 +541,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     .backend
                     .caller_site_global(&site.file, site.line, site.column))
             }
-            crate::lower::LoweredCallerLocation::Forward => {
-                Ok(self.backend.unknown_caller_site())
-            }
+            crate::lower::LoweredCallerLocation::Forward => Ok(self.backend.unknown_caller_site()),
         }
     }
 
@@ -2076,9 +2074,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             .binding(owner, LoweredBindingSite::CallableValue(value_id));
         if callable.scheme.is_none()
             && matches!(callable.target, LoweredCallableTarget::Constructor { .. })
-            && crate::contains_type_parameter(&CheckedType::Function(
-                Box::new(callable.function_type.clone()),
-            ))
+            && crate::contains_type_parameter(&CheckedType::Function(Box::new(
+                callable.function_type.clone(),
+            )))
         {
             let Some(LoweredBoundTarget::Artifact(ordinal)) = binding else {
                 return Err(Diagnostic::new(
@@ -2198,9 +2196,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         .backend
                         .build_closure_value(code, closure_environment)?;
                     let closure = if callable.scheme.is_none()
-                        && !crate::contains_type_parameter(&CheckedType::Function(
-                            Box::new(callable.function_type.clone()),
-                        )) {
+                        && !crate::contains_type_parameter(&CheckedType::Function(Box::new(
+                            callable.function_type.clone(),
+                        ))) {
                         let ordinal = self
                             .view
                             .artifact_uses(owner)
@@ -3342,7 +3340,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         // A dictionary slot always has the dynamic ABI.
         let dynamic_shape = polymorphic_types.is_some()
             || matches!(callee, DynamicCalleeSource::Slot(_))
-            || crate::contains_type_parameter(&CheckedType::Function(Box::new(call.function_type.clone())));
+            || crate::contains_type_parameter(&CheckedType::Function(Box::new(
+                call.function_type.clone(),
+            )));
         let storage = *environment
             .temporaries
             .get(&id)
@@ -4703,9 +4703,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 })?
             }
             crate::IntrinsicFunction::SyntaxIdentSpelling => {
-                let value_type = intrinsic_type(0)
-                    .cloned()
-                    .ok_or_else(|| Diagnostic::new(span.clone(), "spelling intrinsic has no type"))?;
+                let value_type = intrinsic_type(0).cloned().ok_or_else(|| {
+                    Diagnostic::new(span.clone(), "spelling intrinsic has no type")
+                })?;
                 let spelling = super::ident_type_spelling(&value_type)
                     .map_err(|message| Diagnostic::new(span.clone(), message))?;
                 self.backend
@@ -9074,11 +9074,8 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     // The stored value is the product before any coercion to
                     // its contextual target (for example a sum alternative),
                     // so its field layout comes from the source type.
-                    let descriptor = self.dynamic_descriptor(
-                        raw_type,
-                        environment,
-                        &expression.origin.span,
-                    )?;
+                    let descriptor =
+                        self.dynamic_descriptor(raw_type, environment, &expression.origin.span)?;
                     let storage = *environment.temporaries.get(&id).ok_or_else(|| {
                         Diagnostic::new(expression.origin.span.clone(), "missing product storage")
                     })?;

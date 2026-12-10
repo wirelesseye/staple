@@ -31,10 +31,8 @@ mod unix_tests {
 
     impl TempDir {
         fn new(label: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "staple-server-test-{label}-{}",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("staple-server-test-{label}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).expect("tempdir should be created");
             Self(path)
@@ -81,7 +79,11 @@ mod unix_tests {
         let root = workspace_root();
         let stdlib = root.join("stdlib");
         let object = dir.join(format!("{name}.o"));
-        let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+        let ext = if cfg!(target_os = "macos") {
+            "dylib"
+        } else {
+            "so"
+        };
         let lib = dir.join(format!("lib{name}.{ext}"));
         let (templates, calls) =
             prepare_macro_library_object(source, &stdlib, &root, macro_names, &object)
@@ -130,7 +132,9 @@ mod unix_tests {
                 &dir.0,
                 "a",
                 source_a,
-                &["twice", "boom", "bad", "hang", "overflow", "crash", "quits", "chatty"],
+                &[
+                    "twice", "boom", "bad", "hang", "overflow", "crash", "quits", "chatty",
+                ],
             );
             let lib_b = build_library(&dir.0, "b", source_b, &["wrap"]);
             Fixture {
@@ -277,11 +281,8 @@ mod unix_tests {
         assert!(output.is_empty(), "unexpected output: {output:?}");
 
         // 2. Panic captures stderr in `output` and returns ErrorKind::Exit, and server stays usable.
-        let Message::Error {
-            kind,
-            output,
-            ..
-        } = server.call(lib_a, &fix.lib_a.calls[1], 1_000_020)
+        let Message::Error { kind, output, .. } =
+            server.call(lib_a, &fix.lib_a.calls[1], 1_000_020)
         else {
             panic!("expected Error from boom");
         };
@@ -300,11 +301,8 @@ mod unix_tests {
         assert_eq!(syntax.text().trim(), "(1 + 2) + (1 + 2)");
 
         // 3. compile_error returns ErrorKind::CompileError with its recorded message.
-        let Message::Error {
-            kind,
-            message,
-            ..
-        } = server.call(lib_a, &fix.lib_a.calls[2], 1_000_040)
+        let Message::Error { kind, message, .. } =
+            server.call(lib_a, &fix.lib_a.calls[2], 1_000_040)
         else {
             panic!("expected Error from bad");
         };
@@ -528,8 +526,7 @@ mod unix_tests {
             MacroClient::with_binary(PathBuf::from(env!("CARGO_BIN_EXE_staple")))
                 .with_timeout(Duration::from_secs(10))
                 .with_output(Box::new(SharedOutput::default()));
-        let overflow_library =
-            overflow_client.load(&fix.lib_a.path, fix.lib_a.templates.clone());
+        let overflow_library = overflow_client.load(&fix.lib_a.path, fix.lib_a.templates.clone());
         let overflow_err =
             client_call(&mut overflow_client, overflow_library, overflow, 1_000_050).unwrap_err();
         assert_eq!(overflow_err, "macro `overflow` overflowed its stack");

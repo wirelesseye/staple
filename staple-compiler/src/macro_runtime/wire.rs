@@ -459,9 +459,7 @@ pub fn write_frame(writer: &mut impl std::io::Write, message: &Message) -> std::
 }
 
 /// Reads one encoded message frame from `reader`. Returns `Ok(None)` on clean EOF.
-pub fn read_frame(
-    reader: &mut impl std::io::Read,
-) -> Result<Option<Message>, FrameReadError> {
+pub fn read_frame(reader: &mut impl std::io::Read) -> Result<Option<Message>, FrameReadError> {
     let mut length_bytes = [0u8; 4];
     match reader.read_exact(&mut length_bytes) {
         Ok(()) => {}
@@ -471,9 +469,7 @@ pub fn read_frame(
     let length = u32::from_le_bytes(length_bytes) as usize;
     let mut body = vec![0u8; length];
     reader.read_exact(&mut body).map_err(FrameReadError::Io)?;
-    decode_body(&body)
-        .map(Some)
-        .map_err(FrameReadError::Wire)
+    decode_body(&body).map(Some).map_err(FrameReadError::Wire)
 }
 
 /// Why reading a frame from a stream failed.
@@ -747,7 +743,9 @@ fn line_column_at(stream: &Arc<[SyntaxToken]>, index: usize) -> (usize, usize) {
         let key = Arc::as_ptr(stream).cast::<SyntaxToken>() as usize;
         let current = positions.get(&key).is_some_and(|(weak, table)| {
             table.len() == stream.len() + 1
-                && weak.upgrade().is_some_and(|live| Arc::ptr_eq(&live, stream))
+                && weak
+                    .upgrade()
+                    .is_some_and(|live| Arc::ptr_eq(&live, stream))
         });
         if !current {
             if positions.len() >= 256 {
@@ -902,7 +900,11 @@ impl<'a> Reader<'a> {
             if line == 0 || column == 0 {
                 return Err(WireError::Invalid("slice position", 0));
             }
-            Some(StreamStart { offset, line, column })
+            Some(StreamStart {
+                offset,
+                line,
+                column,
+            })
         } else {
             None
         };
@@ -932,7 +934,11 @@ impl<'a> Reader<'a> {
                 hygiene,
             });
         }
-        if start.is_some_and(|start| tokens.first().is_some_and(|token| token.span.start != start.offset)) {
+        if start.is_some_and(|start| {
+            tokens
+                .first()
+                .is_some_and(|token| token.span.start != start.offset)
+        }) {
             return Err(WireError::Invalid("slice offset", offset as u64));
         }
         let tokens: Arc<[SyntaxToken]> = tokens.into();
@@ -1019,9 +1025,16 @@ mod tests {
             "{what}: origins"
         );
         assert_eq!(original.tokens(), decoded.tokens(), "{what}: tokens");
-        assert_eq!(decoded.token_range.end, decoded.tokens.len(), "{what}: token range");
+        assert_eq!(
+            decoded.token_range.end,
+            decoded.tokens.len(),
+            "{what}: token range"
+        );
         // A slice records where it starts, so positions count from there.
-        let offset = original.tokens().first().map_or(0, |token| token.span.start);
+        let offset = original
+            .tokens()
+            .first()
+            .map_or(0, |token| token.span.start);
         assert_eq!(
             staple_syntax::stream_start(&decoded.tokens).map(|start| start.offset),
             (offset > 0).then_some(offset),
@@ -1035,14 +1048,26 @@ mod tests {
 
         let mut next = 0;
         let file = syntax_from_text("def a = 1\n\n// é\ndef b = (x + 2) * 3\n", &mut next);
-        let start = file.tokens().iter().position(|token| token.text == "(").unwrap();
-        let end = file.tokens().iter().rposition(|token| token.text == "3").unwrap() + 1;
+        let start = file
+            .tokens()
+            .iter()
+            .position(|token| token.text == "(")
+            .unwrap();
+        let end = file
+            .tokens()
+            .iter()
+            .rposition(|token| token.text == "3")
+            .unwrap()
+            + 1;
         let slice = syntax_slice(&file, start, end);
-        let Message::Result { syntax: decoded, .. } = round_trip(&Message::Result {
+        let Message::Result {
+            syntax: decoded, ..
+        } = round_trip(&Message::Result {
             syntax: slice.clone(),
             next_mark: 1,
             output: Vec::new(),
-        }) else {
+        })
+        else {
             panic!("a result came back as something else");
         };
         assert_same_fragment(&slice, &decoded, "slice");
@@ -1071,11 +1096,14 @@ mod tests {
         ] {
             let index = tokens.iter().position(|token| token.text == text).unwrap();
             let slice = syntax_slice(&file, index, index + 1);
-            let Message::Result { syntax: decoded, .. } = round_trip(&Message::Result {
+            let Message::Result {
+                syntax: decoded, ..
+            } = round_trip(&Message::Result {
                 syntax: slice.clone(),
                 next_mark: 1,
                 output: Vec::new(),
-            }) else {
+            })
+            else {
                 panic!("a result came back as something else");
             };
             assert_same_fragment(&slice, &decoded, text);
@@ -1511,9 +1539,6 @@ mod tests {
             round_trip(&Message::Loaded { library: 7 }),
             Message::Loaded { library: 7 }
         ));
-        assert!(matches!(
-            round_trip(&Message::Shutdown),
-            Message::Shutdown
-        ));
+        assert!(matches!(round_trip(&Message::Shutdown), Message::Shutdown));
     }
 }

@@ -45,7 +45,9 @@ fn key(stream: &Arc<[SyntaxToken]>) -> usize {
 
 /// Records where `stream` starts, for as long as it lives.
 pub fn set_stream_start(stream: &Arc<[SyntaxToken]>, start: StreamStart) {
-    let mut starts = STARTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut starts = STARTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let starts = starts.get_or_insert_with(HashMap::new);
     // Drop dead streams whenever the table doubles, so it stays proportional to
     // the live ones.
@@ -57,7 +59,9 @@ pub fn set_stream_start(stream: &Arc<[SyntaxToken]>, start: StreamStart) {
 
 /// Where `stream` starts, when that was recorded.
 pub fn stream_start(stream: &Arc<[SyntaxToken]>) -> Option<StreamStart> {
-    let starts = STARTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let starts = STARTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (recorded, start) = starts.as_ref()?.get(&key(stream))?;
     // An address is reused once its stream is freed, so the record must still
     // name this stream.

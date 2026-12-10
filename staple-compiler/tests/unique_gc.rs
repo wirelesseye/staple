@@ -705,7 +705,10 @@ printf (c_string "result %d\n", main ())
         assert_eq!(output.lines().count(), 15, "{output}");
         for (value, count) in [(1, 4), (2, 3), (3, 4), (4, 3)] {
             assert_eq!(
-                output.lines().filter(|line| *line == format!("drop {value}")).count(),
+                output
+                    .lines()
+                    .filter(|line| *line == format!("drop {value}"))
+                    .count(),
                 count,
                 "{output}"
             );

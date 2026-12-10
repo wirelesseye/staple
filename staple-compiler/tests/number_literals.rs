@@ -293,7 +293,8 @@ fn mixed_or_overflowing_folds_are_rejected() {
             "{source}"
         );
         assert!(
-            messages[1].starts_with("note: the overflow happened at ") && messages[1].ends_with(operator),
+            messages[1].starts_with("note: the overflow happened at ")
+                && messages[1].ends_with(operator),
             "{source}: {diagnostics:?}"
         );
     }
@@ -301,7 +302,8 @@ fn mixed_or_overflowing_folds_are_rejected() {
     // As in ordinary code, an annotation doesn't type an operator's operands,
     // so the untyped ones are `I32`s.
     assert!(
-        error_message("const Annotated: U8 = 0 - 1\n").contains("could not infer all trait method arguments")
+        error_message("const Annotated: U8 = 0 - 1\n")
+            .contains("could not infer all trait method arguments")
     );
 
     let diagnostics = check("const Mismatch: I32 = 1u8\n").expect_err("annotation mismatch");
@@ -318,11 +320,15 @@ fn computed_constants_have_one_type_fixed_at_the_binding() {
     const SQUARE: &str = "def square = (n: I32) => n * n\n";
 
     // An untyped computed constant is an `I32`, and stays one at every use.
-    check(&format!("{SQUARE}const N = square 3 + 1\nlet wide: I32 = N\n"))
-        .unwrap_or_else(|errors| panic!("check: {errors:?}"));
+    check(&format!(
+        "{SQUARE}const N = square 3 + 1\nlet wide: I32 = N\n"
+    ))
+    .unwrap_or_else(|errors| panic!("check: {errors:?}"));
     assert!(
-        error_message(&format!("{SQUARE}const N = square 3\nlet narrow: I16 = N\n"))
-            .contains("expected `I16`, found `I32`")
+        error_message(&format!(
+            "{SQUARE}const N = square 3\nlet narrow: I16 = N\n"
+        ))
+        .contains("expected `I16`, found `I32`")
     );
 
     // An annotation that doesn't match is the type checker's error at the
@@ -331,11 +337,16 @@ fn computed_constants_have_one_type_fixed_at_the_binding() {
     let diagnostics = check(&source).expect_err("annotation mismatch");
     assert!(
         diagnostics.iter().any(|diagnostic| {
-            diagnostic.message.contains("expected `I32 -> I16`, found `I32 -> I32`")
+            diagnostic
+                .message
+                .contains("expected `I32 -> I16`, found `I32 -> I32`")
                 && matches!(
                     diagnostic.span,
                     staple_syntax::Span::User {
-                        location: Some(staple_syntax::SourceLocation { line: 2, column: 21 }),
+                        location: Some(staple_syntax::SourceLocation {
+                            line: 2,
+                            column: 21
+                        }),
                         ..
                     }
                 )
@@ -393,4 +404,3 @@ fn quoted_number_literals_keep_their_text() {
         }
     }
 }
-

@@ -14,8 +14,8 @@ use staple_syntax::{Diagnostic, Item, Span, Syntax, SyntaxId, TokenKind};
 
 use super::lower_quote::TemplateTable;
 use super::{
-    MacroArgument, MacroDefinition, MacroExpander, MetaType, SyntaxValue,
-    MatchedValue, match_syntax_fragment, syntax_category,
+    MacroArgument, MacroDefinition, MacroExpander, MatchedValue, MetaType, SyntaxValue,
+    match_syntax_fragment, syntax_category,
 };
 use crate::codegen::UNKNOWN_CALLER_FILE;
 use crate::macro_runtime::args::ArgTree;
@@ -214,7 +214,10 @@ pub trait MacroBackend: Send {
     /// Resolves and type-checks `request`'s program, or finds that an earlier
     /// check of the same code passed. `None` means the backend doesn't check
     /// code.
-    fn check(&mut self, _request: CodeCheckRequest<'_>) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
+    fn check(
+        &mut self,
+        _request: CodeCheckRequest<'_>,
+    ) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
         None
     }
 
@@ -319,7 +322,9 @@ pub(super) fn checked_binding_types() -> Vec<super::check_program::BindingType> 
 const OVERFLOW_PANIC: &str = "arithmetic overflow";
 
 /// Runs a `const`'s entry, if compiled code is making calls and has it.
-pub(super) fn call_compiled_constant(call: &ConstantCall<'_>) -> Option<Result<(Syntax, u64), String>> {
+pub(super) fn call_compiled_constant(
+    call: &ConstantCall<'_>,
+) -> Option<Result<(Syntax, u64), String>> {
     let mut active = ENGINE.with(|engine| engine.borrow_mut().take())?;
     let result = active.backend.call_constant(call);
     ENGINE.with(|current| *current.borrow_mut() = Some(active));
@@ -404,7 +409,13 @@ impl ExpandedSyntax {
     pub(crate) fn tokens(&self) -> Vec<staple_syntax::SyntaxToken> {
         self.syntaxes()
             .iter()
-            .flat_map(|syntax| syntax.tokens().iter().filter(|token| !token.kind.is_trivia()).cloned())
+            .flat_map(|syntax| {
+                syntax
+                    .tokens()
+                    .iter()
+                    .filter(|token| !token.kind.is_trivia())
+                    .cloned()
+            })
             .collect()
     }
 
@@ -412,7 +423,9 @@ impl ExpandedSyntax {
     #[allow(dead_code)] // Only tests read the id so far.
     pub(crate) fn id(&self) -> Option<staple_syntax::SyntaxId> {
         match &self.0 {
-            SyntaxValue::Items(items) => items.first().map(|item| super::syntax_ops::item_syntax(item).id),
+            SyntaxValue::Items(items) => items
+                .first()
+                .map(|item| super::syntax_ops::item_syntax(item).id),
             value => value.syntax().map(|syntax| syntax.id),
         }
     }
@@ -425,7 +438,12 @@ impl ExpandedSyntax {
         let text = match &self.0 {
             SyntaxValue::Items(items) => items
                 .iter()
-                .map(|item| super::syntax_ops::item_syntax(item).text().trim().to_owned())
+                .map(|item| {
+                    super::syntax_ops::item_syntax(item)
+                        .text()
+                        .trim()
+                        .to_owned()
+                })
                 .collect::<Vec<_>>()
                 .join("\n"),
             value => value.syntax().map(Syntax::text).unwrap_or_default(),
@@ -499,17 +517,16 @@ impl MacroExpander {
                 // resolves where its
                 // tokens were written: quoted ones in the macro's module,
                 // spliced ones at the caller.
-                let marks = super::Marks::Quoted(quotation_marks(&value, first_mark..self.next_mark));
+                let marks =
+                    super::Marks::Quoted(quotation_marks(&value, first_mark..self.next_mark));
                 let mark = self.next_mark;
                 super::alpha_rename_value(&mut value, &marks);
                 self.freshen_by_tokens(&mut value, definition.key.module, mark);
                 Some(value)
             }
             Err(message) => {
-                self.diagnostics.push(Diagnostic::new(
-                    call_span.clone(),
-                    message,
-                ));
+                self.diagnostics
+                    .push(Diagnostic::new(call_span.clone(), message));
                 None
             }
         })
@@ -542,7 +559,8 @@ impl MacroExpander {
             Ok(ExpandedSyntax(mut value)) => {
                 // Lifted constructors resolve where the `Lift` implementation
                 // that wrote them is, and the rest where the `const` is.
-                let marks = super::Marks::Quoted(quotation_marks(&value, first_mark..self.next_mark));
+                let marks =
+                    super::Marks::Quoted(quotation_marks(&value, first_mark..self.next_mark));
                 let mark = self.next_mark;
                 super::alpha_rename_value(&mut value, &marks);
                 let previous = self.anchor_span.replace(call_site.clone());
@@ -551,10 +569,15 @@ impl MacroExpander {
                 value.into_expression().ok_or(())
             }
             Err(message) => {
-                let overflow = format!("constant `{}` panicked: {OVERFLOW_PANIC} at ", binding.name);
+                let overflow =
+                    format!("constant `{}` panicked: {OVERFLOW_PANIC} at ", binding.name);
                 match message.strip_prefix(&overflow) {
-                    Some(location) => self.report_constant_overflow(&binding.name, call_site, location),
-                    None => self.diagnostics.push(Diagnostic::new(call_site.clone(), message)),
+                    Some(location) => {
+                        self.report_constant_overflow(&binding.name, call_site, location)
+                    }
+                    None => self
+                        .diagnostics
+                        .push(Diagnostic::new(call_site.clone(), message)),
                 }
                 Err(())
             }
@@ -621,7 +644,10 @@ impl MacroExpander {
 pub(super) fn modifier_arguments(argument: Option<ArgTree>, item: &Item) -> Option<Vec<ArgTree>> {
     let mut arguments = Vec::new();
     arguments.extend(argument);
-    arguments.push(ArgTree::Node(trimmed(&with_docs(item, modified_syntax(item)?))));
+    arguments.push(ArgTree::Node(trimmed(&with_docs(
+        item,
+        modified_syntax(item)?,
+    ))));
     Some(arguments)
 }
 
@@ -645,7 +671,12 @@ pub(super) fn with_docs(item: &Item, syntax: Syntax) -> Syntax {
     if leading_docs_present(syntax.tokens()) {
         return syntax;
     }
-    let mut tokens = staple_syntax::lex(&docs.iter().map(|doc| format!("///{doc}\n")).collect::<String>());
+    let mut tokens = staple_syntax::lex(
+        &docs
+            .iter()
+            .map(|doc| format!("///{doc}\n"))
+            .collect::<String>(),
+    );
     super::syntax_ops::append_syntax_tokens(&mut tokens, &syntax, None);
     super::syntax_ops::number_stream(&mut tokens);
     let mut joined = syntax;
@@ -687,15 +718,24 @@ fn leading_docs_present(tokens: &[staple_syntax::SyntaxToken]) -> bool {
         }
         // A modifier: its dotted name, then an optional parenthesized argument.
         index = next_significant(index + 1);
-        while tokens.get(index).is_some_and(|token| token.kind == TokenKind::Identifier) {
+        while tokens
+            .get(index)
+            .is_some_and(|token| token.kind == TokenKind::Identifier)
+        {
             index = next_significant(index + 1);
-            if tokens.get(index).is_some_and(|token| token.kind == TokenKind::Dot) {
+            if tokens
+                .get(index)
+                .is_some_and(|token| token.kind == TokenKind::Dot)
+            {
                 index = next_significant(index + 1);
             } else {
                 break;
             }
         }
-        if tokens.get(index).is_some_and(|token| token.kind == TokenKind::LParen) {
+        if tokens
+            .get(index)
+            .is_some_and(|token| token.kind == TokenKind::LParen)
+        {
             let mut depth = 0usize;
             while let Some(token) = tokens.get(index) {
                 match token.kind {
@@ -866,8 +906,11 @@ mod tests {
             ),
             "braced"
         );
-        let items = read(MetaType::Sequence(Box::new(MetaType::Item)), "type A = I32\ntype B = I32")
-            .expect("an item list reads");
+        let items = read(
+            MetaType::Sequence(Box::new(MetaType::Item)),
+            "type A = I32\ntype B = I32",
+        )
+        .expect("an item list reads");
         assert_eq!(items.category(), "item sequence");
         assert_eq!(items.text(), "type A = I32\ntype B = I32");
         // Every node gets a fresh id.
@@ -877,17 +920,26 @@ mod tests {
     #[test]
     fn a_group_whose_contents_are_not_nodes_reads_as_whole_syntax() {
         assert_eq!(category(MetaType::SyntaxNode, "(echo 42)"), "parenthesized");
-        assert_eq!(category(MetaType::SyntaxNode, "(inner.echo 42)"), "expression");
-        assert_eq!(category(MetaType::SyntaxNode, "(inner.value)"), "expression");
+        assert_eq!(
+            category(MetaType::SyntaxNode, "(inner.echo 42)"),
+            "expression"
+        );
+        assert_eq!(
+            category(MetaType::SyntaxNode, "(inner.value)"),
+            "expression"
+        );
     }
 
     #[test]
     fn a_result_of_another_category_is_an_error() {
-        let error = read(MetaType::Item, "1 +").err().expect("`1 +` is not an item");
-        assert_eq!(error, "the macro produced `1 +`, which is not `Item` syntax");
+        let error = read(MetaType::Item, "1 +")
+            .err()
+            .expect("`1 +` is not an item");
+        assert_eq!(
+            error,
+            "the macro produced `1 +`, which is not `Item` syntax"
+        );
         assert!(read(MetaType::Ident(None), "f 1").is_err());
         assert!(read(MetaType::Sequence(Box::new(MetaType::Item)), "type =").is_err());
     }
 }
-
-

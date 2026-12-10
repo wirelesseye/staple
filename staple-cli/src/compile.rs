@@ -1111,7 +1111,11 @@ fn link_executable(objects: &[PathBuf], output: &Path, options: &Options) -> Res
 
 /// Links objects into a shared library. Host intrinsics stay undefined or are
 /// hidden-bound when the library was emitted with `--library-host-symbol`.
-fn link_shared_library(objects: &[PathBuf], output: &Path, options: &Options) -> Result<(), String> {
+fn link_shared_library(
+    objects: &[PathBuf],
+    output: &Path,
+    options: &Options,
+) -> Result<(), String> {
     let mut command = executable_link_command(objects, output, options);
     if cache::target_triple(options.target.as_deref()).contains("apple") {
         command.args(["-dynamiclib", "-undefined", "dynamic_lookup"]);
@@ -2013,7 +2017,8 @@ mod tests {
             if needs_libm {
                 expected.push("-lm".to_owned());
             }
-            let actual: Vec<_> = command.get_args()
+            let actual: Vec<_> = command
+                .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
             assert_eq!(actual, expected, "{target}");

@@ -9,8 +9,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use staple_project::PackageId;
 use staple_syntax::{
-    Binding, BindingKind, Diagnostic, Expression, Item, MacroDeclaration, Pattern, SelectedImport, Span, Syntax,
-    SyntaxId, UseKind, Visibility,
+    Binding, BindingKind, Diagnostic, Expression, Item, MacroDeclaration, Pattern, SelectedImport,
+    Span, Syntax, SyntaxId, UseKind, Visibility,
 };
 
 use super::closure::{ItemId, MacroClosure, item_kind};
@@ -78,7 +78,8 @@ impl MacroExpander {
         if let Item::Modified(modified) = item {
             return self.expand_compile_time_helper(module, &mut modified.item);
         }
-        if !matches!(item, Item::Binding(binding) if super::binding_is_compile_time_helper(binding)) {
+        if !matches!(item, Item::Binding(binding) if super::binding_is_compile_time_helper(binding))
+        {
             return;
         }
         self.expanded_check_items.insert(item.syntax().id);
@@ -162,7 +163,10 @@ impl MacroExpander {
         // The standard library is checked whole even as the program's own
         // package, as `build_check_program` does.
         let own_is_whole = own_package.is_some()
-            && self.syntax_module.map(|module| self.module_packages[module.0]) == Some(own_package);
+            && self
+                .syntax_module
+                .map(|module| self.module_packages[module.0])
+                == Some(own_package);
         let mut declared = self
             .definitions
             .values()
@@ -353,8 +357,8 @@ fn build_check_program_scoped(
     for module in program.modules() {
         let owner = program.package_of(module.id);
         let expanded = expanded_of(module.id);
-        let closure_module = (closure_only && owner != package)
-            || (owner == package && own_closure_only);
+        let closure_module =
+            (closure_only && owner != package) || (owner == package && own_closure_only);
         if closure_module {
             let mut positioned = std::mem::take(&mut own_items[module.id.0]);
             positioned.sort_by_key(|(position, _)| *position);
@@ -423,7 +427,8 @@ fn build_check_program_scoped(
                 if declaration.visibility == Visibility::Private {
                     continue;
                 }
-                let Some(target) = check_import_target(program, module.id, declaration, &module_names)
+                let Some(target) =
+                    check_import_target(program, module.id, declaration, &module_names)
                 else {
                     continue;
                 };
@@ -456,8 +461,8 @@ fn build_check_program_scoped(
     for module in program.modules() {
         let expanded = expanded_of(module.id);
         let owner = program.package_of(module.id);
-        let closure_module = (closure_only && owner != package)
-            || (owner == package && own_closure_only);
+        let closure_module =
+            (closure_only && owner != package) || (owner == package && own_closure_only);
         let kept = &mut items[module.id.0];
         for item in expanded {
             match item {
@@ -470,7 +475,8 @@ fn build_check_program_scoped(
                 }
                 Item::UseDeclaration(declaration) if closure_module => {
                     let mut declaration = declaration.clone();
-                    let target = check_import_target(program, module.id, &declaration, &module_names);
+                    let target =
+                        check_import_target(program, module.id, &declaration, &module_names);
                     if let Some(target) = target {
                         // A companion's names may be defined in any of its
                         // blocks, while an import names its namespace.
@@ -487,7 +493,10 @@ fn build_check_program_scoped(
                         let keep = match (&declaration.kind, declaration.path.last()) {
                             (UseKind::Dotted, Some(last))
                                 if program.module_dotted_name(target).as_deref()
-                                    != Some(dotted_import_path(program, module.id, &declaration).as_str()) =>
+                                    != Some(
+                                        dotted_import_path(program, module.id, &declaration)
+                                            .as_str(),
+                                    ) =>
                             {
                                 target_defined.contains(last)
                             }
@@ -529,7 +538,10 @@ fn build_check_program_scoped(
 }
 
 /// The packages `package` depends on, transitively, and the package itself.
-fn package_dependencies(program: &Program, package: Option<PackageId>) -> HashSet<Option<PackageId>> {
+fn package_dependencies(
+    program: &Program,
+    package: Option<PackageId>,
+) -> HashSet<Option<PackageId>> {
     let mut found = HashSet::new();
     let Some(package) = package else {
         // A single file has no package of its own; every package is one of its
@@ -683,7 +695,10 @@ fn lambda_parameters(value: &Expression) -> Option<Vec<staple_syntax::Type>> {
     fn typed(pattern: &Pattern) -> Option<staple_syntax::Type> {
         match pattern {
             Pattern::Product(product) if product.annotation.is_none() => {
-                product.elements.iter().try_for_each(|element| typed(element).map(drop))?;
+                product
+                    .elements
+                    .iter()
+                    .try_for_each(|element| typed(element).map(drop))?;
                 Some(pattern.ty())
             }
             Pattern::Binding(_) | Pattern::Wildcard(_) | Pattern::At(_) | Pattern::Product(_) => {
@@ -699,10 +714,15 @@ fn lambda_parameters(value: &Expression) -> Option<Vec<staple_syntax::Type>> {
         [] => None,
         // One function can also take every slot as a slotted product.
         [function] => match &function.pattern {
-            Pattern::Product(product) if product.slotted => product.elements.iter().map(typed).collect(),
+            Pattern::Product(product) if product.slotted => {
+                product.elements.iter().map(typed).collect()
+            }
             pattern => Some(vec![typed(pattern)?]),
         },
-        functions => functions.iter().map(|function| typed(&function.pattern)).collect(),
+        functions => functions
+            .iter()
+            .map(|function| typed(&function.pattern))
+            .collect(),
     }
 }
 
@@ -809,11 +829,12 @@ impl EntryBuilder<'_> {
     /// `FromMatch.from_match.<parameter> (__match_child (arguments, index))`.
     fn decode(&mut self, parameter: staple_syntax::Type, index: usize) -> Expression {
         let member = self.member("FromMatch", "from_match");
-        let decoder = Expression::TypeApplication(Box::new(staple_syntax::TypeApplicationExpression {
-            syntax: self.syntax(),
-            value: Box::new(member),
-            arguments: vec![parameter],
-        }));
+        let decoder =
+            Expression::TypeApplication(Box::new(staple_syntax::TypeApplicationExpression {
+                syntax: self.syntax(),
+                value: Box::new(member),
+                arguments: vec![parameter],
+            }));
         let child = self.library_name("__match_child");
         let arguments = self.local("arguments");
         let index = Expression::Integer(staple_syntax::IntegerExpression {
@@ -841,7 +862,10 @@ fn entry_function(
 ) -> Option<Binding> {
     let parameters = match (declaration.annotation.as_ref(), declaration.value.as_ref()) {
         (Some(staple_syntax::Type::Function(signature)), _) => {
-            signature_parameters(&signature.parameter).into_iter().cloned().collect()
+            signature_parameters(&signature.parameter)
+                .into_iter()
+                .cloned()
+                .collect()
         }
         (None, Some(value)) => lambda_parameters(value)?,
         _ => return None,
@@ -856,12 +880,9 @@ fn entry_function(
     for (index, parameter) in parameters.iter().enumerate() {
         // The type is read again from its own tokens, so it has fresh ids and
         // resolves where the macro wrote it.
-        let parameter = staple_syntax::parse_type_fragment(
-            parameter.syntax(),
-            false,
-            builder.next_syntax_id,
-        )
-        .ok()?;
+        let parameter =
+            staple_syntax::parse_type_fragment(parameter.syntax(), false, builder.next_syntax_id)
+                .ok()?;
         let value = builder.decode(parameter, index);
         let name = format!("parameter{index}");
         items.push(builder.bind(&name, value));
@@ -919,8 +940,9 @@ pub(crate) fn constant_entry_function(
     if let Some(annotation) = binding.annotation_body() {
         // Read again from its own tokens, so it has fresh ids and resolves
         // where the `const` is written.
-        let ty = staple_syntax::parse_type_fragment(annotation.syntax(), false, builder.next_syntax_id)
-            .unwrap_or_else(|_| annotation.clone());
+        let ty =
+            staple_syntax::parse_type_fragment(annotation.syntax(), false, builder.next_syntax_id)
+                .unwrap_or_else(|_| annotation.clone());
         // At the initializer, so a mismatch is reported there.
         let mut syntax = builder.syntax();
         syntax.span = value.syntax().span.clone();
@@ -1190,7 +1212,12 @@ pub(crate) fn check_programs<'a>(
     program: &Program,
     snapshot: &'a CheckSnapshot,
     next_syntax_id: &mut usize,
-) -> Vec<(Option<PackageId>, Vec<&'a CheckedMacro>, Program, TemplateTable)> {
+) -> Vec<(
+    Option<PackageId>,
+    Vec<&'a CheckedMacro>,
+    Program,
+    TemplateTable,
+)> {
     let mut packages: Vec<Option<PackageId>> = Vec::new();
     for checked in &snapshot.macros {
         let package = program.package_of(checked.module);
@@ -1226,7 +1253,10 @@ pub struct BindingType {
 impl BindingType {
     /// One line of a binding type file.
     fn line(&self) -> String {
-        format!("{}\t{}\t{}\t{}\n", self.start, self.end, self.ty, self.source)
+        format!(
+            "{}\t{}\t{}\t{}\n",
+            self.start, self.end, self.ty, self.source
+        )
     }
 
     fn parse(line: &str) -> Option<Self> {
@@ -1235,7 +1265,12 @@ impl BindingType {
         let end = fields.next()?.parse().ok()?;
         let ty = fields.next()?.to_owned();
         let source = fields.next()?.to_owned();
-        Some(Self { source, start, end, ty })
+        Some(Self {
+            source,
+            start,
+            end,
+            ty,
+        })
     }
 
     /// `types` as the text of a binding type file.
@@ -1263,7 +1298,13 @@ pub(crate) fn compile_time_binding_types(typed: &crate::TypedModule) -> Vec<Bind
             Item::TraitImplementation(implementation) => implementation.trait_name.name == "Parse",
             _ => false,
         };
-        if compile_time && let Span::User { source: Some(source), range, .. } = &item.syntax().span {
+        if compile_time
+            && let Span::User {
+                source: Some(source),
+                range,
+                ..
+            } = &item.syntax().span
+        {
             out.push((source.to_string(), range.clone()));
         }
     }
@@ -1279,7 +1320,10 @@ pub(crate) fn compile_time_binding_types(typed: &crate::TypedModule) -> Vec<Bind
     }
     let mut by_source: HashMap<&str, Vec<std::ops::Range<usize>>> = HashMap::new();
     for (source, range) in &spans {
-        by_source.entry(source.as_str()).or_default().push(range.clone());
+        by_source
+            .entry(source.as_str())
+            .or_default()
+            .push(range.clone());
     }
     // The checker's internal names of declared types read as they are
     // written, as a hover shows them.
@@ -1297,7 +1341,12 @@ pub(crate) fn compile_time_binding_types(typed: &crate::TypedModule) -> Vec<Bind
         if symbol.module_symbol {
             continue;
         }
-        let Span::User { source: Some(source), range, .. } = &symbol.span else {
+        let Span::User {
+            source: Some(source),
+            range,
+            ..
+        } = &symbol.span
+        else {
             continue;
         };
         let inside = by_source.get(&**source).is_some_and(|items| {
@@ -1400,7 +1449,8 @@ fn package_library_macros(
     match item {
         Item::MacroDeclaration(declaration) => {
             let entry_name = entry_function_name(declaration);
-            if let Some(entry_symbol) = crate::macro_runtime::instance_symbol(lowered, &entry_name) {
+            if let Some(entry_symbol) = crate::macro_runtime::instance_symbol(lowered, &entry_name)
+            {
                 out.push(PackageLibraryMacro {
                     module,
                     declaration: declaration.syntax.id,
@@ -1430,7 +1480,8 @@ mod tests {
     /// Expands `source` and builds the check program of its macros' closures.
     fn build(source: &str, mode: CheckMode) -> Built {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        let source = format!("use std.syntax.(parse_quote, quote, Expr, Item, Sequence, Syntax)\n{source}");
+        let source =
+            format!("use std.syntax.(parse_quote, quote, Expr, Item, Sequence, Syntax)\n{source}");
         let program = ProgramLoader::new()
             .with_standard_library_root(root.join("stdlib"))
             .load_source(&source, &root)
@@ -1446,13 +1497,14 @@ mod tests {
             .filter(|checked| program.package_of(checked.module) == package)
             .collect::<Vec<_>>();
         let mut next = analysis.next_syntax_id;
-        let (program, templates) = build_check_program(&program, &snapshot, package, &macros, &mut next);
+        let (program, templates) =
+            build_check_program(&program, &snapshot, package, &macros, &mut next);
         Built { program, templates }
     }
 
     const HELPER_MACRO: &str = concat!(
         "use std.clone.Clone\n",
-            "def keep = value: Expr => Expr :: Clone.clone value\n",
+        "def keep = value: Expr => Expr :: Clone.clone value\n",
         "macro same = value: Expr => keep value\n",
         "let a = same 1\n",
     );
@@ -1498,9 +1550,15 @@ mod tests {
             CheckMode::Invoked,
         );
         let functions = function_names(entry_items(&built));
-        assert!(functions.iter().any(|name| name.starts_with("entry#pair#")), "{functions:?}");
+        assert!(
+            functions.iter().any(|name| name.starts_with("entry#pair#")),
+            "{functions:?}"
+        );
         // A parameter typed on itself gets one too.
-        assert!(functions.iter().any(|name| name.starts_with("entry#bare#")), "{functions:?}");
+        assert!(
+            functions.iter().any(|name| name.starts_with("entry#bare#")),
+            "{functions:?}"
+        );
         let entry = entry_items(&built)
             .iter()
             .find_map(|item| match item {
@@ -1510,7 +1568,10 @@ mod tests {
             .expect("the entry function is kept");
         let rendered = format!("{:?}", entry.value);
         assert_eq!(rendered.matches("\"from_match\"").count(), 2, "{rendered}");
-        assert!(rendered.contains("spread: true"), "two slots are spread: {rendered}");
+        assert!(
+            rendered.contains("spread: true"),
+            "two slots are spread: {rendered}"
+        );
         assert!(rendered.contains("\"splice\""), "{rendered}");
     }
 
@@ -1519,7 +1580,7 @@ mod tests {
         let built = build(
             concat!(
                 "use std.clone.Clone\n",
-            "def keep = value: Expr => Expr :: Clone.clone value\n",
+                "def keep = value: Expr => Expr :: Clone.clone value\n",
                 "macro pick = move value: Expr => keep value\n",
                 "macro pick = (move a: Expr; b: Expr) => keep a\n",
                 "let x = pick 1\nlet y = pick 1 2\n",
@@ -1557,7 +1618,9 @@ mod tests {
         );
         let functions = function_names(entry_items(&built));
         assert!(
-            functions.iter().any(|name| name.starts_with("macro#never_called#")),
+            functions
+                .iter()
+                .any(|name| name.starts_with("macro#never_called#")),
             "{functions:?}"
         );
     }
@@ -1567,7 +1630,7 @@ mod tests {
         let built = build(
             concat!(
                 "use std.clone.Clone\n",
-            "def keep = value: Expr => Expr :: Clone.clone value\n",
+                "def keep = value: Expr => Expr :: Clone.clone value\n",
                 "macro invoked_template = value: Expr => Expr :: parse_quote { $value }\n",
                 "macro idle = value: Expr => keep value\n",
                 "let a = invoked_template 1\n",
@@ -1576,7 +1639,9 @@ mod tests {
         );
         let functions = function_names(entry_items(&built));
         assert!(
-            functions.iter().any(|name| name.starts_with("macro#invoked_template#")),
+            functions
+                .iter()
+                .any(|name| name.starts_with("macro#invoked_template#")),
             "{functions:?}"
         );
         assert!(
@@ -1621,7 +1686,7 @@ mod tests {
         let built = build(
             concat!(
                 "use std.clone.Clone\n",
-            "def keep = value: Expr => Expr :: Clone.clone value\n",
+                "def keep = value: Expr => Expr :: Clone.clone value\n",
                 "def raw = value: Expr => Syntax :: quote { ($value) }\n",
                 "macro twice = value: Expr => { let unused = raw value; keep (parse_quote { $value + $value }) }\n",
                 "macro parsed: Expr -> Expr = value => keep (parse_quote { $value })\n",
@@ -1639,7 +1704,10 @@ mod tests {
             .map(|template| template.contents.text())
             .collect::<Vec<_>>();
         assert_eq!(templates.len(), 3, "{templates:?}");
-        assert!(templates.contains(&" $value + $value".to_owned()), "{templates:?}");
+        assert!(
+            templates.contains(&" $value + $value".to_owned()),
+            "{templates:?}"
+        );
         assert!(templates.contains(&" $value".to_owned()), "{templates:?}");
         assert!(templates.contains(&" ($value)".to_owned()), "{templates:?}");
         // Entry functions splice results, not quotations.
@@ -1690,7 +1758,10 @@ mod tests {
         // The compiler tests set this variable per process, which would race
         // with other tests, so one test checks all the fixture macros instead.
         for (name, source) in [
-            ("conversions_as.sta", include_str!("../../tests/fixtures/conversions_as.sta")),
+            (
+                "conversions_as.sta",
+                include_str!("../../tests/fixtures/conversions_as.sta"),
+            ),
             ("macros.sta", include_str!("../../examples/macros.sta")),
         ] {
             let diagnostics = check_source(source, CheckMode::All);
@@ -1763,7 +1834,8 @@ mod tests {
         assert!(
             diagnostics
                 .iter()
-                .any(|diagnostic| diagnostic.contains("`parse_quote` requires a contextual syntax type")),
+                .any(|diagnostic| diagnostic
+                    .contains("`parse_quote` requires a contextual syntax type")),
             "{diagnostics:?}"
         );
 
@@ -1815,7 +1887,9 @@ mod tests {
             "def main = () => 0\n",
         ));
         assert!(
-            diagnostics.iter().any(|diagnostic| diagnostic.contains("macro `uses`")),
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.contains("macro `uses`")),
             "{diagnostics:?}"
         );
     }
@@ -1831,7 +1905,10 @@ mod tests {
 
     #[test]
     fn imports_of_names_the_check_program_lacks_are_dropped() {
-        let mut kind = UseKind::Selected(vec![SelectedImport::new("Kept"), SelectedImport::new("Gone")]);
+        let mut kind = UseKind::Selected(vec![
+            SelectedImport::new("Kept"),
+            SelectedImport::new("Gone"),
+        ]);
         let defined = ["Kept".to_owned()].into_iter().collect();
         assert!(keep_import(&mut kind, &defined));
         assert_eq!(kind, UseKind::Selected(vec![SelectedImport::new("Kept")]));
@@ -1852,7 +1929,10 @@ mod tests {
         let (_, _, diagnostics) =
             super::super::expand_program_checked(program, true, Some(CheckMode::All), true)
                 .expect("the standard library should expand");
-        let rendered = diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let rendered = diagnostics
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
         assert!(rendered.is_empty(), "{}", rendered.join("\n"));
     }
 
@@ -1869,7 +1949,10 @@ mod tests {
         let (_, _, diagnostics) =
             super::super::expand_program_checked(program, true, Some(CheckMode::Invoked), true)
                 .expect("the standard library should expand");
-        let rendered = diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let rendered = diagnostics
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
         assert!(rendered.is_empty(), "{}", rendered.join("\n"));
     }
 
@@ -1922,16 +2005,18 @@ mod tests {
         write("src/c.sta", "pub mod\npub type Idle wrap pub I32\n");
         let graph = staple_project::load_package_graph(&root.join("staple.kdl")).unwrap();
         let program = ProgramLoader::new()
-            .with_standard_library_root(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../stdlib"),
-            )
+            .with_standard_library_root(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../stdlib"))
             .with_package_graph(graph)
             .load_package_graph()
             .expect("the package should load");
-        let result = super::super::expand_program_checked(program, true, Some(CheckMode::All), true);
+        let result =
+            super::super::expand_program_checked(program, true, Some(CheckMode::All), true);
         std::fs::remove_dir_all(&root).ok();
         let (_, _, diagnostics) = result.expect("the package should expand");
-        let rendered = diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let rendered = diagnostics
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
         assert!(rendered.is_empty(), "{}", rendered.join("\n"));
     }
 
@@ -2085,15 +2170,22 @@ mod tests {
             .modules()
             .iter()
             .flat_map(|module| {
-                module.syntax.items.iter().filter_map(move |item| match item {
-                    Item::UseDeclaration(declaration)
-                        if declaration.path.first().is_some_and(|part| part == "package")
-                            && declaration.path.iter().any(|part| part == "hash") =>
-                    {
-                        Some((module.id, declaration))
-                    }
-                    _ => None,
-                })
+                module
+                    .syntax
+                    .items
+                    .iter()
+                    .filter_map(move |item| match item {
+                        Item::UseDeclaration(declaration)
+                            if declaration
+                                .path
+                                .first()
+                                .is_some_and(|part| part == "package")
+                                && declaration.path.iter().any(|part| part == "hash") =>
+                        {
+                            Some((module.id, declaration))
+                        }
+                        _ => None,
+                    })
             })
             .next()
             .expect("ptr.sta imports package.hash");
@@ -2110,7 +2202,11 @@ mod tests {
 /// A macro's first parameter is the call's metadata, which macro code writes
 /// as a bare `(modifiers, visibility)`. As a function it is a `MacroCallMetadata`
 /// like any other wrapper, so the pattern names it.
-fn name_metadata_pattern(value: &mut Expression, syntax_module: ModuleId, next_syntax_id: &mut usize) {
+fn name_metadata_pattern(
+    value: &mut Expression,
+    syntax_module: ModuleId,
+    next_syntax_id: &mut usize,
+) {
     let Expression::Function(function) = value else {
         return;
     };

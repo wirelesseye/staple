@@ -633,9 +633,9 @@ type Database with {mut Logger, Clock} wrap ()
     let diagnostics = check(&source.replace("{mut Logger, Clock}", "{Logger, mut Clock}"))
         .expect_err("an immutable first entry is reported as immutable");
     assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("first entry reported as immutable")),
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("first entry reported as immutable")),
         "{diagnostics:?}"
     );
 }

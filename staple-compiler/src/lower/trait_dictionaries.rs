@@ -2814,7 +2814,9 @@ pub(super) fn expand(
         });
         if !own_scope.is_empty() {
             let signature = match crate::substitute_type(
-                CheckedType::Function(Box::new(program.functions.get(*function).unwrap().signature.clone())),
+                CheckedType::Function(Box::new(
+                    program.functions.get(*function).unwrap().signature.clone(),
+                )),
                 &generic_map,
             ) {
                 CheckedType::Function(signature) => signature,

@@ -617,7 +617,10 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     .map_err(compiler_diagnostic)?;
                 self.backend.builder.position_at_end(merge);
                 let Some((first, _)) = incoming.first() else {
-                    return Err(Diagnostic::new(span.clone(), "structural Lift of an empty sum"));
+                    return Err(Diagnostic::new(
+                        span.clone(),
+                        "structural Lift of an empty sum",
+                    ));
                 };
                 let result = self
                     .backend

@@ -89,7 +89,8 @@ impl MacroExpander {
         // A dependency's package library already holds and checked this
         // macro, so it needs no closure of its own.
         if compiled_call::compiled_library_available(&definition.overload_id()) {
-            self.prepared_macros.insert(definition.declaration.syntax.id);
+            self.prepared_macros
+                .insert(definition.declaration.syntax.id);
             self.macros_ready.insert(key);
             return Ok(true);
         }
@@ -136,7 +137,8 @@ impl MacroExpander {
             Some(closure) => closure.clone(),
             None => self.macro_closure(start),
         };
-        self.stage_stack.push(StageNode::Macro(definition.key.clone()));
+        self.stage_stack
+            .push(StageNode::Macro(definition.key.clone()));
         let saved = self.save_state();
         let outcome = self.prepare_compiled_macro(definition, &closure, call_span);
         self.restore_state(saved);
@@ -318,17 +320,11 @@ impl MacroExpander {
         let entry = (definition.key.module, start, entry_name);
         // Only a backend that can reuse a library asks for the hash.
         let mut inputs = None;
-        let ready =
-            super::compiled_call::prepare_unchanged_library(&shell, &entry, &mut || {
-                let hash = self.closure_inputs(
-                    &shell,
-                    definition,
-                    closure,
-                    &wanted_items,
-                );
-                inputs = Some(hash);
-                hash
-            });
+        let ready = super::compiled_call::prepare_unchanged_library(&shell, &entry, &mut || {
+            let hash = self.closure_inputs(&shell, definition, closure, &wanted_items);
+            inputs = Some(hash);
+            hash
+        });
         if let Some(ready_ids) = ready {
             self.prepared_macros.extend(ready_ids);
             return Ok(());
@@ -363,7 +359,9 @@ impl MacroExpander {
                     // A macro whose library is still being built gets no
                     // "while expanding" trailer: nothing went wrong.
                     if !diagnostics.is_empty()
-                        && diagnostics.iter().all(crate::macro_build::is_pending_library)
+                        && diagnostics
+                            .iter()
+                            .all(crate::macro_build::is_pending_library)
                     {
                         self.suppress_expansion_trailer = true;
                     }
@@ -645,7 +643,11 @@ impl MacroExpander {
     /// `expression` needs, innermost such item first, with the items between
     /// them, so a cycle is reported through what links it rather than through
     /// whichever item of the closure is reached first.
-    fn constant_cycle(&mut self, module: ModuleId, expression: &Expression) -> Option<Vec<StageNode>> {
+    fn constant_cycle(
+        &mut self,
+        module: ModuleId,
+        expression: &Expression,
+    ) -> Option<Vec<StageNode>> {
         let templates = &self.template_items;
         let lookup = Lookup {
             scopes: &self.scopes,
@@ -654,7 +656,9 @@ impl MacroExpander {
         };
         let closure = self
             .closure
-            .closure_of_expression(&lookup, module, expression, &|item| templates.contains(&item));
+            .closure_of_expression(&lookup, module, expression, &|item| {
+                templates.contains(&item)
+            });
         for (position, node) in self.stage_stack.iter().enumerate().rev() {
             let StageNode::Item(id) = node else {
                 continue;
@@ -850,8 +854,9 @@ impl MacroExpander {
                         if matches!(definition.kind, MacroKind::User(_)) {
                             definition.kind = MacroKind::User(value);
                         }
-                        let group =
-                            Rc::new(vec![Item::MacroDeclaration(Box::new(definition.declaration.clone()))]);
+                        let group = Rc::new(vec![Item::MacroDeclaration(Box::new(
+                            definition.declaration.clone(),
+                        ))]);
                         return Expanded {
                             output: Rc::new(vec![item]),
                             group,
@@ -986,7 +991,10 @@ impl MacroExpander {
     /// needs itself, then one note per link, each at the node it names.
     fn report_cycle(&mut self, chain: Vec<StageNode>, call_span: &Span) {
         // Each member of a cycle finds it again, so each cycle is reported once.
-        let mut members = chain.iter().map(|node| self.node_label(node)).collect::<Vec<_>>();
+        let mut members = chain
+            .iter()
+            .map(|node| self.node_label(node))
+            .collect::<Vec<_>>();
         members.sort();
         members.dedup();
         if self.reported_cycles.contains(&members) {
@@ -1013,7 +1021,8 @@ impl MacroExpander {
                 format!("macro `{name}` is needed to expand code that `{name}` itself depends on")
             }
         };
-        self.diagnostics.push(Diagnostic::new(call_span.clone(), message));
+        self.diagnostics
+            .push(Diagnostic::new(call_span.clone(), message));
         for link in chain.windows(2) {
             self.diagnostics.push(Diagnostic::new(
                 self.node_span(&link[1]),

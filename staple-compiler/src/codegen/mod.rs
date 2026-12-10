@@ -54,8 +54,8 @@ mod dynamic;
 mod ir;
 pub(crate) use ir::UNKNOWN_CALLER_FILE;
 mod layout;
-mod nans;
 mod lowered;
+mod nans;
 mod runtime;
 #[doc(hidden)]
 pub use corpus::{CorpusExpectation, CorpusProgram, CorpusSource, codegen_corpus};

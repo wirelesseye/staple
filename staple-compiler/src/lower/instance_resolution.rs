@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use staple_syntax::Diagnostic;
 
-use crate::typecheck::{CopyAnswers, copy_answer_key};
 use crate::specialization::{
     CanonicalEffectSet, CanonicalType, InstanceKey, InstanceSubstitution, canonical_evidence,
 };
+use crate::typecheck::{CopyAnswers, copy_answer_key};
 use crate::{
     CallSubstitutions, CheckedEffectSet, CheckedFunctionType, CheckedTraitBound,
     CheckedTraitImplementation, CheckedType, FunctionId, StructuralTraitMethod, TraitEvidence,
@@ -2182,10 +2182,7 @@ impl LoweredProgram {
         &self,
         value_type: &CheckedType,
     ) -> Option<CheckedType> {
-        let CheckedType::Opaque {
-            id, arguments, ..
-        } = value_type
-        else {
+        let CheckedType::Opaque { id, arguments, .. } = value_type else {
             return None;
         };
         let metadata = self.types.get(*id)?;
@@ -4363,9 +4360,9 @@ mod tests {
         ));
         let function = function_id(&program, "body_only");
         assert!(
-            !contains_type_parameter(&CheckedType::Function(
-                Box::new(program.functions.get(function).unwrap().signature.clone())
-            )),
+            !contains_type_parameter(&CheckedType::Function(Box::new(
+                program.functions.get(function).unwrap().signature.clone()
+            ))),
             "the body-only fixture must keep its signature concrete"
         );
         let relevant = program.relevant_parameters(function);
@@ -4386,7 +4383,9 @@ mod tests {
         for (_, _, function) in program.functions.iter() {
             let relevant = program.relevant_parameters(function.semantic_id);
             if !relevant.is_empty()
-                && !contains_type_parameter(&CheckedType::Function(Box::new(function.signature.clone())))
+                && !contains_type_parameter(&CheckedType::Function(Box::new(
+                    function.signature.clone(),
+                )))
                 && !function.captures.is_empty()
             {
                 found_capture_only = true;

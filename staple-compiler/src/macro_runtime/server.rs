@@ -418,7 +418,10 @@ mod dynamic {
             let spelled = CString::new(path).map_err(|error| internal(error.to_string()))?;
             let handle = unsafe { dlopen(spelled.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
             if handle.is_null() {
-                return Err(internal(format!("could not load `{path}`: {}", last_dlerror())));
+                return Err(internal(format!(
+                    "could not load `{path}`: {}",
+                    last_dlerror()
+                )));
             }
             let table = TemplateTable {
                 templates: templates
@@ -454,7 +457,9 @@ mod dynamic {
                 }
             }
             let init = library.symbol("__staple_library_init").ok_or_else(|| {
-                internal(format!("macro library `{path}` has no `__staple_library_init`"))
+                internal(format!(
+                    "macro library `{path}` has no `__staple_library_init`"
+                ))
             })?;
             let init: unsafe extern "C" fn() -> i32 = unsafe { std::mem::transmute(init) };
             // Initialization runs the library's top-level code, so its output
@@ -571,8 +576,8 @@ mod dynamic {
     fn capture_file() -> Option<c_int> {
         let mut fd = CAPTURE_FILE.load(Ordering::Relaxed);
         if fd < 0 {
-            let path = std::env::temp_dir()
-                .join(format!("staple-macro-capture-{}", std::process::id()));
+            let path =
+                std::env::temp_dir().join(format!("staple-macro-capture-{}", std::process::id()));
             let c_path = CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
             fd = unsafe { open(c_path.as_ptr(), O_RDWR | O_CREAT | O_EXCL, 0o600) };
             if fd < 0 {
@@ -616,8 +621,7 @@ mod dynamic {
 
         CAPTURE_FD.store(capture_fd, Ordering::SeqCst);
         SAVED_STDERR_FD.store(saved_stderr, Ordering::SeqCst);
-        let prev_handler =
-            unsafe { signal(SIGABRT, flush_capture_on_abort as *const () as usize) };
+        let prev_handler = unsafe { signal(SIGABRT, flush_capture_on_abort as *const () as usize) };
 
         let result = f();
 

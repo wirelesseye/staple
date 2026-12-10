@@ -79,7 +79,10 @@ impl MacroExpander {
                 self.constant_failures.insert(id);
                 self.diagnostics.push(Diagnostic::new(
                     span,
-                    format!("constant `{}` is needed to compute its own value", binding.name),
+                    format!(
+                        "constant `{}` is needed to compute its own value",
+                        binding.name
+                    ),
                 ));
                 return;
             }
@@ -171,7 +174,13 @@ impl MacroExpander {
         }
         let mut pending = binding.clone();
         pending.value = Some(readied);
-        self.build_constants(vec![PendingConstant { module, binding: pending }], &span);
+        self.build_constants(
+            vec![PendingConstant {
+                module,
+                binding: pending,
+            }],
+            &span,
+        );
         if let Some(value) = self.constant_values.get(&id) {
             binding.value = Some(value.clone());
         }
@@ -179,7 +188,10 @@ impl MacroExpander {
 
     /// The earlier local constants `initializer` reads, with their folded
     /// values, or `None` when it names another local, which is reported.
-    fn local_constants_read(&mut self, initializer: &Expression) -> Option<Vec<(String, Expression)>> {
+    fn local_constants_read(
+        &mut self,
+        initializer: &Expression,
+    ) -> Option<Vec<(String, Expression)>> {
         let scan = super::scan::Scan::expression(initializer, &[], self.closure.std_modules());
         let mut locals: Vec<(String, Expression)> = Vec::new();
         let mut allowed = true;
@@ -343,7 +355,8 @@ impl MacroExpander {
             .collect();
         let Ok(mut wanted_items) = self.with_syntax_library(reached, span) else {
             for constant in &ready {
-                self.constant_failures.insert(constant.pending.binding.syntax.id);
+                self.constant_failures
+                    .insert(constant.pending.binding.syntax.id);
             }
             // The standard library's macros may still be being built, which
             // holds up each constant's own library.
@@ -362,7 +375,10 @@ impl MacroExpander {
                 .extend(constant.closure.items.iter().copied());
             wanted_items.extend(constant.closure.items.iter().copied());
             macros_used.extend(constant.closure.macros_used.iter().copied());
-            added.push((constant.pending.module, Item::Binding(Box::new(constant.entry.clone()))));
+            added.push((
+                constant.pending.module,
+                Item::Binding(Box::new(constant.entry.clone())),
+            ));
             entries.push((
                 constant.pending.module,
                 constant.pending.binding.syntax.id,
@@ -391,7 +407,9 @@ impl MacroExpander {
             // and each says so where it is written.
             Some(Err(diagnostics))
                 if !diagnostics.is_empty()
-                    && diagnostics.iter().all(crate::macro_build::is_pending_library) =>
+                    && diagnostics
+                        .iter()
+                        .all(crate::macro_build::is_pending_library) =>
             {
                 let reason = unavailable_reason(&diagnostics);
                 self.report_pending_constants(&ready, reason.as_deref());
@@ -404,10 +422,10 @@ impl MacroExpander {
             Some(Err(diagnostics)) => {
                 let binding = &first.pending.binding;
                 self.constant_failures.insert(binding.syntax.id);
-                let at = binding
-                    .value
-                    .as_ref()
-                    .map_or_else(|| binding.syntax.span.clone(), |value| value.syntax().span.clone());
+                let at = binding.value.as_ref().map_or_else(
+                    || binding.syntax.span.clone(),
+                    |value| value.syntax().span.clone(),
+                );
                 for mut diagnostic in diagnostics {
                     if matches!(diagnostic.span, Span::Compiler) {
                         diagnostic.span = at.clone();
@@ -443,10 +461,10 @@ impl MacroExpander {
     }
 
     fn report_pending_constant(&mut self, binding: &Binding, reason: Option<&str>) {
-        let mut at = binding
-            .value
-            .as_ref()
-            .map_or_else(|| binding.syntax.span.clone(), |value| value.syntax().span.clone());
+        let mut at = binding.value.as_ref().map_or_else(
+            || binding.syntax.span.clone(),
+            |value| value.syntax().span.clone(),
+        );
         self.locate_span(&mut at);
         let message = match reason {
             Some(reason) => format!("constant `{}` is not computed: {reason}", binding.name),
@@ -498,8 +516,12 @@ impl MacroExpander {
             return lifted;
         };
         // Read again from its own tokens, so it has ids of its own.
-        let ty = staple_syntax::parse_type_fragment(annotation.syntax(), false, &mut self.next_syntax_id)
-            .unwrap_or_else(|_| annotation.clone());
+        let ty = staple_syntax::parse_type_fragment(
+            annotation.syntax(),
+            false,
+            &mut self.next_syntax_id,
+        )
+        .unwrap_or_else(|_| annotation.clone());
         let mut syntax = lifted.syntax().clone();
         syntax.id = self.fresh_id();
         Expression::TypeAscription(Box::new(staple_syntax::TypeAscriptionExpression {
@@ -515,13 +537,16 @@ impl MacroExpander {
     fn refuse_constants(&mut self, constants: Vec<PendingConstant>) {
         for PendingConstant { binding, .. } in constants {
             self.constant_failures.insert(binding.syntax.id);
-            let mut at = binding
-                .value
-                .as_ref()
-                .map_or_else(|| binding.syntax.span.clone(), |value| value.syntax().span.clone());
+            let mut at = binding.value.as_ref().map_or_else(
+                || binding.syntax.span.clone(),
+                |value| value.syntax().span.clone(),
+            );
             self.locate_span(&mut at);
             let message = match self.syntax_module {
-                None => format!("computing constant `{}` needs the standard library", binding.name),
+                None => format!(
+                    "computing constant `{}` needs the standard library",
+                    binding.name
+                ),
                 Some(_) => format!(
                     "internal error: constant `{}` could not be computed as compiled code",
                     binding.name
@@ -538,11 +563,19 @@ impl MacroExpander {
     fn write_back_constant(&mut self, binding: &Binding, value: Expression) {
         let id = binding.syntax.id;
         self.constant_values.insert(id, value.clone());
-        if self.closure.items.get(&id).is_some_and(|indexed| indexed.group.is_none()) {
+        if self
+            .closure
+            .items
+            .get(&id)
+            .is_some_and(|indexed| indexed.group.is_none())
+        {
             let mut folded = binding.clone();
             folded.value = Some(value);
-            self.closure
-                .record_expansion(id, Rc::new(vec![Item::Binding(Box::new(folded))]), false);
+            self.closure.record_expansion(
+                id,
+                Rc::new(vec![Item::Binding(Box::new(folded))]),
+                false,
+            );
             return;
         }
         let replace = |items: &Rc<Vec<Item>>| -> Rc<Vec<Item>> {
@@ -560,7 +593,12 @@ impl MacroExpander {
             let output = replace(output);
             self.item_expansions.insert(id, output);
         }
-        if let Some(group) = self.closure.items.get(&id).and_then(|indexed| indexed.group.clone()) {
+        if let Some(group) = self
+            .closure
+            .items
+            .get(&id)
+            .and_then(|indexed| indexed.group.clone())
+        {
             let complete = self.closure.items[&id].expanded;
             self.closure.record_expansion(id, replace(&group), complete);
         }
@@ -618,9 +656,10 @@ fn substitute_local_constants(
             call.argument = Box::new(substitute(&call.argument)?);
             Expression::Call(call)
         }
-        Expression::Integer(_) | Expression::Float(_) | Expression::String(_) | Expression::Char(_) => {
-            initializer.clone()
-        }
+        Expression::Integer(_)
+        | Expression::Float(_)
+        | Expression::String(_)
+        | Expression::Char(_) => initializer.clone(),
         _ => return None,
     })
 }
@@ -656,7 +695,8 @@ pub(super) fn is_literal_initializer(initializer: &Expression) -> bool {
         | Expression::Byte(_) => true,
         expression if names(expression) => true,
         Expression::Unary(unary) => {
-            unary.operator == staple_syntax::UnaryOperator::Negate && is_literal_initializer(&unary.operand)
+            unary.operator == staple_syntax::UnaryOperator::Negate
+                && is_literal_initializer(&unary.operand)
         }
         Expression::Binary(binary) => {
             matches!(

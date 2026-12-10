@@ -279,7 +279,12 @@ fn package_fingerprints_with(
 ) -> Result<HashMap<PackageId, Fingerprint>, String> {
     let edited = edited
         .iter()
-        .map(|(path, text)| (std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()), text))
+        .map(|(path, text)| {
+            (
+                std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()),
+                text,
+            )
+        })
         .collect::<HashMap<_, _>>();
     let mut fingerprints = HashMap::new();
     for lowered in packages {
@@ -504,9 +509,8 @@ pub fn ensure_library(
             if !temporary_manifest.is_file() {
                 return Err(format!("no manifest was written for `{}`", path.display()));
             }
-            std::fs::rename(&temporary_manifest, &manifest).map_err(|error| {
-                format!("could not create `{}`: {error}", manifest.display())
-            })?;
+            std::fs::rename(&temporary_manifest, &manifest)
+                .map_err(|error| format!("could not create `{}`: {error}", manifest.display()))?;
             std::fs::rename(&temporary, &path)
                 .map_err(|error| format!("could not create `{}`: {error}", path.display()))
         });
@@ -1089,15 +1093,21 @@ mod tests {
                     }],
                 };
                 barrier.wait();
-                ensure_library(&placement, "closure-m", Fingerprint(9), "dylib", &mut |path| {
-                    // Stagger completion slightly so both threads race on rename.
-                    if id == 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    std::fs::write(path, b"dylib-bytes").map_err(|e| e.to_string())?;
-                    std::fs::write(path.with_extension("manifest"), b"manifest-bytes")
-                        .map_err(|e| e.to_string())
-                })
+                ensure_library(
+                    &placement,
+                    "closure-m",
+                    Fingerprint(9),
+                    "dylib",
+                    &mut |path| {
+                        // Stagger completion slightly so both threads race on rename.
+                        if id == 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        std::fs::write(path, b"dylib-bytes").map_err(|e| e.to_string())?;
+                        std::fs::write(path.with_extension("manifest"), b"manifest-bytes")
+                            .map_err(|e| e.to_string())
+                    },
+                )
                 .unwrap()
             }));
         }
@@ -1133,7 +1143,9 @@ mod tests {
                 });
             }
         });
-        let left = std::fs::read_dir(&placement.write[0].directory).unwrap().count();
+        let left = std::fs::read_dir(&placement.write[0].directory)
+            .unwrap()
+            .count();
         assert_eq!(left, 0, "the lock file is removed");
     }
 
@@ -1233,7 +1245,10 @@ mod tests {
         let dep_changed = fingerprints();
         assert_ne!(base[&PackageId(0)], dep_changed[&PackageId(0)]);
         assert_ne!(base[&PackageId(1)], dep_changed[&PackageId(1)]);
-        scratch.write("app/src/lib.sta", "use dep0.x\npub def main = () => x + 1\n");
+        scratch.write(
+            "app/src/lib.sta",
+            "use dep0.x\npub def main = () => x + 1\n",
+        );
         let app_changed = fingerprints();
         assert_eq!(dep_changed[&PackageId(0)], app_changed[&PackageId(0)]);
         assert_ne!(dep_changed[&PackageId(1)], app_changed[&PackageId(1)]);

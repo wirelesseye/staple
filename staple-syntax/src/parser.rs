@@ -712,13 +712,14 @@ impl Grammar {
             }
             let mod_token = self.expect(TokenKind::Mod, "expected `mod`").ok()?;
             let next = self.next_non_trivia(self.position);
-            let newline = self.source_text(
-                mod_token.span.end
-                    ..self
-                        .tokens
-                        .get(next)
-                        .map_or(mod_token.span.end, |token| token.span.start),
-            )
+            let newline = self
+                .source_text(
+                    mod_token.span.end
+                        ..self
+                            .tokens
+                            .get(next)
+                            .map_or(mod_token.span.end, |token| token.span.start),
+                )
                 .contains('\n');
             if !newline && self.peek() == Some(TokenKind::Identifier) {
                 return None;
@@ -787,12 +788,14 @@ impl Grammar {
         let item_start = self.position;
         if let Some((modifiers, visibility, expression)) = self.try_parse_macro_call_metadata()? {
             self.newline_terminates_expression = previous;
-            return Ok(Item::VisibilityMacroInvocation(Box::new(VisibilityMacroInvocation {
-                syntax: self.syntax(item_start),
-                modifiers,
-                visibility,
-                expression,
-            })));
+            return Ok(Item::VisibilityMacroInvocation(Box::new(
+                VisibilityMacroInvocation {
+                    syntax: self.syntax(item_start),
+                    modifiers,
+                    visibility,
+                    expression,
+                },
+            )));
         }
         let docs = self.leading_doc_comments(item_start);
         if !docs.is_empty() {
@@ -977,7 +980,10 @@ impl Grammar {
     /// With `leading_doc`, as when modifiers are read one after another from
     /// a stream, a doc comment before the next modifier is read first, as its
     /// own `doc` modifier. Otherwise it would be skipped as trivia and lost.
-    fn parse_modifier_or_doc(&mut self, leading_doc: bool) -> Result<ModifierInvocation, ParseError> {
+    fn parse_modifier_or_doc(
+        &mut self,
+        leading_doc: bool,
+    ) -> Result<ModifierInvocation, ParseError> {
         if leading_doc || self.peek().is_none() {
             let mut line_start = true;
             for index in self.position..self.tokens.len() {
@@ -1735,10 +1741,12 @@ impl Grammar {
             Some(TokenKind::Const) => self
                 .parse_binding(visibility, Some(start))
                 .map(|node| Item::Binding(Box::new(node))),
-            Some(TokenKind::Mod) => self.parse_submodule(visibility, start).map(|node| Item::Submodule(Box::new(node))),
-            Some(TokenKind::Companion) if visibility == Visibility::Private => {
-                self.parse_companion(start).map(|node| Item::Submodule(Box::new(node)))
-            }
+            Some(TokenKind::Mod) => self
+                .parse_submodule(visibility, start)
+                .map(|node| Item::Submodule(Box::new(node))),
+            Some(TokenKind::Companion) if visibility == Visibility::Private => self
+                .parse_companion(start)
+                .map(|node| Item::Submodule(Box::new(node))),
             Some(TokenKind::Companion) => Err(self.error("companion blocks cannot be public")),
             Some(TokenKind::Type) => self
                 .parse_type_declaration(visibility, start)
@@ -1833,7 +1841,9 @@ impl Grammar {
         self.expect(TokenKind::Let, "expected `let`")?;
         if self.at(TokenKind::Signal) {
             self.position = checkpoint;
-            return self.parse_binding(visibility, start).map(|node| Item::Binding(Box::new(node)));
+            return self
+                .parse_binding(visibility, start)
+                .map(|node| Item::Binding(Box::new(node)));
         }
         if self.at(TokenKind::Bang) {
             return Err(self.error("`let!` was removed; use `match`, or `Try.unwrap`/`Try.expect`"));
@@ -1867,7 +1877,8 @@ impl Grammar {
             return Err(self.error("`let ?` requires a destructuring pattern"));
         }
         self.position = checkpoint;
-        self.parse_binding(visibility, start).map(|node| Item::Binding(Box::new(node)))
+        self.parse_binding(visibility, start)
+            .map(|node| Item::Binding(Box::new(node)))
     }
 
     /// Parses a namespace, glob, selected, or renamed `use` declaration.
@@ -2947,7 +2958,8 @@ impl Grammar {
         // the bindings, the rest's into its new product. A whole `mut` would
         // ask for a subject that stays mutable, which a rest doesn't keep.
         if rest && mutable {
-            return Err(self.error("a product pattern with a rest element cannot be marked `mut` as a whole"));
+            return Err(self
+                .error("a product pattern with a rest element cannot be marked `mut` as a whole"));
         }
         if mutable && elements.iter().any(pattern_element_marks_mutable) {
             return Err(self.error(
@@ -4192,8 +4204,8 @@ impl Grammar {
                                 return Err(ParseError {
                                     offset: token.span.start,
                                     location: self.location(token.span.start),
-                                    message:
-                                        "a product index must be plain decimal digits".to_owned(),
+                                    message: "a product index must be plain decimal digits"
+                                        .to_owned(),
                                 });
                             }
                             Accessor::Index(token.text)
@@ -4228,7 +4240,9 @@ impl Grammar {
     /// Parses a primary expression without call, access, or binary operators.
     fn parse_atom(&mut self) -> Result<Expression, ParseError> {
         if let Some(path) = self.quote_expression_start() {
-            return self.parse_quote_expression(path).map(|node| Expression::Quote(Box::new(node)));
+            return self
+                .parse_quote_expression(path)
+                .map(|node| Expression::Quote(Box::new(node)));
         }
         if self.at(TokenKind::Resource) && self.is_resource_expression_start() {
             return self
@@ -4241,11 +4255,15 @@ impl Grammar {
                 .map(|value| Expression::With(Box::new(value)));
         }
         if self.is_coro_expression_start() {
-            return self.parse_coro_expression().map(|node| Expression::Coro(Box::new(node)));
+            return self
+                .parse_coro_expression()
+                .map(|node| Expression::Coro(Box::new(node)));
         }
         match self.peek() {
             Some(TokenKind::Match) => self.parse_match_expression().map(Expression::Match),
-            Some(TokenKind::Loop) => self.parse_loop_expression().map(|node| Expression::Loop(Box::new(node))),
+            Some(TokenKind::Loop) => self
+                .parse_loop_expression()
+                .map(|node| Expression::Loop(Box::new(node))),
             Some(TokenKind::Pub) => {
                 let start = self.position;
                 self.expect(TokenKind::Pub, "expected `pub`")?;
@@ -5239,7 +5257,9 @@ impl Grammar {
     fn location(&self, offset: usize) -> SourceLocation {
         // Re-parsed macro fragments carry tokens whose spans point into the
         // original file; never slice past this parser's source.
-        let offset = offset.saturating_sub(self.start.offset).min(self.source.len());
+        let offset = offset
+            .saturating_sub(self.start.offset)
+            .min(self.source.len());
         let line = self
             .line_starts
             .partition_point(|start| *start <= offset)

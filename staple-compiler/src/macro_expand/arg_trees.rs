@@ -10,12 +10,12 @@ use staple_syntax::{Expression, ModifierArgument, Syntax, TypeBodyKind, Visibili
 
 use super::compiled_call::{trimmed, with_docs, written};
 use super::{
-    DelimitedMetaContents, MacroArgument, MacroCallMetadata, MetaType, OpaqueModifier,
-    SyntaxValue, MatchedValue, candidate_ends, constructed_separator, delimiter_kind_matches,
+    DelimitedMetaContents, MacroArgument, MacroCallMetadata, MatchedValue, MetaType,
+    OpaqueModifier, SyntaxValue, candidate_ends, constructed_separator, delimiter_kind_matches,
     find_top_level_separator, leading_doc_modifiers, match_syntax_leaf, matching_close,
-    meta_argument_expression, parse_parameter_syntax, parse_pattern_argument, parse_type_argument,
-    skip_trivia, structural_syntax_value, syntax_slice, trim_trailing_trivia, type_category_matches,
-    valid_modifier_argument, meta_type_matches,
+    meta_argument_expression, meta_type_matches, parse_parameter_syntax, parse_pattern_argument,
+    parse_type_argument, skip_trivia, structural_syntax_value, syntax_slice, trim_trailing_trivia,
+    type_category_matches, valid_modifier_argument,
 };
 use crate::macro_runtime::args::ArgTree;
 
@@ -55,7 +55,10 @@ pub(super) fn argument_tree(
 
 /// A modifier's explicit argument: the whole parenthesized group, as for any
 /// `Parenthesized<X>` parameter, around its contents read as `expected`.
-pub(super) fn modifier_argument_tree(expected: &MetaType, argument: &ModifierArgument) -> Option<ArgTree> {
+pub(super) fn modifier_argument_tree(
+    expected: &MetaType,
+    argument: &ModifierArgument,
+) -> Option<ArgTree> {
     let ids = &mut 0;
     let contents = match expected {
         MetaType::Type | MetaType::ProductType | MetaType::UnstructuredType => {
@@ -65,14 +68,19 @@ pub(super) fn modifier_argument_tree(expected: &MetaType, argument: &ModifierArg
             node(ty.syntax())
         }
         MetaType::Pattern => {
-            let pattern = staple_syntax::parse_pattern_fragment(&argument.syntax, true, ids).ok()?;
+            let pattern =
+                staple_syntax::parse_pattern_fragment(&argument.syntax, true, ids).ok()?;
             node(pattern.syntax())
         }
         MetaType::Modifier => {
             let tokens = argument.syntax.tokens();
             let first = tokens.iter().position(|token| !token.kind.is_trivia())?;
             let last = tokens.iter().rposition(|token| !token.kind.is_trivia())?;
-            syntax_tree(expected, &syntax_slice(&argument.syntax, first + 1, last), ids)?
+            syntax_tree(
+                expected,
+                &syntax_slice(&argument.syntax, first + 1, last),
+                ids,
+            )?
         }
         MetaType::Delimited(_, DelimitedMetaContents::Separated { .. }) => {
             let ArgTree::Group(_, contents) = syntax_tree(expected, &argument.syntax, ids)? else {
@@ -91,7 +99,10 @@ pub(super) fn modifier_argument_tree(expected: &MetaType, argument: &ModifierArg
         }
         _ => return None,
     };
-    Some(ArgTree::Group(trimmed(&argument.syntax), Box::new(contents)))
+    Some(ArgTree::Group(
+        trimmed(&argument.syntax),
+        Box::new(contents),
+    ))
 }
 
 /// An argument written as an expression, read as the category `expected`.
@@ -104,9 +115,12 @@ fn expression_tree(expected: &MetaType, argument: &Expression, ids: &mut usize) 
         .then(|| visibility_tree(visibility.kind));
     }
     match expected {
-        MetaType::TypeParameter | MetaType::TypeParameters => syntax_tree(expected, argument.syntax(), ids),
+        MetaType::TypeParameter | MetaType::TypeParameters => {
+            syntax_tree(expected, argument.syntax(), ids)
+        }
         MetaType::Type | MetaType::ProductType | MetaType::UnstructuredType => {
-            let ty = parse_type_argument(argument, ids).filter(|ty| type_category_matches(expected, ty))?;
+            let ty = parse_type_argument(argument, ids)
+                .filter(|ty| type_category_matches(expected, ty))?;
             Some(node(ty.syntax()))
         }
         MetaType::Pattern => Some(node(parse_pattern_argument(argument, ids)?.syntax())),
@@ -120,7 +134,11 @@ fn expression_tree(expected: &MetaType, argument: &Expression, ids: &mut usize) 
 }
 
 /// Matches `syntax` against `expected` and returns its tree.
-pub(super) fn syntax_tree(expected: &MetaType, syntax: &Syntax, ids: &mut usize) -> Option<ArgTree> {
+pub(super) fn syntax_tree(
+    expected: &MetaType,
+    syntax: &Syntax,
+    ids: &mut usize,
+) -> Option<ArgTree> {
     let length = syntax.tokens().len();
     match expected {
         MetaType::SlottedProduct(elements) => {
@@ -145,7 +163,9 @@ pub(super) fn syntax_tree(expected: &MetaType, syntax: &Syntax, ids: &mut usize)
                 syntax_tree(element, syntax, ids)
             }
         }
-        MetaType::Sequence(element) => sequence_trees(syntax, 0, length, element, ids).map(ArgTree::List),
+        MetaType::Sequence(element) => {
+            sequence_trees(syntax, 0, length, element, ids).map(ArgTree::List)
+        }
         MetaType::TypeParameter | MetaType::TypeParameters => {
             let (value, consumed) = parse_parameter_syntax(expected, syntax, ids)?;
             if skip_trivia(syntax.tokens(), consumed, length) != length {
@@ -186,7 +206,10 @@ fn leaf_tree(value: SyntaxValue) -> Option<ArgTree> {
             items
                 .iter()
                 .map(|item| {
-                    ArgTree::Node(trimmed(&with_docs(item, super::syntax_ops::item_syntax(item).clone())))
+                    ArgTree::Node(trimmed(&with_docs(
+                        item,
+                        super::syntax_ops::item_syntax(item).clone(),
+                    )))
                 })
                 .collect(),
         ),
@@ -230,7 +253,10 @@ fn metadata_tree(metadata: &MacroCallMetadata) -> ArgTree {
             }))
         })
         .collect();
-    ArgTree::List(vec![ArgTree::List(modifiers), visibility_tree(metadata.visibility.kind)])
+    ArgTree::List(vec![
+        ArgTree::List(modifiers),
+        visibility_tree(metadata.visibility.kind),
+    ])
 }
 
 /// A type declaration's body, written out as it is spelled.
@@ -244,7 +270,11 @@ fn type_body_tree(body: &staple_syntax::TypeBody) -> ArgTree {
     ArgTree::Node(written(&match body.kind {
         TypeBodyKind::Alias => format!("= {}", underlying()),
         TypeBodyKind::Wrapper | TypeBodyKind::From => {
-            let keyword = if body.kind == TypeBodyKind::From { "from" } else { "wrap" };
+            let keyword = if body.kind == TypeBodyKind::From {
+                "from"
+            } else {
+                "wrap"
+            };
             let visibility = match visibility_text(body.representation.kind) {
                 "" => String::new(),
                 text => format!("{text} "),
@@ -319,20 +349,29 @@ fn separated_trees(
         } else {
             ArgTree::Absent
         };
-        Some(ArgTree::List(vec![ArgTree::List(elements), separator_tree.clone(), trailing]))
+        Some(ArgTree::List(vec![
+            ArgTree::List(elements),
+            separator_tree.clone(),
+            trailing,
+        ]))
     };
     if skip_trivia(parent.tokens(), cursor, end) == end {
         return list(Vec::new(), false);
     }
     let mut elements = Vec::new();
     loop {
-        let (tree, separator_at) = tree_before_separator(parent, cursor, end, element, separator, ids)?;
+        let (tree, separator_at) =
+            tree_before_separator(parent, cursor, end, element, separator, ids)?;
         elements.push(tree);
         let Some(separator_at) = separator_at else {
             return list(elements, false);
         };
         let separator_end = separator_at + 1;
-        syntax_tree(separator, &syntax_slice(parent, separator_at, separator_end), ids)?;
+        syntax_tree(
+            separator,
+            &syntax_slice(parent, separator_at, separator_end),
+            ids,
+        )?;
         cursor = if modifier_prefixed {
             separator_end
         } else {
@@ -357,7 +396,8 @@ fn tree_before_separator(
     let mut search = cursor;
     loop {
         let separator_at = find_top_level_separator(parent.tokens(), search, end, separator);
-        let element_end = trim_trailing_trivia(parent.tokens(), cursor, separator_at.unwrap_or(end));
+        let element_end =
+            trim_trailing_trivia(parent.tokens(), cursor, separator_at.unwrap_or(end));
         let checkpoint = *ids;
         if element_end > cursor {
             let fragment = syntax_slice(parent, cursor, element_end);
@@ -501,7 +541,10 @@ fn sequence_trees(
         if *expected == MetaType::Modifier
             && let Some((docs, doc_end)) = leading_doc_modifiers(parent, cursor, end)
         {
-            trees.extend(docs.iter().map(|doc| doc_tree(doc.doc.as_deref().unwrap_or_default())));
+            trees.extend(
+                docs.iter()
+                    .map(|doc| doc_tree(doc.doc.as_deref().unwrap_or_default())),
+            );
             cursor = doc_end;
             continue;
         }

@@ -249,9 +249,7 @@ fn check_entry_reachability(
         for dep in &instance.dependencies {
             next_instances.push(dep.instance);
         }
-        if constant
-            && !is_standard_library(view, standard_library, instance)
-        {
+        if constant && !is_standard_library(view, standard_library, instance) {
             for dep in &instance.dependencies {
                 let Some(query) = view
                     .instance(dep.instance)
@@ -271,11 +269,8 @@ fn check_entry_reachability(
                 }
             }
         }
-        let mut artifact_queue: VecDeque<ArtifactOrdinal> = instance
-            .artifacts
-            .iter()
-            .map(|dep| dep.artifact)
-            .collect();
+        let mut artifact_queue: VecDeque<ArtifactOrdinal> =
+            instance.artifacts.iter().map(|dep| dep.artifact).collect();
         let mut seen_artifacts = HashSet::new();
         while let Some(ordinal) = artifact_queue.pop_front() {
             if !seen_artifacts.insert(ordinal) {
@@ -327,7 +322,9 @@ fn instance_qualified_name(
     // An operator or a macro's own function is named `operator.<hex>`, after
     // the module path when it has one.
     let (module, operator) = match qualified.rfind("operator.") {
-        Some(at) if at == 0 || qualified[..at].ends_with('.') => (&qualified[..at], &qualified[at + 9..]),
+        Some(at) if at == 0 || qualified[..at].ends_with('.') => {
+            (&qualified[..at], &qualified[at + 9..])
+        }
         _ => return Some(qualified.to_owned()),
     };
     let Some(decoded) = decode_hex(operator) else {
@@ -424,9 +421,8 @@ mod tests {
             .into_iter()
             .find(|(package, _, _, _)| package.is_none())
             .expect("entry check program");
-        let (resolved, diagnostics) =
-            NameResolver::pre_expanded(check_program.next_syntax_id())
-                .resolve_program_recovering(check_program);
+        let (resolved, diagnostics) = NameResolver::pre_expanded(check_program.next_syntax_id())
+            .resolve_program_recovering(check_program);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let typed = TypeChecker::new()
             .check(resolved.expect("resolved"))

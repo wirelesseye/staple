@@ -58,5 +58,4 @@ impl MacroExpander {
         }?;
         Some(TraitKey(helper.module, helper.binding.name.clone()))
     }
-
 }

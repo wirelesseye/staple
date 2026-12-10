@@ -3761,7 +3761,9 @@ mod tests {
             .with_standard_library_root(stdlib_root)
             .load_source_at(&path, &source)
             .unwrap();
-        let resolved = crate::lsp::building_resolver().resolve_program(program).unwrap();
+        let resolved = crate::lsp::building_resolver()
+            .resolve_program(program)
+            .unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(&source).unwrap();
         let entries = entries(&module, &typed);
@@ -3800,7 +3802,9 @@ mod tests {
             .with_standard_library_root(stdlib_root)
             .load_source_at(&path, &source)
             .unwrap();
-        let resolved = crate::lsp::building_resolver().resolve_program(program).unwrap();
+        let resolved = crate::lsp::building_resolver()
+            .resolve_program(program)
+            .unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(&source).unwrap();
         let entries = entries(&module, &typed);
@@ -4482,7 +4486,9 @@ mod tests {
             .with_standard_library_root(stdlib)
             .load_source_at(&path, &source)
             .unwrap();
-        let resolved = crate::lsp::building_resolver().resolve_program(program).unwrap();
+        let resolved = crate::lsp::building_resolver()
+            .resolve_program(program)
+            .unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(&source).unwrap();
         let entries = entries(&module, &typed);
@@ -4534,7 +4540,9 @@ mod tests {
             .with_standard_library_root(stdlib)
             .load_source_at(&path, &source)
             .unwrap();
-        let resolved = crate::lsp::building_resolver().resolve_program(program).unwrap();
+        let resolved = crate::lsp::building_resolver()
+            .resolve_program(program)
+            .unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(&source).unwrap();
         let entries = entries(&module, &typed);
@@ -4692,10 +4700,7 @@ let result: String = Box.choose.<I32, String> (Box 1, "yes")
                 .filter(|entry| entry.range.start == start)
                 .map(|entry| entry.signature.as_str())
                 .collect::<Vec<_>>();
-            assert!(
-                signatures.contains(&expected),
-                "`{needle}`: {signatures:?}"
-            );
+            assert!(signatures.contains(&expected), "`{needle}`: {signatures:?}");
             assert!(
                 signatures
                     .iter()

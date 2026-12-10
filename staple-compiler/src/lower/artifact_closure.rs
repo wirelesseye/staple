@@ -2573,11 +2573,13 @@ mod tests {
             other => panic!("{function_name} should take a type parameter, got {other:?}"),
         };
         let map = HashMap::from([(parameter, value_type.clone())]);
-        let function_type =
-            match substitute_type(CheckedType::Function(Box::new(template.signature.clone())), &map) {
-                CheckedType::Function(function_type) => function_type,
-                other => panic!("expected a function signature, got {other:?}"),
-            };
+        let function_type = match substitute_type(
+            CheckedType::Function(Box::new(template.signature.clone())),
+            &map,
+        ) {
+            CheckedType::Function(function_type) => function_type,
+            other => panic!("expected a function signature, got {other:?}"),
+        };
         program
             .resolve_instance_request(&InstanceResolutionRequest {
                 function,

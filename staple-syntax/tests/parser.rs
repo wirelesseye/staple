@@ -441,7 +441,11 @@ fn lexes_number_literals_radixes_separators_and_suffixes() {
     }
 
     for source in [
-        "pair.0", "x.0.1", "1.field", "1._x", "pair.0\nx.0.1\n1.field\n1._x\n",
+        "pair.0",
+        "x.0.1",
+        "1.field",
+        "1._x",
+        "pair.0\nx.0.1\n1.field\n1._x\n",
     ] {
         let text = staple_syntax::lex(source)
             .iter()
@@ -2004,7 +2008,10 @@ fn a_not_operator_begins_an_argument_and_a_negation_does_not() {
         ("f !a.b c", "((f (!a.b)) c)"),
         ("f !(g x) y", "((f (!(g x))) y)"),
         ("f !x ?", "((f (!x))?)"),
-        ("check !flag \"flag is set\"", "((check (!flag)) \"flag is set\")"),
+        (
+            "check !flag \"flag is set\"",
+            "((check (!flag)) \"flag is set\")",
+        ),
         ("f -x", "(f - x)"),
         ("f !-x - y", "((f (!(-x))) - y)"),
         ("a != b", "(a != b)"),
@@ -2015,7 +2022,10 @@ fn a_not_operator_begins_an_argument_and_a_negation_does_not() {
     for (source, condition) in [
         ("if !ready { run () }", "(!ready)"),
         ("if !list.is_empty { run () }", "(!list.is_empty)"),
-        ("if !(List.is_empty items) { run () }", "(!(List.is_empty items))"),
+        (
+            "if !(List.is_empty items) { run () }",
+            "(!(List.is_empty items))",
+        ),
         ("while !done { run () }", "(!done)"),
     ] {
         let Expression::Call(body) = parsed_expression(source) else {
@@ -4910,10 +4920,16 @@ fn parses_moved_rest_patterns() {
 fn rejects_misplaced_rest_elements() {
     for (source, message) in [
         ("let (...tail) = value\n", "must follow another element"),
-        ("let (a, ...tail, b) = value\n", "must end a product pattern"),
+        (
+            "let (a, ...tail, b) = value\n",
+            "must end a product pattern",
+        ),
         ("let (a, ...(b, c)) = value\n", "must be a name or `_`"),
         ("let (a; b, ...tail) = value\n", "slot of its own"),
-        ("def f = mut (a, ...tail) => a\n", "cannot be marked `mut` as a whole"),
+        (
+            "def f = mut (a, ...tail) => a\n",
+            "cannot be marked `mut` as a whole",
+        ),
     ] {
         let error = parse(source).expect_err("a misplaced rest element should be rejected");
         assert!(

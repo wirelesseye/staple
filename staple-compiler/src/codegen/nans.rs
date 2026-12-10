@@ -35,7 +35,10 @@ impl<'program, 'context> Backend<'program, 'context> {
         }
     }
 
-    fn float_is_nan(&self, value: FloatValue<'context>) -> CodeGenerationResult<IntValue<'context>> {
+    fn float_is_nan(
+        &self,
+        value: FloatValue<'context>,
+    ) -> CodeGenerationResult<IntValue<'context>> {
         self.builder
             .build_float_compare(FloatPredicate::UNO, value, value, "nan.is")
             .map_err(compiler_diagnostic)
@@ -103,10 +106,8 @@ impl<'program, 'context> Backend<'program, 'context> {
         operands: &[FloatValue<'context>],
     ) -> CodeGenerationResult<FloatValue<'context>> {
         let (width, _, canonical) = Self::nan_layout(float);
-        let mut nan = self.float_from_nan_bits(
-            float,
-            self.nan_int_type(width).const_int(canonical, false),
-        )?;
+        let mut nan =
+            self.float_from_nan_bits(float, self.nan_int_type(width).const_int(canonical, false))?;
         for operand in operands.iter().rev() {
             let is_nan = self.float_is_nan(*operand)?;
             let quieted = self.quieted(float, *operand)?;
@@ -248,11 +249,20 @@ impl<'program, 'context> Backend<'program, 'context> {
             .map_err(compiler_diagnostic)?;
         let sign = self
             .builder
-            .build_right_shift(bits, wide.const_int(u64::from(from_width - 1), false), false, "nan.sign")
+            .build_right_shift(
+                bits,
+                wide.const_int(u64::from(from_width - 1), false),
+                false,
+                "nan.sign",
+            )
             .map_err(compiler_diagnostic)?;
         let sign = self
             .builder
-            .build_left_shift(sign, wide.const_int(u64::from(to_width - 1), false), "nan.sign.moved")
+            .build_left_shift(
+                sign,
+                wide.const_int(u64::from(to_width - 1), false),
+                "nan.sign.moved",
+            )
             .map_err(compiler_diagnostic)?;
         // The 22 payload bits below `F32`'s quiet bit line up with the top of
         // `F64`'s 51, 29 bits higher.

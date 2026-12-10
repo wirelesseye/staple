@@ -22,19 +22,19 @@ mod templates;
 mod traits;
 
 use syntax_ops::{
-    LeafKind, ParsedLeaf, append_syntax_tokens, fill_quote, is_structured_product_type, item_syntax,
-    matches_single_token, matching_angle_close, matching_close, parse_leaf, root_hygiene,
-    skip_trivia, syntax_slice,
+    LeafKind, ParsedLeaf, append_syntax_tokens, fill_quote, is_structured_product_type,
+    item_syntax, matches_single_token, matching_angle_close, matching_close, parse_leaf,
+    root_hygiene, skip_trivia, syntax_slice,
 };
 
 use crate::program::source_location_at;
 use crate::{FloatType, IntegerType, ModuleId, Program, ResolvedMacro};
-pub(crate) use parse::is_macro_runtime_intrinsic;
 use closure::{ClosureIndex, Lookup, MacroClosure};
 use hygiene::*;
 use matching::*;
 pub(crate) use matching::{DelimitedMetaContents, DelimiterKind, MetaType, format_meta_type};
 use parse::SyntaxIntrinsic;
+pub(crate) use parse::is_macro_runtime_intrinsic;
 use staple_syntax::{
     Accessor, BinaryOperator, Binding, BindingKind, BlockExpression, Diagnostic, Expression, Item,
     LogicalOperator, MacroDeclaration, ModifierArgument, ModifierInvocation, Pattern,
@@ -361,7 +361,9 @@ impl DelimitedSyntaxValue {
                 let items = values
                     .into_iter()
                     .map(|value| match value {
-                        MatchedValue::Syntax(value) => value.into_expression().map(Item::Expression),
+                        MatchedValue::Syntax(value) => {
+                            value.into_expression().map(Item::Expression)
+                        }
                         _ => None,
                     })
                     .collect::<Option<Vec<_>>>()?;
@@ -1520,8 +1522,8 @@ fn expand_program_with_backend(
         expander.check_unchecked_code();
     }
     let own_package = program.package_of(program.entry());
-    let mut check = check_mode
-        .map(|mode| expander.check_snapshot(mode, own_package, program.modules().len()));
+    let mut check =
+        check_mode.map(|mode| expander.check_snapshot(mode, own_package, program.modules().len()));
     if check.is_some() {
         // A check program keeps helper and macro bodies as code. Normal
         // expansion leaves them as written, because a macro's library expands
@@ -4148,7 +4150,9 @@ impl MacroExpander {
                 .and_then(|arguments| self.call_compiled(definition, arguments, &call_span))
         };
         let result = match compiled {
-            Some(value) => value.and_then(|value| self.modifier_items(module, definition, MatchedValue::Syntax(value))),
+            Some(value) => value.and_then(|value| {
+                self.modifier_items(module, definition, MatchedValue::Syntax(value))
+            }),
             None => self.invoke_modifier_inner(module, definition, trees, item, call_span),
         };
         self.running_macros.pop();
@@ -4315,11 +4319,7 @@ impl MacroExpander {
         self.expansion_stack.push(key.clone());
         self.active_calls.push((key.clone(), call_span.clone()));
         let diagnostic_start = self.diagnostics.len();
-        let result = self.invoke_macro(
-            &definition,
-            selected.arguments,
-            call_span.clone(),
-        );
+        let result = self.invoke_macro(&definition, selected.arguments, call_span.clone());
         let Some(result) = result else {
             self.expansion_stack.pop();
             self.active_calls.pop();
@@ -4757,11 +4757,7 @@ impl MacroExpander {
             self.expansion_stack.push(key.clone());
             self.active_calls.push((key.clone(), call_span.clone()));
             let diagnostic_start = self.diagnostics.len();
-            let expanded = self.invoke_macro(
-                &definition,
-                selected.arguments,
-                call_span.clone(),
-            );
+            let expanded = self.invoke_macro(&definition, selected.arguments, call_span.clone());
             let Some(result) = expanded else {
                 self.expansion_stack.pop();
                 self.active_calls.pop();
@@ -5237,15 +5233,23 @@ impl MacroExpander {
     /// of its source file. Spans of syntax a macro produced inside another
     /// macro's code carry only a byte range.
     fn locate_span(&mut self, span: &mut Span) {
-        let Span::User { source: Some(source), range, location: location @ None } = span else {
+        let Span::User {
+            source: Some(source),
+            range,
+            location: location @ None,
+        } = span
+        else {
             return;
         };
         let Some(file) = self.source_files.get_mut(source) else {
             return;
         };
-        let text = file
-            .text
-            .get_or_insert_with(|| file.tokens.iter().map(|token| token.text.as_str()).collect());
+        let text = file.text.get_or_insert_with(|| {
+            file.tokens
+                .iter()
+                .map(|token| token.text.as_str())
+                .collect()
+        });
         if range.start <= text.len() {
             *location = Some(source_location_at(text, range.start));
         }
@@ -5339,10 +5343,9 @@ impl MacroExpander {
         self.invocation_spans.push(call_span.clone());
         self.running_macros.push(definition.declaration.syntax.id);
         let compiled = match definition.kind {
-            MacroKind::User(_) if !definition.is_template => {
-                self.argument_trees(definition, &arguments)
-                    .and_then(|trees| self.call_compiled(definition, trees, &call_span))
-            }
+            MacroKind::User(_) if !definition.is_template => self
+                .argument_trees(definition, &arguments)
+                .and_then(|trees| self.call_compiled(definition, trees, &call_span)),
             _ => None,
         };
         let result = match compiled {
@@ -5552,17 +5555,28 @@ impl MacroExpander {
     /// `file:line:column` for the start of `span`, as a compiled `panic` names
     /// the place it was called from.
     fn source_position_text(&mut self, span: &Span) -> Option<String> {
-        let Span::User { source: Some(source), range, location } = span else {
+        let Span::User {
+            source: Some(source),
+            range,
+            location,
+        } = span
+        else {
             return None;
         };
         let file = self.source_files.get_mut(source)?;
         let location = location.unwrap_or_else(|| {
-            let text = file
-                .text
-                .get_or_insert_with(|| file.tokens.iter().map(|token| token.text.as_str()).collect());
+            let text = file.text.get_or_insert_with(|| {
+                file.tokens
+                    .iter()
+                    .map(|token| token.text.as_str())
+                    .collect()
+            });
             source_location_at(text, range.start)
         });
-        Some(format!("{}:{}:{}", file.panic_path, location.line, location.column))
+        Some(format!(
+            "{}:{}:{}",
+            file.panic_path, location.line, location.column
+        ))
     }
 
     /// Resolves the `quote` or `parse_quote` macro a quotation names, and
@@ -5921,7 +5935,8 @@ pub(crate) const NO_PARSE_QUOTE_CONTEXT: &str = "`parse_quote` requires a contex
 
 /// The diagnostic for a `Parse.parse` or `Parse.parse_all` with no target type.
 /// The type checker reports the same text for compiled macro code.
-pub(crate) const NO_PARSE_TARGET: &str = "`Parse.parse` requires a contextual `Result<T, ParseError>` type or an explicit type argument";
+pub(crate) const NO_PARSE_TARGET: &str =
+    "`Parse.parse` requires a contextual `Result<T, ParseError>` type or an explicit type argument";
 
 /// Reads a macro annotation's parameter list and result. Multiple
 /// parameters are written juxtaposed (`(A; B) -> C`), a single
@@ -6664,7 +6679,10 @@ fn parse_parameter_syntax(
         ParsedLeaf::TypeParameters(parameters) => parameters.syntax,
         _ => return None,
     };
-    Some((MatchedValue::Syntax(SyntaxValue::Parameters { syntax }), consumed))
+    Some((
+        MatchedValue::Syntax(SyntaxValue::Parameters { syntax }),
+        consumed,
+    ))
 }
 
 fn modifier_target_supported(item: &Item) -> bool {

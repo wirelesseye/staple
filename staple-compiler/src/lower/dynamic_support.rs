@@ -956,8 +956,9 @@ impl SupportWalker<'_> {
                     // ABI without breaking aliasing.
                     self.reject(RejectionReason::FunctionBehindReference);
                 }
-                let dynamic_shape =
-                    contains_type_parameter(&CheckedType::Function(Box::new(callable.function_type.clone())));
+                let dynamic_shape = contains_type_parameter(&CheckedType::Function(Box::new(
+                    callable.function_type.clone(),
+                )));
                 let dynamic_target = matches!(
                     callable.target,
                     LoweredCallableTarget::DirectFunction { .. }
@@ -1205,9 +1206,9 @@ impl SupportWalker<'_> {
                     if generic {
                         self.dependencies.insert(*function);
                         self.callee_bounds_supplied(*function, &call.substitutions, &[]);
-                    } else if contains_type_parameter(&CheckedType::Function(
-                        Box::new(call.function_type.clone()),
-                    )) {
+                    } else if contains_type_parameter(&CheckedType::Function(Box::new(
+                        call.function_type.clone(),
+                    ))) {
                         self.reject(RejectionReason::ParameterDependentNonGeneric);
                     }
                     // Substitutions for unused parameters do not change the

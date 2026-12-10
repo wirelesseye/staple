@@ -146,7 +146,10 @@ fn mentions_name(source: &str, name: &str) -> bool {
     source.match_indices(name).any(|(start, _)| {
         let word = |character: char| character.is_alphanumeric() || character == '_';
         !source[..start].chars().next_back().is_some_and(word)
-            && !source[start + name.len()..].chars().next().is_some_and(word)
+            && !source[start + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(word)
     })
 }
 
@@ -1403,13 +1406,15 @@ fn coro_and_await_are_rejected_in_compile_time_evaluation() {
     // The initializer is type-checked as code, so this is the type checker's
     // error, and the import keeps `coro` itself valid.
     assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("`await` is only allowed directly inside a `coro` body")),
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("`await` is only allowed directly inside a `coro` body")),
         "unexpected diagnostics: {diagnostics:?}",
     );
     assert!(
-        !diagnostics.iter().any(|diagnostic| diagnostic.message.contains("requires `use std.coroutine`")),
+        !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("requires `use std.coroutine`")),
         "unexpected diagnostics: {diagnostics:?}",
     );
 }
@@ -6065,7 +6070,9 @@ fn validates_the_standard_library_string_representation() {
     ] {
         let diagnostics = string_contract_diagnostics(declaration);
         assert!(
-            diagnostics.iter().any(|message| message.ends_with(expected)),
+            diagnostics
+                .iter()
+                .any(|message| message.ends_with(expected)),
             "missing `{expected}` in {diagnostics:?}",
         );
     }
@@ -8500,7 +8507,9 @@ fn syntax_node_quotation_requires_one_shortest_structural_node() {
         .expect_err_diagnostics("two shortest nodes must not satisfy SyntaxNode");
     assert!(
         diagnostics.iter().any(|diagnostic| {
-            diagnostic.message.starts_with("macro `invalid` panicked: unexpected syntax")
+            diagnostic
+                .message
+                .starts_with("macro `invalid` panicked: unexpected syntax")
         }),
         "{diagnostics:#?}"
     );
@@ -9878,7 +9887,10 @@ fn panic_called_during_macro_expansion_reports_a_clean_diagnostic() {
         diagnostics[0].message,
         "macro `always_fail` panicked: internal error at <stdin>.sta:3:40",
     );
-    assert_eq!(diagnostics[1].message, "while expanding macro `always_fail`");
+    assert_eq!(
+        diagnostics[1].message,
+        "while expanding macro `always_fail`"
+    );
     // The span's start includes the newline that ends the previous line
     // (an existing quirk of how top-level statement spans are computed,
     // unrelated to this fix); what matters here is that it lands on the
@@ -13547,7 +13559,11 @@ fn folds_euclidean_float_remainders_inside_their_range() {
             })
             .unwrap_or_else(|| panic!("binding `{name}` should exist"))
     };
-    for (name, expected) in [("tiny", "0.0f64"), ("quotient", "-4.0f64"), ("remainder", "1.0f64")] {
+    for (name, expected) in [
+        ("tiny", "0.0f64"),
+        ("quotient", "-4.0f64"),
+        ("remainder", "1.0f64"),
+    ] {
         assert_eq!(folded_text(&value(name)), expected, "{name}");
     }
 }
@@ -13650,9 +13666,18 @@ fn folds_const_float_initializers_with_ieee_non_finite_results() {
             .unwrap_or_else(|| panic!("binding `{name}` should exist"))
     };
     // An infinity and a NaN are their exact bits.
-    assert_eq!(folded_text(&value("infinity")), "F64.from_bits (9218868437227405312u64)");
-    assert_eq!(folded_text(&value("nan")), "F64.from_bits (9221120237041090560u64)");
-    assert_eq!(folded_text(&value("negative_infinity")), "F64.from_bits (18442240474082181120u64)");
+    assert_eq!(
+        folded_text(&value("infinity")),
+        "F64.from_bits (9218868437227405312u64)"
+    );
+    assert_eq!(
+        folded_text(&value("nan")),
+        "F64.from_bits (9221120237041090560u64)"
+    );
+    assert_eq!(
+        folded_text(&value("negative_infinity")),
+        "F64.from_bits (18442240474082181120u64)"
+    );
 }
 
 #[test]
@@ -13861,8 +13886,14 @@ fn a_block_level_constant_cannot_name_a_local() {
     assert_eq!(
         found,
         vec![
-            ("a `const` initializer cannot use the local binding `n`", Some((3, 20))),
-            ("a `const` initializer cannot use the local binding `b`", Some((4, 20))),
+            (
+                "a `const` initializer cannot use the local binding `n`",
+                Some((3, 20))
+            ),
+            (
+                "a `const` initializer cannot use the local binding `b`",
+                Some((4, 20))
+            ),
         ]
     );
 }
@@ -14603,7 +14634,9 @@ fn recursive_constructor_modifier_is_package_visible_in_stdlib() {
     let program = ProgramLoader::new()
         .with_standard_library_root(root.join("stdlib"))
         .load_source(
-            &with_syntax_imports("macro @recursive_constructor: move Item -> Item = move item => item\n"),
+            &with_syntax_imports(
+                "macro @recursive_constructor: move Item -> Item = move item => item\n",
+            ),
             root,
         )
         .expect("source should load");
@@ -15138,7 +15171,9 @@ fn a_macro_with_a_static_error_does_not_run() {
         "{messages:?}"
     );
     assert!(
-        !messages.iter().any(|message| message.contains("ran the body")),
+        !messages
+            .iter()
+            .any(|message| message.contains("ran the body")),
         "{messages:?}"
     );
 }
@@ -15157,7 +15192,9 @@ fn a_macro_that_shares_a_rejected_helper_does_not_run() {
         "let b: I32 = second 2\n",
     ));
     assert!(
-        !messages.iter().any(|message| message.contains("ran the body")),
+        !messages
+            .iter()
+            .any(|message| message.contains("ran the body")),
         "{messages:?}"
     );
 }
@@ -15179,7 +15216,9 @@ fn an_invalid_parse_impl_is_reported() {
     // The macro's closure doesn't reach the implementation, so it runs, and
     // the implementation is checked as the package's unchecked code.
     assert!(
-        messages.iter().any(|message| message.contains("expected `I32`, found `String`")),
+        messages
+            .iter()
+            .any(|message| message.contains("expected `I32`, found `String`")),
         "{messages:?}"
     );
 }
@@ -15193,7 +15232,9 @@ fn an_unused_macro_with_a_bad_macro_call_is_reported() {
         "let a: I32 = 1\n",
     ));
     assert!(
-        messages.iter().any(|message| message.contains("macro `takes`")),
+        messages
+            .iter()
+            .any(|message| message.contains("macro `takes`")),
         "{messages:?}"
     );
 }
@@ -15220,7 +15261,9 @@ fn an_unused_macro_has_its_macro_calls_expanded_before_the_check() {
         "}\n",
     ));
     assert!(
-        messages.iter().any(|message| message.contains("expected `I32`, found `String`")),
+        messages
+            .iter()
+            .any(|message| message.contains("expected `I32`, found `String`")),
         "{messages:?}"
     );
 }
@@ -15234,11 +15277,15 @@ fn a_call_that_fails_to_expand_is_reported_once() {
         "let a: I32 = bad 1\n",
     ));
     assert!(
-        messages.iter().any(|message| message.contains("requires 2 arguments")),
+        messages
+            .iter()
+            .any(|message| message.contains("requires 2 arguments")),
         "{messages:?}"
     );
     assert!(
-        !messages.iter().any(|message| message.contains("had not been expanded")),
+        !messages
+            .iter()
+            .any(|message| message.contains("had not been expanded")),
         "{messages:?}"
     );
 }
@@ -15624,14 +15671,20 @@ fn intrinsic_registration_checks_names_and_loaded_modules() {
         (
             "std/process.sta",
             &[
-                ("extern \"staple-intrinsic\" {\n    __trap: () -> Never\n}\n", ""),
+                (
+                    "extern \"staple-intrinsic\" {\n    __trap: () -> Never\n}\n",
+                    "",
+                ),
                 ("Never :: __trap ()", "Never :: trap ()"),
             ][..],
             "standard library `std.process` does not declare intrinsic `__trap`",
         ),
         (
             "std/coroutine.sta",
-            &[("    spawn: <T, effect E> Coroutine{E}<T> ->{Tasks, E} Task<T>", "")][..],
+            &[(
+                "    spawn: <T, effect E> Coroutine{E}<T> ->{Tasks, E} Task<T>",
+                "",
+            )][..],
             "standard library `std.coroutine` does not declare intrinsic `spawn`",
         ),
     ] {
@@ -19909,8 +19962,10 @@ fn duplicate_user_parse_impls_are_reported() {
     );
     let diagnostics = resolve_result(&source).expect_err_diagnostics("duplicate impls");
     assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic.message
-            == "duplicate trait implementation for these arguments"),
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message
+                == "duplicate trait implementation for these arguments"),
         "{diagnostics:#?}"
     );
 }
@@ -20066,9 +20121,9 @@ fn parse_impl_members_are_checked_against_the_trait() {
     );
     let diagnostics = resolve_result(&immutable).expect_err_diagnostics("a copied stream");
     assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic.message.contains(
-            "the trait method declares mut ParseStream"
-        )),
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("the trait method declares mut ParseStream")),
         "{diagnostics:#?}"
     );
 }
@@ -20655,9 +20710,9 @@ fn compile_time_infinite_loop_exhausts_budget() {
     )
     .expect_err_diagnostics("infinite compile-time loop");
     assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.message.starts_with("macro `forever` did not finish within")),
+        diagnostics.iter().any(|d| d
+            .message
+            .starts_with("macro `forever` did not finish within")),
         "{diagnostics:?}"
     );
 }
@@ -20816,12 +20871,11 @@ fn compile_time_trait_dispatch_reports_missing_impls_and_defaults_literals() {
         "#
         )
     };
-    let diagnostics =
-        resolve_result(&program("")).expect_err_diagnostics("invalid trait dispatch");
+    let diagnostics = resolve_result(&program("")).expect_err_diagnostics("invalid trait dispatch");
     assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.message.contains("no trait implementation or matching bound is available")),
+        diagnostics.iter().any(|d| d
+            .message
+            .contains("no trait implementation or matching bound is available")),
         "{diagnostics:?}"
     );
     // With an implementation for two integer types, the literal defaults to
@@ -20834,7 +20888,10 @@ fn compile_time_trait_dispatch_reports_missing_impls_and_defaults_literals() {
 #[test]
 fn compile_time_collect_rejects_runtime_targets_and_unbound_targets() {
     for (collection, expected) in [
-        ("xs |> collect.<List<Ident>, _>", "no compatible local function"),
+        (
+            "xs |> collect.<List<Ident>, _>",
+            "no compatible local function",
+        ),
         ("xs |> collect", "requires a concrete expected type"),
     ] {
         let diagnostics = resolve_result(&format!(
@@ -20983,9 +21040,9 @@ fn compile_time_trait_receiver_and_result_must_agree() {
     )
     .expect_err_diagnostics("receiver and result must agree");
     assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.message.contains("could not infer all trait method arguments")),
+        diagnostics.iter().any(|d| d
+            .message
+            .contains("could not infer all trait method arguments")),
         "{diagnostics:?}"
     );
 }
@@ -21383,16 +21440,29 @@ fn a_macro_parameter_needs_a_type_from_the_annotation_or_the_parameter() {
         "macro pair: (Expr; Expr) -> Expr = (left; right) => Clone.clone left\n",
         "macro pair = (move left: Expr; right: Expr) => left\n",
     ] {
-        assert_eq!(expansion_messages(accepted), Vec::<String>::new(), "{accepted}");
+        assert_eq!(
+            expansion_messages(accepted),
+            Vec::<String>::new(),
+            "{accepted}"
+        );
     }
     let messages = expansion_messages("macro identity = expr => expr\n");
     assert_eq!(messages.len(), 1, "{messages:?}");
-    assert!(messages[0].contains("parameter `expr` of macro `identity` has no type"), "{messages:?}");
+    assert!(
+        messages[0].contains("parameter `expr` of macro `identity` has no type"),
+        "{messages:?}"
+    );
     assert!(messages[0].contains("annotate the macro"), "{messages:?}");
-    assert!(messages[0].contains("give the parameter a type"), "{messages:?}");
+    assert!(
+        messages[0].contains("give the parameter a type"),
+        "{messages:?}"
+    );
     let messages = expansion_messages("macro mixed = (typed: Expr; untyped) => typed\n");
     assert_eq!(messages.len(), 1, "{messages:?}");
-    assert!(messages[0].contains("parameter `untyped` of macro `mixed` has no type"), "{messages:?}");
+    assert!(
+        messages[0].contains("parameter `untyped` of macro `mixed` has no type"),
+        "{messages:?}"
+    );
 }
 
 #[test]
@@ -21402,7 +21472,11 @@ fn an_unannotated_macro_keeps_the_result_its_body_has() {
         "macro identity = move expr: Expr => expr\n",
         "let value: I32 = identity 1\n",
     );
-    assert_eq!(expansion_messages(accepted), Vec::<String>::new(), "{accepted}");
+    assert_eq!(
+        expansion_messages(accepted),
+        Vec::<String>::new(),
+        "{accepted}"
+    );
 }
 
 #[test]
@@ -21633,7 +21707,7 @@ fn a_macro_calling_other_macros_through_helpers_is_ready_in_stage_order() {
 fn another_splice_trait_gets_no_borrow_exception() {
     let diagnostics = TypeChecker::new()
         .check(resolve(
-        r#"
+            r#"
 pub trait Splice T {
     splice: move T -> I32
 }
@@ -21644,8 +21718,8 @@ impl Splice Token {
 }
 def twice: move Token -> I32 = move value => Splice.splice value + Splice.splice value
 "#,
-    ))
-    .expect_err_diagnostics("a user `Splice` method moves its argument");
+        ))
+        .expect_err_diagnostics("a user `Splice` method moves its argument");
     assert!(
         diagnostics
             .iter()
@@ -21773,7 +21847,8 @@ fn plain_splices_construct_comma_products_and_type_parameters() {
         let s: Single<I32> = Single 1
     "#,
     );
-    let diagnostics = resolve_result(r#"
+    let diagnostics = resolve_result(
+        r#"
         macro invalid: Expr -> Expr = _: Expr => {
             let elements: Sequence<Expr> = Sequence ()
             let value = Parenthesized (Separated (
@@ -21784,7 +21859,9 @@ fn plain_splices_construct_comma_products_and_type_parameters() {
             parse_quote { $value }
         }
         invalid ()
-    "#).expect_err_diagnostics("an empty list with a trailing comma writes invalid `(,)` syntax");
+    "#,
+    )
+    .expect_err_diagnostics("an empty list with a trailing comma writes invalid `(,)` syntax");
     assert!(
         diagnostics.iter().any(|d| {
             d.message
@@ -21850,9 +21927,8 @@ fn plain_splices_report_unsupported_positions() {
         let diagnostics =
             resolve_result(&source).expect_err_diagnostics("bare list splice should fail");
         // An empty list splices to nothing, which isn't a type or pattern.
-        let expected = format!(
-            "macro `bad` panicked: expected {result}: expected {position} at end of input"
-        );
+        let expected =
+            format!("macro `bad` panicked: expected {result}: expected {position} at end of input");
         assert!(
             diagnostics.iter().any(|d| d.message == expected),
             "{diagnostics:?}"
@@ -21890,9 +21966,9 @@ fn plain_splices_report_unsupported_positions() {
     )
     .expect_err_diagnostics("a sequence must contain items");
     assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.message.contains("no trait implementation or matching bound")),
+        diagnostics.iter().any(|d| d
+            .message
+            .contains("no trait implementation or matching bound")),
         "{diagnostics:?}"
     );
 }

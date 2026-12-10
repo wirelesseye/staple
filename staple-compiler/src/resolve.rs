@@ -152,9 +152,7 @@ impl FloatType {
     }
 
     /// The float type named by a literal suffix, if it is a float suffix.
-    pub fn from_number_suffix(
-        suffix: staple_syntax::number_literal::NumberSuffix,
-    ) -> Option<Self> {
+    pub fn from_number_suffix(suffix: staple_syntax::number_literal::NumberSuffix) -> Option<Self> {
         use staple_syntax::number_literal::NumberSuffix;
         match suffix {
             NumberSuffix::F32 => Some(Self::F32),
@@ -256,9 +254,7 @@ impl IntegerType {
     }
 
     /// The integer type named by a literal suffix, if it is an integer suffix.
-    pub fn from_number_suffix(
-        suffix: staple_syntax::number_literal::NumberSuffix,
-    ) -> Option<Self> {
+    pub fn from_number_suffix(suffix: staple_syntax::number_literal::NumberSuffix) -> Option<Self> {
         use staple_syntax::number_literal::NumberSuffix;
         match suffix {
             NumberSuffix::I8 => Some(Self::I8),
@@ -482,10 +478,7 @@ pub(crate) fn integer_companion_intrinsics(
                 direction: Rotate::Right,
             },
         ),
-        (
-            "cast_sign",
-            IntrinsicFunction::IntegerSignCast { integer },
-        ),
+        ("cast_sign", IntrinsicFunction::IntegerSignCast { integer }),
     ]
 }
 
@@ -578,7 +571,9 @@ pub enum IntrinsicFunction {
     },
     /// Reinterpret the bits as the other signedness at the same width
     /// (`cast_signed` on unsigned types, `cast_unsigned` on signed ones).
-    IntegerSignCast { integer: IntegerType },
+    IntegerSignCast {
+        integer: IntegerType,
+    },
     /// A rotation whose `U32` count is reduced modulo the integer's width.
     IntegerRotate {
         integer: IntegerType,
@@ -1997,9 +1992,7 @@ impl NameResolver {
         let backend = crate::macro_expand::compiled_call::take_backend();
         // With no backend installed, one is started for this resolution
         // alone. A program whose macros are expanded needs none.
-        let own_backend = if backend.is_none()
-            && self.pre_expanded.is_none()
-        {
+        let own_backend = if backend.is_none() && self.pre_expanded.is_none() {
             let config = match self.macro_build.clone() {
                 Some(config) => Ok(config),
                 None => crate::macro_build::MacroBuildConfig::for_embedding(),
@@ -2371,9 +2364,11 @@ impl NameResolver {
                     source: Some(source),
                     range,
                     ..
-                } => macro_analysis
-                    .checked_binding_types
-                    .get(&(source.to_string(), range.start, range.end)),
+                } => macro_analysis.checked_binding_types.get(&(
+                    source.to_string(),
+                    range.start,
+                    range.end,
+                )),
                 _ => None,
             };
             if let Some(inferred) = checked {
@@ -2844,7 +2839,10 @@ impl NameResolver {
             // `std.number`'s operator implementations check for overflow
             // with these while a constant is computed.
             for (suffix, intrinsic) in integer_companion_intrinsics(integer).into_iter().take(3) {
-                expected.push((format!("__{}_{}", integer.intrinsic_name(), suffix), intrinsic));
+                expected.push((
+                    format!("__{}_{}", integer.intrinsic_name(), suffix),
+                    intrinsic,
+                ));
             }
             for (suffix, operation) in [
                 ("add", IntegerBinaryOperation::Add),
@@ -2980,7 +2978,11 @@ impl NameResolver {
                 IntrinsicFunction::SyntaxIdentSpelling,
             ),
             // The same reading of a string literal type, for element labels.
-            ("std.string", "__label_text", IntrinsicFunction::SyntaxIdentSpelling),
+            (
+                "std.string",
+                "__label_text",
+                IntrinsicFunction::SyntaxIdentSpelling,
+            ),
             (
                 "std.syntax",
                 "__ident_spelling_value",
@@ -2997,7 +2999,11 @@ impl NameResolver {
                 IntrinsicFunction::GcFinalizeWith,
             ),
             ("std.process", "__trap", IntrinsicFunction::Trap),
-            ("std.number", "__overflow_checks", IntrinsicFunction::OverflowChecks),
+            (
+                "std.number",
+                "__overflow_checks",
+                IntrinsicFunction::OverflowChecks,
+            ),
             ("std.alloc", "__checked_mul", IntrinsicFunction::CheckedMul),
             (
                 "std.alloc",
@@ -5988,7 +5994,10 @@ impl NameResolver {
                 scope.insert(binding.name.clone(), symbol);
             }
             Pattern::At(at) => {
-                self.declare_quoted_pattern(&Pattern::Binding(Box::new(at.binding.as_ref().clone())), scope);
+                self.declare_quoted_pattern(
+                    &Pattern::Binding(Box::new(at.binding.as_ref().clone())),
+                    scope,
+                );
                 self.declare_quoted_pattern(&at.pattern, scope);
             }
             Pattern::Product(product) => {
@@ -6534,8 +6543,10 @@ impl NameResolver {
             Expression::Function(function) => {
                 // A curried stage of a `let`-bound function inherits the
                 // outer stage's leave to omit markers.
-                let markers_from_annotation = std::mem::take(&mut self.curried_markers_from_annotation)
-                    || suggested_function.is_some_and(|(_, syntax)| self.let_bindings.contains(&syntax));
+                let markers_from_annotation =
+                    std::mem::take(&mut self.curried_markers_from_annotation)
+                        || suggested_function
+                            .is_some_and(|(_, syntax)| self.let_bindings.contains(&syntax));
                 self.push_type_parameter_scope();
                 if let Some(generics) = &function.generics {
                     self.resolve_value_generics(generics, true);
@@ -8511,22 +8522,9 @@ fn compile_time_builtin_signature(name: &str) -> Option<&str> {
         ),
         "UnstructuredModifier" => Some("UnstructuredModifier"),
         "ModifiedItem" => Some("(modifiers: Sequence<Modifier>, item: Item) -> ModifiedItem"),
-        "Syntax"
-        | "SyntaxNode"
-        | "Expr"
-        | "UnstructuredExpr"
-        | "Type"
-        | "UnstructuredType"
-        | "Pattern"
-        | "Item"
-        | "TypeBody"
-        | "UnstructuredItem"
-        | "Modifier"
-        | "Visibility"
-        | "MacroCallMetadata"
-        | "Comma"
-        | "Equals"
-        | "FatArrow" => Some(name),
+        "Syntax" | "SyntaxNode" | "Expr" | "UnstructuredExpr" | "Type" | "UnstructuredType"
+        | "Pattern" | "Item" | "TypeBody" | "UnstructuredItem" | "Modifier" | "Visibility"
+        | "MacroCallMetadata" | "Comma" | "Equals" | "FatArrow" => Some(name),
         _ => None,
     }
 }

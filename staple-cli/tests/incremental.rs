@@ -241,7 +241,11 @@ fn building_the_stdlib_installs_its_objects_and_later_builds_use_them() {
     let installed_names = names(&installed);
     // The objects, and the library of the standard library's macros.
     assert_eq!(installed_names.len(), 3, "{installed_names:?}");
-    assert!(installed_names.iter().any(|name| name.starts_with("std-macro-")));
+    assert!(
+        installed_names
+            .iter()
+            .any(|name| name.starts_with("std-macro-"))
+    );
     assert!(
         installed_names
             .iter()
@@ -314,7 +318,10 @@ fn library_builds_cache_their_own_and_their_dependencies_objects() {
     tick();
     let before = (built(objects(&leaf_target)), built(objects(&util_target)));
     succeeded(&staple(&scratch, &stdlib, &util, &["build"]));
-    assert_eq!((built(objects(&leaf_target)), built(objects(&util_target))), before);
+    assert_eq!(
+        (built(objects(&leaf_target)), built(objects(&util_target))),
+        before
+    );
 
     // Editing the dependency rebuilds it and its dependent, not the runtime.
     scratch.write(
@@ -367,7 +374,10 @@ fn the_install_script_prebuilds_the_stdlib_and_replaces_stale_objects() {
     // The standard library's object, the runtime's, and the standard
     // library's macro-mode object, prebuilt with its macro library.
     assert_eq!(installed.len(), 3, "{installed:?}");
-    assert!(installed.iter().any(|name| name.starts_with("std-macro-")), "{installed:?}");
+    assert!(
+        installed.iter().any(|name| name.starts_with("std-macro-")),
+        "{installed:?}"
+    );
 
     succeeded(&install());
     assert_eq!(names(&objects(&destination.join("target"))), installed);
@@ -392,14 +402,17 @@ fn floating_point_math_links_without_explicit_libraries() {
     let scratch = Scratch::new("math-linking");
     let stdlib = repo_root().join("stdlib");
     scratch.write("staple.kdl", "package \"math_linking\"\n");
-    scratch.write("src/main.sta", r#"
+    scratch.write(
+        "src/main.sta",
+        r#"
 use std.io.println
 use std.process.panic
 let value: F64 = 2.75
 if ((F64.floor value) != 2.0) { panic "floor" }
 if ((F64.ln value) <= 0.0) { panic "ln" }
 println "math ok"
-"#);
+"#,
+    );
     for arguments in [
         vec!["run"],
         vec!["run"], // Reuse the cached standard-library object.

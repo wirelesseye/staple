@@ -65,7 +65,6 @@ impl SyntaxIntrinsic {
             .find(|(candidate, _)| *candidate == suffix)
             .map(|(_, intrinsic)| Self::Integer(intrinsic))
     }
-
 }
 
 impl MacroExpander {
@@ -122,7 +121,9 @@ impl MacroExpander {
                 _ => {}
             }
         }
-        self.closure.shared.extend(self.syntax_library_items.iter().copied());
+        self.closure
+            .shared
+            .extend(self.syntax_library_items.iter().copied());
     }
 
     /// Whether `item` of `module` is one of `std.syntax`'s items that only
@@ -185,12 +186,16 @@ impl MacroExpander {
                     .type_parameters
                     .iter()
                     .flat_map(|parameter| parameter.names())
-                    .chain(declaration.associated_types.iter().map(|associated| associated.name.as_str()))
+                    .chain(
+                        declaration
+                            .associated_types
+                            .iter()
+                            .map(|associated| associated.name.as_str()),
+                    )
                     .collect();
-                declaration
-                    .members
-                    .iter()
-                    .any(|member| super::type_contains_unshadowed_syntax(&member.annotation, &declared))
+                declaration.members.iter().any(|member| {
+                    super::type_contains_unshadowed_syntax(&member.annotation, &declared)
+                })
             })
     }
 
@@ -236,21 +241,15 @@ impl MacroExpander {
             None
         }
     }
-
 }
 
-impl MacroExpander {
+impl MacroExpander {}
 
-}
-
-impl MacroExpander {
-
-}
+impl MacroExpander {}
 
 // Compile-time floats fold on the host, whose hardware decides the sign and
 // payload of a NaN that arithmetic produces (x86-64 sets the sign bit, ARM64
 // does not), and Rust leaves NaN casts unspecified. Folding fixes both, so a
 // constant has the same bits whichever machine compiles it.
 
-impl MacroExpander {
-}
+impl MacroExpander {}

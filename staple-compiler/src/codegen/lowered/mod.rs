@@ -511,16 +511,13 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 // cast it to their instantiated signature until the real host
                 // implementation replaces it.
                 if matches!(symbol.value_type, CheckedType::Forall(_)) {
-                    let function_type = self
-                        .backend
-                        .context
-                        .void_type()
-                        .fn_type(&[], false);
+                    let function_type = self.backend.context.void_type().fn_type(&[], false);
                     let name = symbol.name.clone();
-                    let function = self
-                        .backend
-                        .llvm_module
-                        .add_function(&name, function_type, Some(Linkage::Internal));
+                    let function = self.backend.llvm_module.add_function(
+                        &name,
+                        function_type,
+                        Some(Linkage::Internal),
+                    );
                     let entry = self.backend.context.append_basic_block(function, "trap");
                     self.backend.builder.position_at_end(entry);
                     self.backend.build_trap(symbol.origin.span.clone())?;
@@ -1555,10 +1552,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     .map(|rest| rest.value_type.clone())
                     .unwrap_or(CheckedType::Error);
                 let value = match (&rest_type, remaining) {
-                    (CheckedType::Product(rest_type), _) => {
-                        self.backend
-                            .build_checked_product_value(rest_type, remaining, span)?
-                    }
+                    (CheckedType::Product(rest_type), _) => self
+                        .backend
+                        .build_checked_product_value(rest_type, remaining, span)?,
                     (_, [only]) => *only,
                     _ => {
                         return Err(Diagnostic::new(
@@ -2973,13 +2969,17 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             // Defined even when nothing in this module calls `exit`: `panic`
             // usually lives in a prebuilt standard-library object linked into
             // the same library, and its `exit` must bind here, not to libc.
-            let exit = self.backend.llvm_module.get_function("exit").unwrap_or_else(|| {
-                self.backend.llvm_module.add_function(
-                    "exit",
-                    void.fn_type(&[int.into()], false),
-                    None,
-                )
-            });
+            let exit = self
+                .backend
+                .llvm_module
+                .get_function("exit")
+                .unwrap_or_else(|| {
+                    self.backend.llvm_module.add_function(
+                        "exit",
+                        void.fn_type(&[int.into()], false),
+                        None,
+                    )
+                });
             if exit.count_basic_blocks() == 0 {
                 let body = context.append_basic_block(exit, "entry");
                 builder.position_at_end(body);
@@ -3043,7 +3043,12 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             let trapped = context.append_basic_block(init, "trapped");
             let run = context.append_basic_block(init, "run");
             let is_trap = builder
-                .build_int_compare(inkwell::IntPredicate::NE, jumped, int.const_zero(), "is_trap")
+                .build_int_compare(
+                    inkwell::IntPredicate::NE,
+                    jumped,
+                    int.const_zero(),
+                    "is_trap",
+                )
                 .map_err(compiler_diagnostic)?;
             builder
                 .build_conditional_branch(is_trap, trapped, run)
@@ -3663,10 +3668,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     .map(|rest| rest.value_type.clone())
                     .unwrap_or(CheckedType::Error);
                 let value = match (&rest_type, values.as_slice()) {
-                    (CheckedType::Product(rest_type), _) => {
-                        self.backend
-                            .build_checked_product_value(rest_type, &values, span)?
-                    }
+                    (CheckedType::Product(rest_type), _) => self
+                        .backend
+                        .build_checked_product_value(rest_type, &values, span)?,
                     (_, [only]) => *only,
                     _ => return Err(unsupported("rest pattern layout")),
                 };
@@ -4272,8 +4276,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         )
                     })?
                     .clone();
-                let CheckedType::Wrapper { representation, .. } =
-                    &value_expression.value_type
+                let CheckedType::Wrapper { representation, .. } = &value_expression.value_type
                 else {
                     return Err(Diagnostic::new(
                         expression.origin.span.clone(),
@@ -4306,8 +4309,7 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         )
                     })?
                     .clone();
-                let CheckedType::Wrapper { representation, .. } =
-                    &value_expression.value_type
+                let CheckedType::Wrapper { representation, .. } = &value_expression.value_type
                 else {
                     return Err(Diagnostic::new(
                         expression.origin.span.clone(),
@@ -4621,10 +4623,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         )
                     })?;
                 let representation_type = self.backend.compile_type(&representation)?;
-                let value = self.backend.load_syntax_node_representation(
-                    pointer,
-                    representation_type,
-                )?;
+                let value = self
+                    .backend
+                    .load_syntax_node_representation(pointer, representation_type)?;
                 let BasicValueEnum::StructValue(value) = value else {
                     return Err(Diagnostic::new(
                         span.clone(),
@@ -5607,10 +5608,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                             ));
                         };
                         let representation_type = self.backend.compile_type(representation)?;
-                        let spelling = self.backend.load_syntax_node_representation(
-                            pointer,
-                            representation_type,
-                        )?;
+                        let spelling = self
+                            .backend
+                            .load_syntax_node_representation(pointer, representation_type)?;
                         let BasicValueEnum::PointerValue(spelling) = spelling else {
                             return Err(Diagnostic::new(
                                 span.clone(),
@@ -5740,16 +5740,15 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 self.backend
                     .build_string_literal_pattern_compare(string, literal, success, failure, span)
             }
-            crate::LoweredPatternKind::Product { elements, .. } if elements.len() == 1 => {
-                self.emit_match_pattern_branch(
+            crate::LoweredPatternKind::Product { elements, .. } if elements.len() == 1 => self
+                .emit_match_pattern_branch(
                     owner,
                     elements[0],
                     value,
                     success,
                     failure,
                     environment,
-                )
-            }
+                ),
             crate::LoweredPatternKind::Product { elements, .. } => {
                 let product_value = match &subject {
                     CheckedType::Sum(sum) => {
@@ -5777,11 +5776,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                             })?,
                             "match.product.selected",
                         );
-                        let matches = self.backend.build_sum_tag_compare(
-                            tag,
-                            index,
-                            "match.product.tag",
-                        )?;
+                        let matches =
+                            self.backend
+                                .build_sum_tag_compare(tag, index, "match.product.tag")?;
                         self.backend
                             .builder
                             .build_conditional_branch(matches, selected, failure)
@@ -5877,10 +5874,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         .map(|argument| argument.test.subject.clone())
                         .unwrap_or_else(|| representation.as_ref().clone());
                     let representation_type = self.backend.compile_type(&representation)?;
-                    let representation = self.backend.load_syntax_node_representation(
-                        pointer,
-                        representation_type,
-                    )?;
+                    let representation = self
+                        .backend
+                        .load_syntax_node_representation(pointer, representation_type)?;
                     self.emit_match_pattern_branch(
                         owner,
                         *argument,
@@ -5967,33 +5963,30 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         index,
                         span.clone(),
                     )?;
-                    let payload = if pattern.test.identity
-                        == crate::LoweredPatternIdentity::SyntaxNode
-                    {
-                        let BasicValueEnum::PointerValue(pointer) = payload else {
-                            return Err(Diagnostic::new(
-                                span.clone(),
-                                "syntax node match value has an invalid representation",
-                            ));
-                        };
-                        let representation = self
-                            .view
-                            .pattern(owner, *argument)
-                            .map(|argument| argument.test.subject.clone())
-                            .ok_or_else(|| {
-                                Diagnostic::new(
+                    let payload =
+                        if pattern.test.identity == crate::LoweredPatternIdentity::SyntaxNode {
+                            let BasicValueEnum::PointerValue(pointer) = payload else {
+                                return Err(Diagnostic::new(
                                     span.clone(),
-                                    "syntax node pattern has no representation",
-                                )
-                            })?;
-                        let representation_type = self.backend.compile_type(&representation)?;
-                        self.backend.load_syntax_node_representation(
-                            pointer,
-                            representation_type,
-                        )?
-                    } else {
-                        payload
-                    };
+                                    "syntax node match value has an invalid representation",
+                                ));
+                            };
+                            let representation = self
+                                .view
+                                .pattern(owner, *argument)
+                                .map(|argument| argument.test.subject.clone())
+                                .ok_or_else(|| {
+                                    Diagnostic::new(
+                                        span.clone(),
+                                        "syntax node pattern has no representation",
+                                    )
+                                })?;
+                            let representation_type = self.backend.compile_type(&representation)?;
+                            self.backend
+                                .load_syntax_node_representation(pointer, representation_type)?
+                        } else {
+                            payload
+                        };
                     self.emit_match_pattern_branch(
                         owner,
                         *argument,
@@ -7327,8 +7320,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         self.backend.llvm_module.get_function(name)
                     })
                     .ok_or_else(|| unsupported("foreign symbol declaration"))?;
-                let signature =
-                    self.backend.compile_native_function_type(&call.function_type)?;
+                let signature = self
+                    .backend
+                    .compile_native_function_type(&call.function_type)?;
                 let result = if function.get_type() == signature {
                     self.backend
                         .builder
@@ -7341,9 +7335,12 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                         .builder
                         .build_pointer_cast(pointer, pointer_type, "extern.cast")
                         .map_err(compiler_diagnostic)?;
-                    self.backend
-                        .builder
-                        .build_indirect_call(signature, cast, &values, "extern.call")
+                    self.backend.builder.build_indirect_call(
+                        signature,
+                        cast,
+                        &values,
+                        "extern.call",
+                    )
                 }
                 .map_err(compiler_diagnostic)?;
                 Ok(result.try_as_basic_value().basic().map_or_else(
@@ -7380,14 +7377,13 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                     self.backend
                         .build_product_value(&basic, call.origin.span.clone())?
                 };
-                let value: BasicValueEnum<'context> =
-                    if self.view.is_syntax_node_id(*type_id) {
-                        self.backend
-                            .build_syntax_node_box(value, None, call.origin.span.clone())?
-                            .into()
-                    } else {
-                        value
-                    };
+                let value: BasicValueEnum<'context> = if self.view.is_syntax_node_id(*type_id) {
+                    self.backend
+                        .build_syntax_node_box(value, None, call.origin.span.clone())?
+                        .into()
+                } else {
+                    value
+                };
                 Ok(value.as_any_value_enum())
             }
             // Trait implementation selection is already closed into a catalog binding.
@@ -9204,18 +9200,17 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
                 .build_closure_value(code, environment_pointer)
                 .map(|value| value.as_any_value_enum());
         }
-        let global = self
-            .storage
-            .get(&symbol)
-            .ok_or_else(|| {
-                Diagnostic::new(
-                    span.clone(),
-                    format!(
-                        "symbol storage is not available here ({})",
-                        self.view.symbol(symbol).map_or("?", |symbol| symbol.name.as_str())
-                    ),
-                )
-            })?;
+        let global = self.storage.get(&symbol).ok_or_else(|| {
+            Diagnostic::new(
+                span.clone(),
+                format!(
+                    "symbol storage is not available here ({})",
+                    self.view
+                        .symbol(symbol)
+                        .map_or("?", |symbol| symbol.name.as_str())
+                ),
+            )
+        })?;
         self.force_derived_read(owner, environment, symbol, span)?;
         if check_initialization && let Some(state) = self.initialization_states.get(&symbol) {
             self.backend
@@ -9254,7 +9249,11 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         let byte = self
             .backend
             .builder
-            .build_load(context.i8_type(), self.constant_switch().as_pointer_value(), "constant.switch")
+            .build_load(
+                context.i8_type(),
+                self.constant_switch().as_pointer_value(),
+                "constant.switch",
+            )
             .map_err(compiler_diagnostic)?
             .into_int_value();
         self.backend
@@ -9278,7 +9277,9 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
         right: inkwell::values::FloatValue<'context>,
     ) -> CodeGenerationResult<inkwell::values::FloatValue<'context>> {
         use crate::FloatBinaryOperation;
-        let value = self.backend.build_float_binary(float, operation, left, right)?;
+        let value = self
+            .backend
+            .build_float_binary(float, operation, left, right)?;
         if !self.unit.reads_constant_switch() {
             return Ok(value);
         }
@@ -9310,7 +9311,8 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             return Ok(result);
         }
         let enabled = self.constant_mode()?;
-        self.backend.build_constant_nan(float, result, &[value], enabled)
+        self.backend
+            .build_constant_nan(float, result, &[value], enabled)
     }
 
     /// A three-operand float operation, with the reference's NaNs while a
@@ -9350,7 +9352,8 @@ impl<'program, 'context> LoweredEmitter<'program, 'context> {
             }
             _ => None,
         };
-        self.backend.build_numeric_conversion(from, to, value, enabled)
+        self.backend
+            .build_numeric_conversion(from, to, value, enabled)
     }
 
     /// Builds the lowered Bool representation of a comparison result.

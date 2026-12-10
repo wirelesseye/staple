@@ -3,17 +3,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::macro_runtime::client::{LibraryHandle, MacroClient};
-use crate::macro_runtime::intrinsics;
+use crate::macro_expand::check_program::{BindingType, compile_time_binding_types};
 use crate::macro_runtime::canonical::canonical_items;
+use crate::macro_runtime::client::{LibraryHandle, MacroClient};
+use crate::macro_runtime::instance_symbol;
+use crate::macro_runtime::intrinsics;
 use crate::macro_runtime::manifest::{LibraryManifest, build_manifest, stable_entry_key};
 use crate::macro_runtime::quote::CallContext;
-use crate::macro_runtime::instance_symbol;
-use crate::macro_expand::check_program::{BindingType, compile_time_binding_types};
 use crate::{
-    ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CodeGenerator, CompiledCall, ConstantCall, EmissionUnit, EntryId, IrOptimization, LibrarySpec,
-    Lowerer, MacroBackend, OverloadId, MacroEffectEntry, NameResolver, PackageLibraryBuild, Program, TypeChecker,
-    prepare_package_library,
+    ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CodeGenerator, CompiledCall, ConstantCall,
+    EmissionUnit, EntryId, IrOptimization, LibrarySpec, Lowerer, MacroBackend, MacroEffectEntry,
+    NameResolver, OverloadId, PackageLibraryBuild, Program, TypeChecker, prepare_package_library,
 };
 use staple_project::{ActiveFeatures, FeatureSelection, PackageGraph, PackageId};
 use staple_syntax::{Diagnostic, Span, Syntax, SyntaxId};
@@ -320,7 +320,10 @@ impl CompiledMacroBackend {
         let BuildMode::Analysis(record) = &self.mode else {
             return None;
         };
-        let mut recorded = record.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut recorded = record
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         recorded.version += 1;
         recorded.wanted = std::mem::take(&mut self.wanted);
         let version = recorded.version;
@@ -365,7 +368,10 @@ impl CompiledMacroBackend {
         let BuildMode::Background { record, version } = &self.mode else {
             return false;
         };
-        let recorded = record.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let recorded = record
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         recorded.version != *version && !recorded.wanted.contains(&(name.to_owned(), fingerprint))
     }
 
@@ -378,7 +384,10 @@ impl CompiledMacroBackend {
     /// Notes `path` as the newest library for `name`.
     fn note_library(&self, name: &str, path: &Path) {
         if let Some(record) = self.record() {
-            let mut recorded = record.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut recorded = record
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             recorded.newest.insert(name.to_owned(), path.to_path_buf());
         }
     }
@@ -399,8 +408,15 @@ impl CompiledMacroBackend {
 
     fn newest_library(&self, name: &str) -> Option<PathBuf> {
         let record = self.record()?;
-        let recorded = record.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        recorded.newest.get(name).filter(|path| path.is_file()).cloned()
+        let recorded = record
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        recorded
+            .newest
+            .get(name)
+            .filter(|path| path.is_file())
+            .cloned()
     }
 
     /// Records that building `name` at `fingerprint` failed, in a background
@@ -444,7 +460,10 @@ impl CompiledMacroBackend {
         let BuildMode::Analysis(record) = &self.mode else {
             return None;
         };
-        let recorded = record.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let recorded = record
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let failure = recorded.failures.get(&(name.to_owned(), fingerprint))?;
         let diagnostics = failure.diagnostics.clone();
         let moved = failure.sources != diagnostic_sources(program, &diagnostics);
@@ -471,7 +490,8 @@ impl CompiledMacroBackend {
         self.want(&name, fingerprint);
         if let Some(library_path) = self.newest_library(&name) {
             let loaded = LibraryManifest::read_beside(&library_path).is_ok_and(|manifest| {
-                self.load_manifest(program, &library_path, &manifest).is_ok()
+                self.load_manifest(program, &library_path, &manifest)
+                    .is_ok()
             });
             if loaded {
                 self.prepared_packages.insert(name);
@@ -528,9 +548,7 @@ impl CompiledMacroBackend {
         let loaded = manifest
             .resolve(program, library_path)
             .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
-        let handle = self
-            .client
-            .load(library_path, loaded.client_templates());
+        let handle = self.client.load(library_path, loaded.client_templates());
         for (declaration, shim) in loaded.entries {
             self.entries.insert(declaration, (handle, shim));
         }
@@ -628,10 +646,8 @@ impl CompiledMacroBackend {
                 // the same diagnostic can come back once per macro.
                 let mut unique = Vec::<Diagnostic>::new();
                 for mut diagnostic in diagnostics {
-                    diagnostic.message = format!(
-                        "while preparing package `{}`: {}",
-                        name, diagnostic.message
-                    );
+                    diagnostic.message =
+                        format!("while preparing package `{}`: {}", name, diagnostic.message);
                     if !unique.contains(&diagnostic) {
                         unique.push(diagnostic);
                     }
@@ -695,8 +711,10 @@ impl CompiledMacroBackend {
         };
         // `load_manifest` fails before it loads anything, so a manifest
         // that doesn't read or doesn't resolve leaves nothing behind.
-        let loaded = LibraryManifest::read_beside(&library_path)
-            .is_ok_and(|manifest| self.load_manifest(program, &library_path, &manifest).is_ok());
+        let loaded = LibraryManifest::read_beside(&library_path).is_ok_and(|manifest| {
+            self.load_manifest(program, &library_path, &manifest)
+                .is_ok()
+        });
         if !loaded {
             let _ = std::fs::remove_file(&library_path);
             let _ = std::fs::remove_file(library_path.with_extension("manifest"));
@@ -774,10 +792,7 @@ impl CompiledMacroBackend {
             .ok_or_else(|| {
                 vec![Diagnostic::new(
                     Span::Compiler,
-                    format!(
-                        "internal error: package `{}` has no root module",
-                        info.name
-                    ),
+                    format!("internal error: package `{}` has no root module", info.name),
                 )]
             })?;
         let nested = self
@@ -832,23 +847,18 @@ impl CompiledMacroBackend {
         let context = inkwell::context::Context::create();
         let generator = CodeGenerator::new(&context);
         let object_name = format!("{name}-macro");
-        let object_path = cache::ensure_object(
-            placement,
-            &object_name,
-            fingerprint,
-            &mut |path| {
-                generator
-                    .emit_unit_object(
-                        &build.lowered,
-                        &EmissionUnit::packages([built_package])
-                            .with_optimization(PACKAGE_OPTIMIZATION)
-                            .with_constant_switch(true),
-                        path,
-                        None,
-                    )
-                    .map_err(super::format_diagnostics)
-            },
-        )
+        let object_path = cache::ensure_object(placement, &object_name, fingerprint, &mut |path| {
+            generator
+                .emit_unit_object(
+                    &build.lowered,
+                    &EmissionUnit::packages([built_package])
+                        .with_optimization(PACKAGE_OPTIMIZATION)
+                        .with_constant_switch(true),
+                    path,
+                    None,
+                )
+                .map_err(super::format_diagnostics)
+        })
         .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
         self.packages
             .lock()
@@ -882,35 +892,27 @@ impl CompiledMacroBackend {
             trap_exit: true,
             checked_entries: Vec::new(),
         };
-        let shim_path = self.temp_dir.join(format!(
-            "package-{}-{}.o",
-            self.next_library_id,
-            name
-        ));
+        let shim_path = self
+            .temp_dir
+            .join(format!("package-{}-{}.o", self.next_library_id, name));
         self.next_library_id += 1;
-        generator
-            .emit_unit_object(
-                &build.lowered,
-                &EmissionUnit::packages([]).with_library(spec),
-                &shim_path,
-                None,
-            )?;
+        generator.emit_unit_object(
+            &build.lowered,
+            &EmissionUnit::packages([]).with_library(spec),
+            &shim_path,
+            None,
+        )?;
 
         let mut objects = vec![object_path];
         objects.extend(dependency_objects);
         objects.push(shim_path);
         objects.push(runtime);
-        let library_path = cache::ensure_library(
-            placement,
-            &name,
-            fingerprint,
-            extension,
-            &mut |path| {
+        let library_path =
+            cache::ensure_library(placement, &name, fingerprint, extension, &mut |path| {
                 super::link_host_shared_library(&objects, path)?;
                 manifest.write_beside(path)
-            },
-        )
-        .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
+            })
+            .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
         // Written before the library is loaded, which reads them.
         let _ = cache::replace_file(
             &binding_types_path(&library_path),
@@ -1073,26 +1075,17 @@ impl CompiledMacroBackend {
             }],
         };
         let object_name = format!("{name}-macro");
-        let installed_object = cache::ensure_object(
-            &placement,
-            &object_name,
-            fingerprint,
-            &mut |path| {
+        let installed_object =
+            cache::ensure_object(&placement, &object_name, fingerprint, &mut |path| {
                 std::fs::copy(&object, path)
                     .map(|_| ())
                     .map_err(|error| format!("could not copy `{}`: {error}", object.display()))
-            },
-        )
-        .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
-        let installed_library = cache::ensure_library(
-            &placement,
-            &name,
-            fingerprint,
-            extension,
-            &mut |path| {
-                std::fs::copy(&library, path).map_err(|error| {
-                    format!("could not copy `{}`: {error}", library.display())
-                })?;
+            })
+            .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
+        let installed_library =
+            cache::ensure_library(&placement, &name, fingerprint, extension, &mut |path| {
+                std::fs::copy(&library, path)
+                    .map_err(|error| format!("could not copy `{}`: {error}", library.display()))?;
                 std::fs::copy(
                     library.with_extension("manifest"),
                     path.with_extension("manifest"),
@@ -1104,9 +1097,8 @@ impl CompiledMacroBackend {
                         library.with_extension("manifest").display()
                     )
                 })
-            },
-        )
-        .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
+            })
+            .map_err(|message| vec![Diagnostic::new(Span::Compiler, message)])?;
         let mut registry = self.packages.lock().expect("macro package registry");
         registry.objects.insert(name.clone(), installed_object);
         registry.libraries.insert(name, installed_library);
@@ -1203,7 +1195,8 @@ impl MacroBackend for CompiledMacroBackend {
     }
 
     fn available(&self, overload: &OverloadId) -> bool {
-        self.entries.contains_key(&EntryId::Overload(overload.clone()))
+        self.entries
+            .contains_key(&EntryId::Overload(overload.clone()))
     }
 
     fn prebuild(&mut self, program: &Program) -> Result<(), Vec<Diagnostic>> {
@@ -1226,16 +1219,24 @@ impl MacroBackend for CompiledMacroBackend {
         };
         let started = Instant::now();
         let subject = format!("constant `{}`", call.name);
-        let result = self.client.call(handle, &shim, &subject, context, Vec::new());
+        let result = self
+            .client
+            .call(handle, &shim, &subject, context, Vec::new());
         let mut stats = self.stats.lock().expect("macro stats");
-        let entry = stats.calls.entry(format!("const {}", call.name)).or_default();
+        let entry = stats
+            .calls
+            .entry(format!("const {}", call.name))
+            .or_default();
         entry.0 += 1;
         entry.1 += started.elapsed();
         Some(result)
     }
 
     fn call(&mut self, call: &CompiledCall<'_>) -> Option<Result<(Syntax, u64), String>> {
-        let (handle, shim) = self.entries.get(&EntryId::Overload(call.overload.clone()))?.clone();
+        let (handle, shim) = self
+            .entries
+            .get(&EntryId::Overload(call.overload.clone()))?
+            .clone();
         let context = CallContext {
             definition_module: call.definition_module,
             next_mark: call.next_mark,
@@ -1244,13 +1245,9 @@ impl MacroBackend for CompiledMacroBackend {
         };
         let started = Instant::now();
         let subject = format!("macro `{}`", call.declaration.name);
-        let result = self.client.call(
-            handle,
-            &shim,
-            &subject,
-            context,
-            call.arguments.clone(),
-        );
+        let result = self
+            .client
+            .call(handle, &shim, &subject, context, call.arguments.clone());
         let mut stats = self.stats.lock().expect("macro stats");
         let entry = stats
             .calls
@@ -1289,7 +1286,10 @@ impl MacroBackend for CompiledMacroBackend {
         Some(vec![entry.1])
     }
 
-    fn check(&mut self, request: CodeCheckRequest<'_>) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
+    fn check(
+        &mut self,
+        request: CodeCheckRequest<'_>,
+    ) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
         Some(self.check_code(request))
     }
 
@@ -1482,9 +1482,10 @@ const CODE_CHECK_EXTENSION: &str = "checked";
 
 /// The cache name of the code check of `package`'s compile-time code.
 fn code_check_name(program: &Program, package: Option<PackageId>) -> String {
-    let package_name = package
-        .zip(program.package_graph())
-        .map_or_else(|| "program".to_owned(), |(package, graph)| graph.package(package).name.clone());
+    let package_name = package.zip(program.package_graph()).map_or_else(
+        || "program".to_owned(),
+        |(package, graph)| graph.package(package).name.clone(),
+    );
     format!("check-{}", sanitize_artifact_component(&package_name))
 }
 
@@ -1506,7 +1507,9 @@ impl CompiledMacroBackend {
         // Errors that aren't about the source are reported at the call.
         let internal = |message: String| vec![Diagnostic::new(Span::Compiler, message)];
 
-        let package = request.program.package_of(manifest_entries_module(&entry_meta));
+        let package = request
+            .program
+            .package_of(manifest_entries_module(&entry_meta));
         let triple = cache::target_triple(None);
         let extension = super::shared_library_extension();
         let lib_name = closure_artifact_name(request.program, &entry_meta);
@@ -1548,7 +1551,13 @@ impl CompiledMacroBackend {
             let constant = entry_meta
                 .first()
                 .is_some_and(|(_, _, entry_name, _, _)| entry_name.starts_with("const#"));
-            return self.analysis_closure(&request, &lib_name, fingerprint, &macro_names[0], constant);
+            return self.analysis_closure(
+                &request,
+                &lib_name,
+                fingerprint,
+                &macro_names[0],
+                constant,
+            );
         }
         if self.stale(&lib_name, fingerprint) {
             self.skipped = true;
@@ -1576,8 +1585,8 @@ impl CompiledMacroBackend {
             step_started = Instant::now();
         };
         step("fingerprint");
-        let resolved =
-            NameResolver::pre_expanded(request.next_syntax_id).resolve_program(request.check_program)?;
+        let resolved = NameResolver::pre_expanded(request.next_syntax_id)
+            .resolve_program(request.check_program)?;
         step("resolve");
         let typed = TypeChecker::new().check(resolved)?;
         let binding_types = compile_time_binding_types(&typed);
@@ -1624,12 +1633,14 @@ impl CompiledMacroBackend {
         let effect_entries: Vec<MacroEffectEntry<'_>> = entry_meta
             .iter()
             .zip(&entry_symbols)
-            .map(|((_, _, entry_name, macro_name, span), symbol)| MacroEffectEntry {
-                macro_name,
-                entry_symbol: symbol,
-                span: span.clone(),
-                constant: entry_name.starts_with("const#"),
-            })
+            .map(
+                |((_, _, entry_name, macro_name, span), symbol)| MacroEffectEntry {
+                    macro_name,
+                    entry_symbol: symbol,
+                    span: span.clone(),
+                    constant: entry_name.starts_with("const#"),
+                },
+            )
             .collect();
         let effect_diagnostics = lowered.check_macro_effects(&effect_entries);
         if !effect_diagnostics.is_empty() {
@@ -2112,7 +2123,9 @@ fn closure_library_fingerprint(
     // those sources and the items hashed here.
     for module in check_program.modules() {
         if module.syntax.items.is_empty()
-            || covered_roots.iter().any(|root| module.path.starts_with(root))
+            || covered_roots
+                .iter()
+                .any(|root| module.path.starts_with(root))
         {
             continue;
         }
@@ -2132,8 +2145,14 @@ mod tests {
 
     #[test]
     fn pending_diagnostics_say_whether_a_library_can_be_built() {
-        assert_eq!(pending_library_reason(&pending_diagnostic("m", false)), Some(None));
-        assert_eq!(pending_library_reason(&pending_diagnostic("C", true)), Some(None));
+        assert_eq!(
+            pending_library_reason(&pending_diagnostic("m", false)),
+            Some(None)
+        );
+        assert_eq!(
+            pending_library_reason(&pending_diagnostic("C", true)),
+            Some(None)
+        );
         let reason = "could not find the macro server `a`: b";
         assert_eq!(
             pending_library_reason(&unavailable_diagnostic("m", false, reason)),
@@ -2177,6 +2196,9 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(names.len(), 2);
         assert_ne!(names[0], names[1]);
-        assert!(names.iter().all(|name| name.starts_with("closure-m-")), "{names:?}");
+        assert!(
+            names.iter().all(|name| name.starts_with("closure-m-")),
+            "{names:?}"
+        );
     }
 }

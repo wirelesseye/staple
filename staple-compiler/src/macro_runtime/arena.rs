@@ -66,11 +66,17 @@ enum Entry {
     Text(Vec<u8>),
     /// A cursor into a syntax fragment. A stream is immutable: copying its
     /// handle forks it, and advancing allocates a new stream.
-    Stream { fragment: u64, offset: usize },
+    Stream {
+        fragment: u64,
+        offset: usize,
+    },
     Parse(ParseOutcome),
     /// A quotation being filled: its template id and the syntax handed to it
     /// so far, one per distinct splice name.
-    Quote { template: u64, splices: Vec<u64> },
+    Quote {
+        template: u64,
+        splices: Vec<u64>,
+    },
     /// A join being built: the separator's tokens and the syntax handles to
     /// join, in order.
     Join {
@@ -170,13 +176,17 @@ impl Arena {
     /// with a recorded start, such as a slice a call sent, rebuilds its own
     /// text from there and is kept.
     fn own_offsets(&mut self, syntax: &mut Syntax) {
-        if syntax.token_stream().first().is_none_or(|token| token.span.start == 0)
+        if syntax
+            .token_stream()
+            .first()
+            .is_none_or(|token| token.span.start == 0)
             || staple_syntax::stream_start(&syntax.tokens).is_some()
         {
             return;
         }
         let stream = Arc::downgrade(&syntax.tokens);
-        self.renumbered.retain(|(replaced, _)| replaced.strong_count() > 0);
+        self.renumbered
+            .retain(|(replaced, _)| replaced.strong_count() > 0);
         if let Some((_, renumbered)) = self
             .renumbered
             .iter()
@@ -351,9 +361,7 @@ impl Arena {
     /// The cached parse of a syntax handle as `kind`: `None` when it has not
     /// been parsed, `Some(None)` when it is not of that category.
     pub(crate) fn parsed(&self, handle: Handle, kind: NodeKind) -> Option<Option<&Node>> {
-        self.parsed
-            .get(&(handle.0, kind))
-            .map(Option::as_ref)
+        self.parsed.get(&(handle.0, kind)).map(Option::as_ref)
     }
 
     pub(crate) fn set_parsed(&mut self, handle: Handle, kind: NodeKind, node: Option<Node>) {
@@ -416,7 +424,10 @@ mod tests {
         let mut arena = Arena::new();
         let mut next = 0;
         let handle = arena.insert_syntax(fragment("one two", &mut next));
-        assert_eq!(arena.syntax(handle).map(Syntax::text), Some("one two".to_owned()));
+        assert_eq!(
+            arena.syntax(handle).map(Syntax::text),
+            Some("one two".to_owned())
+        );
         assert_eq!(arena.text(handle), None);
         assert_eq!(arena.stream(handle), None);
     }
@@ -468,7 +479,11 @@ mod tests {
         let expression = staple_syntax::parse_expression_fragment(&source, &mut next).unwrap();
         let handle = arena.insert_syntax(source.clone());
         assert!(arena.parsed(handle, NodeKind::Expression).is_none());
-        arena.set_parsed(handle, NodeKind::Expression, Some(Node::Expression(expression)));
+        arena.set_parsed(
+            handle,
+            NodeKind::Expression,
+            Some(Node::Expression(expression)),
+        );
         arena.set_parsed(handle, NodeKind::Item, None);
         assert!(matches!(
             arena.parsed(handle, NodeKind::Expression),
@@ -513,10 +528,18 @@ fn token_locations(
     span: &Span,
 ) -> Vec<Option<staple_syntax::SourceLocation>> {
     let mut locations = vec![None; tokens.len()];
-    let Span::User { range, location: Some(start), .. } = span else {
+    let Span::User {
+        range,
+        location: Some(start),
+        ..
+    } = span
+    else {
         return locations;
     };
-    let Some(first) = tokens.iter().position(|token| token.span.start == range.start) else {
+    let Some(first) = tokens
+        .iter()
+        .position(|token| token.span.start == range.start)
+    else {
         return locations;
     };
     let (mut line, mut column) = (start.line, start.column);

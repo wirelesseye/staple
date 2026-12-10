@@ -153,7 +153,10 @@ fn negating_a_function_that_is_then_applied_suggests_parentheses() {
         ))
         .expect_err(expression);
         let text = errors.join("\n");
-        assert!(text.contains(hint) && text.contains(HINT), "{expression}: {text}");
+        assert!(
+            text.contains(hint) && text.contains(HINT),
+            "{expression}: {text}"
+        );
         assert_eq!(text.matches(HINT).count(), 1, "{expression}: {text}");
     }
 }
@@ -179,7 +182,9 @@ fn an_application_under_a_prefix_is_not_one_macro_argument() {
         .resolve_program(program)
         .expect_err("`if` takes one condition");
     assert!(
-        errors.iter().any(|error| error.message.contains("while expanding macro `if`")),
+        errors
+            .iter()
+            .any(|error| error.message.contains("while expanding macro `if`")),
         "{errors:?}"
     );
 }

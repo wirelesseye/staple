@@ -55,7 +55,9 @@ impl Intrinsic {
 /// implementation, or the stub when it has none.
 #[allow(dead_code)] // Used by library binding and the harness.
 pub(crate) fn binding_for(symbol: &str) -> Option<Intrinsic> {
-    let mut entries = INTRINSICS.iter().filter(|intrinsic| intrinsic.symbol == symbol);
+    let mut entries = INTRINSICS
+        .iter()
+        .filter(|intrinsic| intrinsic.symbol == symbol);
     let first = *entries.next()?;
     Some(
         std::iter::once(first)
@@ -69,7 +71,11 @@ pub(crate) fn binding_for(symbol: &str) -> Option<Intrinsic> {
 macro_rules! intrinsic {
     ($name:literal, $symbol:literal) => {{
         extern "C" fn missing() -> usize {
-            panic!(concat!("the macro runtime has no implementation of `", $name, "`"))
+            panic!(concat!(
+                "the macro runtime has no implementation of `",
+                $name,
+                "`"
+            ))
         }
         Intrinsic {
             name: $name,
@@ -94,9 +100,21 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
     intrinsic!("__is_empty", "__staple_syntax_is_empty", is_empty),
     intrinsic!("__error_at", "__staple_syntax_error_at", error_at),
     intrinsic!("remaining", "__staple_syntax_remaining", remaining),
-    intrinsic!("__compile_error", "__staple_syntax_compile_error", compile_error_intrinsic),
-    intrinsic!("__parse_leaf", "__staple_syntax_parse_leaf", parse_leaf_intrinsic),
-    intrinsic!("__parse_group", "__staple_syntax_parse_group", parse_group_intrinsic),
+    intrinsic!(
+        "__compile_error",
+        "__staple_syntax_compile_error",
+        compile_error_intrinsic
+    ),
+    intrinsic!(
+        "__parse_leaf",
+        "__staple_syntax_parse_leaf",
+        parse_leaf_intrinsic
+    ),
+    intrinsic!(
+        "__parse_group",
+        "__staple_syntax_parse_group",
+        parse_group_intrinsic
+    ),
     intrinsic!(
         "__parse_result_status",
         "__staple_syntax_parse_result_status",
@@ -132,14 +150,46 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
     intrinsic!("__stream_span", "__staple_syntax_stream_span", stream_span),
     // Compiled `__quote` is Staple code over these three.
     intrinsic!("__quote", "__staple_syntax_quote"),
-    intrinsic!("__quote_begin", "__staple_syntax_quote_begin", super::quote::quote_begin),
-    intrinsic!("__quote_splice", "__staple_syntax_quote_splice", super::quote::quote_splice),
-    intrinsic!("__quote_end", "__staple_syntax_quote_end", super::quote::quote_end),
-    intrinsic!("__match_kind", "__staple_syntax_match_kind", super::args::match_kind),
-    intrinsic!("__match_syntax", "__staple_syntax_match_syntax", super::args::match_syntax),
-    intrinsic!("__match_count", "__staple_syntax_match_count", super::args::match_count),
-    intrinsic!("__match_child", "__staple_syntax_match_child", super::args::match_child),
-    intrinsic!("__match_rest", "__staple_syntax_match_rest", super::args::match_rest),
+    intrinsic!(
+        "__quote_begin",
+        "__staple_syntax_quote_begin",
+        super::quote::quote_begin
+    ),
+    intrinsic!(
+        "__quote_splice",
+        "__staple_syntax_quote_splice",
+        super::quote::quote_splice
+    ),
+    intrinsic!(
+        "__quote_end",
+        "__staple_syntax_quote_end",
+        super::quote::quote_end
+    ),
+    intrinsic!(
+        "__match_kind",
+        "__staple_syntax_match_kind",
+        super::args::match_kind
+    ),
+    intrinsic!(
+        "__match_syntax",
+        "__staple_syntax_match_syntax",
+        super::args::match_syntax
+    ),
+    intrinsic!(
+        "__match_count",
+        "__staple_syntax_match_count",
+        super::args::match_count
+    ),
+    intrinsic!(
+        "__match_child",
+        "__staple_syntax_match_child",
+        super::args::match_child
+    ),
+    intrinsic!(
+        "__match_rest",
+        "__staple_syntax_match_rest",
+        super::args::match_rest
+    ),
     intrinsic!("__clone_syntax", "__staple_syntax_clone_syntax"),
     intrinsic!("__origin", "__staple_syntax_origin"),
     intrinsic!("__with_origin", "__staple_syntax_with_origin"),
@@ -152,7 +202,11 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
         "__staple_syntax_syntax_from_text",
         syntax_from_text
     ),
-    intrinsic!("__classify_expr", "__staple_syntax_classify_expr", classify_expr),
+    intrinsic!(
+        "__classify_expr",
+        "__staple_syntax_classify_expr",
+        classify_expr
+    ),
     intrinsic!("__call_parts", "__staple_syntax_call_parts", call_parts),
     intrinsic!("__ident_text", "__staple_syntax_ident_text", ident_text),
     intrinsic!(
@@ -196,7 +250,11 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
         unstructured_modifier
     ),
     intrinsic!("__call_syntax", "__staple_syntax_call_syntax", call_syntax),
-    intrinsic!("__ident_syntax", "__staple_syntax_ident_syntax", ident_syntax),
+    intrinsic!(
+        "__ident_syntax",
+        "__staple_syntax_ident_syntax",
+        ident_syntax
+    ),
     intrinsic!("__ident_spelling", "__staple_syntax_ident_spelling"),
     intrinsic!(
         "__string_expr_syntax",
@@ -208,7 +266,11 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
         "__staple_syntax_char_expr_syntax",
         char_expr_syntax
     ),
-    intrinsic!("__classify_type", "__staple_syntax_classify_type", classify_type),
+    intrinsic!(
+        "__classify_type",
+        "__staple_syntax_classify_type",
+        classify_type
+    ),
     intrinsic!(
         "__product_type_field_count",
         "__staple_syntax_product_type_field_count",
@@ -264,7 +326,11 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
         "__staple_syntax_unstructured_modifier",
         unstructured_modifier_from_syntax
     ),
-    intrinsic!("__empty_syntax", "__staple_syntax_empty_syntax", empty_syntax),
+    intrinsic!(
+        "__empty_syntax",
+        "__staple_syntax_empty_syntax",
+        empty_syntax
+    ),
     intrinsic!(
         "__syntax_is_empty",
         "__staple_syntax_syntax_is_empty",
@@ -275,11 +341,7 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
         "__staple_syntax_syntax_is_null",
         syntax_is_null
     ),
-    intrinsic!(
-        "__same_syntax",
-        "__staple_syntax_same_syntax",
-        same_syntax
-    ),
+    intrinsic!("__same_syntax", "__staple_syntax_same_syntax", same_syntax),
     intrinsic!(
         "__syntax_or_origin",
         "__staple_syntax_syntax_or_origin",
@@ -323,7 +385,11 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
         "__staple_syntax_sequence_syntax",
         sequence_syntax
     ),
-    intrinsic!("__classify_item", "__staple_syntax_classify_item", classify_item),
+    intrinsic!(
+        "__classify_item",
+        "__staple_syntax_classify_item",
+        classify_item
+    ),
     intrinsic!(
         "__modified_item_parts",
         "__staple_syntax_modified_item_parts",
@@ -607,7 +673,9 @@ pub(crate) fn symbol_name(name: &str) -> &'static str {
         "__modified_item_modifier" => "__staple_syntax_modified_item_modifier",
         "__type_declaration_name" => "__staple_syntax_type_declaration_name",
         "__type_declaration_declared_type" => "__staple_syntax_type_declaration_declared_type",
-        "__type_declaration_type_parameter_count" => "__staple_syntax_type_declaration_type_parameter_count",
+        "__type_declaration_type_parameter_count" => {
+            "__staple_syntax_type_declaration_type_parameter_count"
+        }
         "__type_declaration_body" => "__staple_syntax_type_declaration_body",
         "__type_declaration_resource_count" => "__staple_syntax_type_declaration_resource_count",
         "__type_declaration_type_parameter" => "__staple_syntax_type_declaration_type_parameter",
@@ -908,7 +976,10 @@ fn same_tokens(left: &[SyntaxToken], right: &[SyntaxToken]) -> bool {
     left.iter()
         .filter(|token| !token.kind.is_trivia())
         .map(token_key)
-        .eq(right.iter().filter(|token| !token.kind.is_trivia()).map(token_key))
+        .eq(right
+            .iter()
+            .filter(|token| !token.kind.is_trivia())
+            .map(token_key))
 }
 
 /// A syntax fragment with no tokens.
@@ -1025,7 +1096,6 @@ extern "C" fn syntax_from_text(bytes: *const u8, length: usize) -> u64 {
     })
 }
 
-
 // --- parsing ----------------------------------------------------------------
 
 /// The `__parse_leaf` kind that reads a whole `SyntaxNode` atom rather than a
@@ -1114,7 +1184,9 @@ extern "C" fn parse_leaf_intrinsic(stream: u64, kind: u8, spelling: u64) -> u64 
         let outcome = match outcome {
             Ok((tag, syntax, consumed)) => {
                 let syntax = arena.insert_syntax(syntax).into();
-                let stream = arena.insert_stream(fragment.into(), offset + consumed).into();
+                let stream = arena
+                    .insert_stream(fragment.into(), offset + consumed)
+                    .into();
                 arena::ParseOutcome {
                     status: 1,
                     tag,
@@ -1338,7 +1410,9 @@ extern "C" fn call_parts(syntax: u64) -> Pair {
     let Some(Node::Expression(Expression::Call(call))) = node else {
         panic!("call_parts requires a call expression");
     };
-    let staple_syntax::CallExpression { callee, argument, .. } = call;
+    let staple_syntax::CallExpression {
+        callee, argument, ..
+    } = call;
     let (callee, argument) = (*callee, *argument);
     arena::with_arena(|arena| {
         let callee_syntax = callee.syntax().clone();
@@ -1347,7 +1421,11 @@ extern "C" fn call_parts(syntax: u64) -> Pair {
         let second = arena.insert_syntax(argument_syntax.clone());
         arena.set_parts(syntax.into(), vec![callee_syntax, argument_syntax]);
         arena.set_parsed(first, NodeKind::Expression, Some(Node::Expression(callee)));
-        arena.set_parsed(second, NodeKind::Expression, Some(Node::Expression(argument)));
+        arena.set_parsed(
+            second,
+            NodeKind::Expression,
+            Some(Node::Expression(argument)),
+        );
         Pair {
             first: first.into(),
             second: second.into(),
@@ -1375,8 +1453,7 @@ extern "C" fn ident_text(syntax: u64) -> u64 {
 extern "C" fn string_expr_text(syntax: u64) -> u64 {
     let handle = syntax;
     let Expression::String(string) =
-        cached_expression(handle)
-            .expect("string_expr_text requires a string expression")
+        cached_expression(handle).expect("string_expr_text requires a string expression")
     else {
         panic!("string_expr_text requires a string expression");
     };
@@ -1388,13 +1465,11 @@ extern "C" fn string_expr_text(syntax: u64) -> u64 {
 extern "C" fn char_expr_char(syntax: u64) -> u32 {
     let handle = syntax;
     let Expression::Char(character) =
-        cached_expression(handle)
-            .expect("char_expr_char requires a character expression")
+        cached_expression(handle).expect("char_expr_char requires a character expression")
     else {
         panic!("char_expr_char requires a character expression");
     };
-    string_literal::decode_char(&character.literal)
-        .expect("a parsed character literal decodes")
+    string_literal::decode_char(&character.literal).expect("a parsed character literal decodes")
         as u32
 }
 
@@ -1499,9 +1574,10 @@ extern "C" fn call_syntax(origin: u64, callee: u64, argument: u64) -> u64 {
         let syntax = syntax_value(origin);
         let parts = arena::with_arena(|arena| arena.parts(origin.into()).map(<[Syntax]>::to_vec))
             .or_else(|| match cached_expression(origin) {
-                Ok(Expression::Call(call)) => {
-                    Some(vec![call.callee.syntax().clone(), call.argument.syntax().clone()])
-                }
+                Ok(Expression::Call(call)) => Some(vec![
+                    call.callee.syntax().clone(),
+                    call.argument.syntax().clone(),
+                ]),
                 _ => None,
             });
         if let Some([original_callee, original_argument]) = parts.as_deref() {
@@ -1510,8 +1586,8 @@ extern "C" fn call_syntax(origin: u64, callee: u64, argument: u64) -> u64 {
             }
             // The argument's leading trivia is part of the original argument,
             // so it joins the separator when the argument is replaced.
-            let separator = between_tokens(&syntax, original_callee, original_argument).map(
-                |mut separator| {
+            let separator =
+                between_tokens(&syntax, original_callee, original_argument).map(|mut separator| {
                     separator.extend(
                         original_argument
                             .tokens()
@@ -1520,8 +1596,7 @@ extern "C" fn call_syntax(origin: u64, callee: u64, argument: u64) -> u64 {
                             .cloned(),
                     );
                     separator
-                },
-            );
+                });
             return arena::with_arena(|arena| {
                 let mut tokens = Vec::new();
                 append_syntax_tokens(&mut tokens, &callee_syntax, None);
@@ -1530,7 +1605,10 @@ extern "C" fn call_syntax(origin: u64, callee: u64, argument: u64) -> u64 {
                         tokens.extend(separator.iter().cloned());
                         let mut argument = Vec::new();
                         append_syntax_tokens(&mut argument, &argument_syntax, None);
-                        let leading = argument.iter().take_while(|token| token.kind.is_trivia()).count();
+                        let leading = argument
+                            .iter()
+                            .take_while(|token| token.kind.is_trivia())
+                            .count();
                         tokens.extend(argument.into_iter().skip(leading));
                     }
                     _ => {
@@ -1539,10 +1617,8 @@ extern "C" fn call_syntax(origin: u64, callee: u64, argument: u64) -> u64 {
                     }
                 }
                 number_stream(&mut tokens);
-                let mut result = Syntax::synthetic(
-                    SyntaxId(arena.next_syntax_id()),
-                    syntax.span.clone(),
-                );
+                let mut result =
+                    Syntax::synthetic(SyntaxId(arena.next_syntax_id()), syntax.span.clone());
                 result.tokens = Arc::from(tokens);
                 result.token_range = 0..result.tokens.len();
                 result.definition_module = syntax.definition_module;
@@ -1629,8 +1705,7 @@ extern "C" fn string_expr_syntax(origin: u64, text: u64) -> u64 {
     let text = String::from_utf8(text_bytes(text)).expect("string text is UTF-8");
     let origin_syntax = (origin != 0).then(|| syntax_value(origin));
     if let Some(_) = &origin_syntax {
-        if let Ok(Expression::String(string)) =
-            cached_expression(origin)
+        if let Ok(Expression::String(string)) = cached_expression(origin)
             && string_literal::decode(&string.literal).ok().as_deref() == Some(&text)
         {
             return origin;
@@ -1677,8 +1752,7 @@ extern "C" fn char_expr_syntax(origin: u64, value: u32) -> u64 {
     let character = char::from_u32(value).expect("a valid character code point");
     let origin_syntax = (origin != 0).then(|| syntax_value(origin));
     if let Some(_) = &origin_syntax {
-        if let Ok(Expression::Char(existing)) =
-            cached_expression(origin)
+        if let Ok(Expression::Char(existing)) = cached_expression(origin)
             && string_literal::decode_char(&existing.literal).ok() == Some(character)
         {
             return origin;
@@ -1718,7 +1792,6 @@ extern "C" fn char_expr_syntax(origin: u64, value: u32) -> u64 {
         arena.insert_syntax(syntax).into()
     })
 }
-
 
 // --- types and patterns -----------------------------------------------------
 
@@ -1877,7 +1950,11 @@ extern "C" fn product_type_syntax(origin: u64, fields: u64) -> u64 {
     };
     syntax_from_parts(
         origin_syntax.as_ref(),
-        &[(0, Some(vec![open])), (fields, None), (0, Some(vec![close]))],
+        &[
+            (0, Some(vec![open])),
+            (fields, None),
+            (0, Some(vec![close])),
+        ],
     )
 }
 
@@ -1891,13 +1968,16 @@ extern "C" fn product_type_field_syntax(name: u64, ty: u64, default: u64) -> u64
         .is_some_and(|syntax| !syntax.tokens().is_empty())
     {
         parts.push((name, None));
-        parts.push((0, Some(vec![SyntaxToken {
-            kind: TokenKind::Colon,
-            text: ":".to_owned(),
-            span: 0..0,
-            origin: None,
-            hygiene: None,
-        }])));
+        parts.push((
+            0,
+            Some(vec![SyntaxToken {
+                kind: TokenKind::Colon,
+                text: ":".to_owned(),
+                span: 0..0,
+                origin: None,
+                hygiene: None,
+            }]),
+        ));
         parts.push((0, Some(vec![single_space()])));
     }
     parts.push((ty, None));
@@ -1906,13 +1986,16 @@ extern "C" fn product_type_field_syntax(name: u64, ty: u64, default: u64) -> u64
         .is_some_and(|syntax| !syntax.tokens().is_empty())
     {
         parts.push((0, Some(vec![single_space()])));
-        parts.push((0, Some(vec![SyntaxToken {
-            kind: TokenKind::Equals,
-            text: "=".to_owned(),
-            span: 0..0,
-            origin: None,
-            hygiene: None,
-        }])));
+        parts.push((
+            0,
+            Some(vec![SyntaxToken {
+                kind: TokenKind::Equals,
+                text: "=".to_owned(),
+                span: 0..0,
+                origin: None,
+                hygiene: None,
+            }]),
+        ));
         parts.push((0, Some(vec![single_space()])));
         parts.push((default, None));
     }
@@ -1956,9 +2039,7 @@ extern "C" fn binding_pattern_name(syntax: u64) -> u64 {
 extern "C" fn nominal_pattern_parts(syntax: u64) -> Pair {
     let handle = syntax;
     let syntax = syntax_value(syntax);
-    let Ok(staple_syntax::Pattern::Nominal(pattern)) =
-        cached_pattern(handle)
-    else {
+    let Ok(staple_syntax::Pattern::Nominal(pattern)) = cached_pattern(handle) else {
         panic!("nominal_pattern_parts requires a nominal pattern");
     };
     let argument = pattern.argument.syntax().clone();
@@ -1970,9 +2051,7 @@ extern "C" fn nominal_pattern_parts(syntax: u64) -> Pair {
             .saturating_sub(syntax.token_range.start);
         tokens[..end]
             .iter()
-            .rposition(|token| {
-                !token.kind.is_trivia() && token.kind == TokenKind::Identifier
-            })
+            .rposition(|token| !token.kind.is_trivia() && token.kind == TokenKind::Identifier)
             .map(|index| syntax_slice(&syntax, index, index + 1))
             .unwrap_or_else(|| syntax_slice(&syntax, 0, 0))
     };
@@ -2001,9 +2080,7 @@ extern "C" fn nominal_pattern_syntax(origin: u64, name: u64, argument: u64) -> u
     let mut origin_syntax = None;
     if origin != 0 {
         let syntax = syntax_value(origin);
-        if let Ok(staple_syntax::Pattern::Nominal(pattern)) =
-            cached_pattern(origin)
-        {
+        if let Ok(staple_syntax::Pattern::Nominal(pattern)) = cached_pattern(origin) {
             let origin_name = pattern
                 .argument
                 .syntax()
@@ -2042,7 +2119,6 @@ extern "C" fn nominal_pattern_syntax(origin: u64, name: u64, argument: u64) -> u
     syntax_from_parts(origin_ref, &parts)
 }
 
-
 /// Whether `rest` must start on a line of its own after the element before
 /// it: a doc comment, a modifier, a `let`, or a declaration keyword. Items and
 /// statements end at line breaks, and no expression starts with any of these,
@@ -2056,7 +2132,11 @@ fn starts_line(rest: &Syntax) -> bool {
         .is_some_and(|token| {
             matches!(
                 token.kind,
-                TokenKind::LineComment | TokenKind::At | TokenKind::Let | TokenKind::Pub | TokenKind::Def
+                TokenKind::LineComment
+                    | TokenKind::At
+                    | TokenKind::Let
+                    | TokenKind::Pub
+                    | TokenKind::Def
             ) || matches!(
                 token.text.as_str(),
                 "type" | "trait" | "impl" | "macro" | "companion" | "extern" | "use" | "mod"
@@ -2132,7 +2212,6 @@ extern "C" fn sequence_syntax(origin: u64, first: u64, rest: u64) -> u64 {
     spaced(Some(&origin_syntax))
 }
 
-
 // --- items, modifiers and type bodies --------------------------------------
 
 /// The `Item` alternative a fragment names: `0` `ModifiedItem`, `1`
@@ -2149,8 +2228,7 @@ extern "C" fn classify_item(syntax: u64) -> u8 {
 /// The modifiers and item of a modified item.
 extern "C" fn modified_item_parts(syntax: u64) -> CountHandle {
     let handle = syntax;
-    let Ok(Item::Modified(modified)) = cached_item(handle)
-    else {
+    let Ok(Item::Modified(modified)) = cached_item(handle) else {
         panic!("modified_item_parts requires a modified item");
     };
     arena::with_arena(|arena| CountHandle {
@@ -2162,8 +2240,7 @@ extern "C" fn modified_item_parts(syntax: u64) -> CountHandle {
 /// One modifier of a modified item.
 extern "C" fn modified_item_modifier(syntax: u64, index: usize) -> u64 {
     let handle = syntax;
-    let Ok(Item::Modified(modified)) = cached_item(handle)
-    else {
+    let Ok(Item::Modified(modified)) = cached_item(handle) else {
         panic!("modified_item_modifier requires a modified item");
     };
     let modifier = modified
@@ -2182,9 +2259,7 @@ extern "C" fn modified_item_modifier(syntax: u64, index: usize) -> u64 {
 /// A type declaration's name.
 extern "C" fn type_declaration_name(syntax: u64) -> u64 {
     let handle = syntax;
-    let Ok(Item::TypeDeclaration(declaration)) =
-        cached_item(handle)
-    else {
+    let Ok(Item::TypeDeclaration(declaration)) = cached_item(handle) else {
         panic!("type_declaration_name requires a type declaration");
     };
     arena::with_arena(|arena| arena.insert_syntax(declaration.name_syntax.clone()).into())
@@ -2193,9 +2268,7 @@ extern "C" fn type_declaration_name(syntax: u64) -> u64 {
 /// A type declaration's declared type, as a fragment.
 extern "C" fn type_declaration_declared_type(syntax: u64) -> u64 {
     let handle = syntax;
-    let Ok(Item::TypeDeclaration(declaration)) =
-        cached_item(handle)
-    else {
+    let Ok(Item::TypeDeclaration(declaration)) = cached_item(handle) else {
         panic!("type_declaration_declared_type requires a type declaration");
     };
     let names: Vec<String> = declaration
@@ -2211,16 +2284,16 @@ extern "C" fn type_declaration_declared_type(syntax: u64) -> u64 {
     };
     arena::with_arena(|arena| {
         let mut next = arena.next_syntax_id();
-        arena.insert_syntax(lex_syntax_from_text(&text, &mut next)).into()
+        arena
+            .insert_syntax(lex_syntax_from_text(&text, &mut next))
+            .into()
     })
 }
 
 /// The number of type parameters of a type declaration.
 extern "C" fn type_declaration_type_parameter_count(syntax: u64) -> usize {
     let handle = syntax;
-    let Ok(Item::TypeDeclaration(declaration)) =
-        cached_item(handle)
-    else {
+    let Ok(Item::TypeDeclaration(declaration)) = cached_item(handle) else {
         panic!("type_declaration_type_parameter_count requires a type declaration");
     };
     declaration.type_parameters.len()
@@ -2229,9 +2302,7 @@ extern "C" fn type_declaration_type_parameter_count(syntax: u64) -> usize {
 /// A type declaration's body, or an empty fragment when it has none.
 extern "C" fn type_declaration_body(syntax: u64) -> u64 {
     let handle = syntax;
-    let Ok(Item::TypeDeclaration(declaration)) =
-        cached_item(handle)
-    else {
+    let Ok(Item::TypeDeclaration(declaration)) = cached_item(handle) else {
         panic!("type_declaration_body requires a type declaration");
     };
     arena::with_arena(|arena| match &declaration.body {
@@ -2246,9 +2317,7 @@ extern "C" fn type_declaration_body(syntax: u64) -> u64 {
 /// The number of resource dependencies of a type declaration.
 extern "C" fn type_declaration_resource_count(syntax: u64) -> usize {
     let handle = syntax;
-    let Ok(Item::TypeDeclaration(declaration)) =
-        cached_item(handle)
-    else {
+    let Ok(Item::TypeDeclaration(declaration)) = cached_item(handle) else {
         panic!("type_declaration_resource_count requires a type declaration");
     };
     declaration
@@ -2260,9 +2329,7 @@ extern "C" fn type_declaration_resource_count(syntax: u64) -> usize {
 /// One type parameter of a type declaration, as its name fragment.
 extern "C" fn type_declaration_type_parameter(syntax: u64, index: usize) -> u64 {
     let handle = syntax;
-    let Ok(Item::TypeDeclaration(declaration)) =
-        cached_item(handle)
-    else {
+    let Ok(Item::TypeDeclaration(declaration)) = cached_item(handle) else {
         panic!("type_declaration_type_parameter requires a type declaration");
     };
     let name = declaration
@@ -2281,9 +2348,7 @@ extern "C" fn type_declaration_type_parameter(syntax: u64, index: usize) -> u64 
 /// One resource dependency of a type declaration: its type and mutability.
 extern "C" fn type_declaration_resource(syntax: u64, index: usize) -> HandleFlag {
     let handle = syntax;
-    let Ok(Item::TypeDeclaration(declaration)) =
-        cached_item(handle)
-    else {
+    let Ok(Item::TypeDeclaration(declaration)) = cached_item(handle) else {
         panic!("type_declaration_resource requires a type declaration");
     };
     let resource = declaration
@@ -2292,7 +2357,9 @@ extern "C" fn type_declaration_resource(syntax: u64, index: usize) -> HandleFlag
         .and_then(|dependencies| dependencies.resources.get(index))
         .expect("resource dependency index is in range");
     arena::with_arena(|arena| HandleFlag {
-        handle: arena.insert_syntax(resource.value_type.syntax().clone()).into(),
+        handle: arena
+            .insert_syntax(resource.value_type.syntax().clone())
+            .into(),
         flag: u8::from(resource.mutable),
     })
 }
@@ -2426,10 +2493,13 @@ extern "C" fn type_body_parts(syntax: u64) -> Pair {
         panic!("type_body_parts requires a type body");
     };
     arena::with_arena(|arena| {
-        let representation = arena.insert_syntax(body.representation.syntax.clone()).into();
-        let underlying = body.underlying.as_ref().map_or(0, |ty| {
-            u64::from(arena.insert_syntax(ty.syntax().clone()))
-        });
+        let representation = arena
+            .insert_syntax(body.representation.syntax.clone())
+            .into();
+        let underlying = body
+            .underlying
+            .as_ref()
+            .map_or(0, |ty| u64::from(arena.insert_syntax(ty.syntax().clone())));
         Pair {
             first: representation,
             second: underlying,
@@ -2523,7 +2593,11 @@ extern "C" fn delimiter_syntax(origin: u64, kind: u8, contents: u64) -> u64 {
     };
     syntax_from_parts(
         origin_syntax.as_ref(),
-        &[(0, Some(vec![open])), (contents, None), (0, Some(vec![close]))],
+        &[
+            (0, Some(vec![open])),
+            (contents, None),
+            (0, Some(vec![close])),
+        ],
     )
 }
 
@@ -2550,7 +2624,9 @@ extern "C" fn visibility_syntax(kind: u8) -> u64 {
     };
     arena::with_arena(|arena| {
         let mut next = arena.next_syntax_id();
-        arena.insert_syntax(lex_syntax_from_text(text, &mut next)).into()
+        arena
+            .insert_syntax(lex_syntax_from_text(text, &mut next))
+            .into()
     })
 }
 
@@ -2563,10 +2639,11 @@ extern "C" fn punctuation_syntax(kind: u8) -> u64 {
     };
     arena::with_arena(|arena| {
         let mut next = arena.next_syntax_id();
-        arena.insert_syntax(lex_syntax_from_text(text, &mut next)).into()
+        arena
+            .insert_syntax(lex_syntax_from_text(text, &mut next))
+            .into()
     })
 }
-
 
 fn literal_tokens(text: &str) -> Vec<SyntaxToken> {
     staple_syntax::lex(text)
@@ -2700,7 +2777,6 @@ struct TokenEdit {
     tokens: Vec<SyntaxToken>,
 }
 
-
 /// The start of the trivia run that ends at `index`.
 fn trivia_start(tokens: &[SyntaxToken], index: usize) -> usize {
     let mut start = index;
@@ -2741,9 +2817,10 @@ fn type_declaration_in_origin(
     let mut after_name = name_range.end;
     if let Some(open) = next_significant(tokens, after_name)
         && tokens[open].kind == TokenKind::LBrace
-        && declaration.type_parameters.iter().any(|parameter| {
-            matches!(parameter, staple_syntax::TypeParameterPattern::Effect(_))
-        })
+        && declaration
+            .type_parameters
+            .iter()
+            .any(|parameter| matches!(parameter, staple_syntax::TypeParameterPattern::Effect(_)))
     {
         after_name = crate::macro_expand::syntax_ops::matching_close(tokens, open)? + 1;
     }
@@ -2779,13 +2856,18 @@ fn type_declaration_in_origin(
             Some(range) => (range.start, range.end),
             None => (after_name, after_name),
         };
-        edits.push(TokenEdit { start, end, tokens: written });
+        edits.push(TokenEdit {
+            start,
+            end,
+            tokens: written,
+        });
     }
 
     match &declaration.resource_dependencies {
         Some(effects) => {
             let mut range = range_in(&origin_syntax, &effects.syntax)?;
-            let open = (range.start..range.end).find(|&index| tokens[index].kind == TokenKind::LBrace)?;
+            let open =
+                (range.start..range.end).find(|&index| tokens[index].kind == TokenKind::LBrace)?;
             let close = crate::macro_expand::syntax_ops::matching_close(tokens, open)?;
             if !same_tokens(&tokens[open + 1..close], resources.tokens()) {
                 if let Some(keyword) = tokens[..range.start]
@@ -2811,11 +2893,17 @@ fn type_declaration_in_origin(
             }
         }
         None if !resources.tokens().is_empty() => {
-            let at = parameter_range.as_ref().map_or(after_name, |range| range.end);
+            let at = parameter_range
+                .as_ref()
+                .map_or(after_name, |range| range.end);
             let mut written = literal_tokens(" with {");
             append_syntax_tokens(&mut written, resources, None);
             written.extend(literal_tokens("}"));
-            edits.push(TokenEdit { start: at, end: at, tokens: written });
+            edits.push(TokenEdit {
+                start: at,
+                end: at,
+                tokens: written,
+            });
         }
         None => {}
     }
@@ -2829,7 +2917,11 @@ fn type_declaration_in_origin(
                 } else {
                     range.start
                 };
-                edits.push(TokenEdit { start, end: range.end, tokens: body.tokens().to_vec() });
+                edits.push(TokenEdit {
+                    start,
+                    end: range.end,
+                    tokens: body.tokens().to_vec(),
+                });
             }
         }
         None if !body.tokens().is_empty() => {
@@ -2839,7 +2931,11 @@ fn type_declaration_in_origin(
                 .map_or(tokens.len(), |index| index + 1);
             let mut written = vec![single_space()];
             append_syntax_tokens(&mut written, body, None);
-            edits.push(TokenEdit { start: at, end: at, tokens: written });
+            edits.push(TokenEdit {
+                start: at,
+                end: at,
+                tokens: written,
+            });
         }
         None => {}
     }
@@ -2860,7 +2956,11 @@ fn type_declaration_in_origin(
             while edit.start < edit.end && tokens[edit.start].kind.is_trivia() {
                 edit.start += 1;
             }
-            let leading = edit.tokens.iter().take_while(|token| token.kind.is_trivia()).count();
+            let leading = edit
+                .tokens
+                .iter()
+                .take_while(|token| token.kind.is_trivia())
+                .count();
             edit.tokens.drain(..leading);
         }
         rebuilt.extend(tokens[cursor..edit.start].iter().cloned());
@@ -2872,12 +2972,7 @@ fn type_declaration_in_origin(
 }
 
 /// Rebuilds a modifier call.
-extern "C" fn modifier_call_syntax(
-    origin: u64,
-    namespace: u64,
-    name: u64,
-    argument: u64,
-) -> u64 {
+extern "C" fn modifier_call_syntax(origin: u64, namespace: u64, name: u64, argument: u64) -> u64 {
     let namespace = syntax_value(namespace);
     let name = syntax_value(name);
     let argument = syntax_value(argument);
@@ -3051,12 +3146,7 @@ extern "C" fn type_parameter_syntax(
     }
     if let Some(syntax) = &origin_syntax {
         let parameter = type_parameter(syntax);
-        let origin_name = parameter
-            .pattern
-            .names()
-            .first()
-            .copied()
-            .unwrap_or("");
+        let origin_name = parameter.pattern.names().first().copied().unwrap_or("");
         let name_text: String = name
             .tokens()
             .iter()
@@ -3065,10 +3155,16 @@ extern "C" fn type_parameter_syntax(
             .collect();
         let origin_default = parameter.default.as_ref().map(|ty| ty.syntax());
         let default_matches = match (origin_default, default.tokens().is_empty()) {
-            (Some(origin), false) => {
-                origin.tokens().iter().filter(|token| !token.kind.is_trivia()).map(|token| token.text.as_str())
-                    .eq(default.tokens().iter().filter(|token| !token.kind.is_trivia()).map(|token| token.text.as_str()))
-            }
+            (Some(origin), false) => origin
+                .tokens()
+                .iter()
+                .filter(|token| !token.kind.is_trivia())
+                .map(|token| token.text.as_str())
+                .eq(default
+                    .tokens()
+                    .iter()
+                    .filter(|token| !token.kind.is_trivia())
+                    .map(|token| token.text.as_str())),
             (None, true) => true,
             _ => false,
         };
@@ -3229,7 +3325,11 @@ mod tests {
             rebuilt.tokens = Arc::from(tokens);
             let rebuilt = with_arena(|arena| u64::from(arena.insert_syntax(rebuilt)));
             assert_eq!(syntax_or_origin(quoted, rebuilt), quoted);
-            assert_eq!(syntax_or_origin(quoted, origin), origin, "the name's hygiene differs");
+            assert_eq!(
+                syntax_or_origin(quoted, origin),
+                origin,
+                "the name's hygiene differs"
+            );
         });
     }
 
@@ -3239,7 +3339,9 @@ mod tests {
             assert_eq!(classify_expr(syntax), 1);
             let parts = call_parts(syntax);
             assert!(with_arena(|arena| {
-                arena.parsed(parts.first.into(), NodeKind::Expression).is_some()
+                arena
+                    .parsed(parts.first.into(), NodeKind::Expression)
+                    .is_some()
             }));
             assert_eq!(classify_expr(parts.first), 1);
             assert_eq!(call_syntax(syntax, parts.first, parts.second), syntax);
@@ -3253,7 +3355,10 @@ mod tests {
         let (a, b) = with_arena(|arena| {
             let a = crate::macro_expand::syntax_ops::syntax_from_text("a", &mut next);
             let b = crate::macro_expand::syntax_ops::syntax_from_text("b", &mut next);
-            (u64::from(arena.insert_syntax(a)), u64::from(arena.insert_syntax(b)))
+            (
+                u64::from(arena.insert_syntax(a)),
+                u64::from(arena.insert_syntax(b)),
+            )
         });
         assert_eq!(syntax_text_of(sequence_syntax(0, a, b)), "a b");
         assert_eq!(syntax_text_of(sequence_syntax(0, a, empty_syntax())), "a");
@@ -3407,9 +3512,14 @@ mod tests {
     #[test]
     fn a_shared_symbol_binds_to_its_one_implementation() {
         let mut implemented = std::collections::HashMap::new();
-        for intrinsic in INTRINSICS.iter().filter(|intrinsic| intrinsic.implemented()) {
+        for intrinsic in INTRINSICS
+            .iter()
+            .filter(|intrinsic| intrinsic.implemented())
+        {
             assert!(
-                implemented.insert(intrinsic.symbol, intrinsic.name).is_none(),
+                implemented
+                    .insert(intrinsic.symbol, intrinsic.name)
+                    .is_none(),
                 "two implementations of {}",
                 intrinsic.symbol
             );

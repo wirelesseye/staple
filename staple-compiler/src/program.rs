@@ -1460,7 +1460,8 @@ impl ProgramLoader {
         self.module_root = Some(module_root.clone());
         self.ensure_standard_library_dependency()?;
         let edited = self.insert_source(source_path.clone(), source)?;
-        self.edited_sources.push((source_path.clone(), source.to_owned()));
+        self.edited_sources
+            .push((source_path.clone(), source.to_owned()));
         if let Some(configured_root) = self.package_root_path.clone() {
             let root_name = configured_root.file_name().ok_or_else(|| {
                 LoadDiagnostic::source(path, None, "package root path has no file name")
@@ -2007,10 +2008,18 @@ impl ProgramLoader {
         // in a block is scanned as a module of its own.
         let mut block_uses = Vec::new();
         find_block_use_declarations(&self.modules[module.0].syntax.items, &mut block_uses);
-        ignored.extend(block_uses.iter().map(|declaration| declaration.syntax.span.to_range()));
+        ignored.extend(
+            block_uses
+                .iter()
+                .map(|declaration| declaration.syntax.span.to_range()),
+        );
         let mut block_modules = Vec::new();
         find_block_submodules(&self.modules[module.0].syntax.items, &mut block_modules);
-        ignored.extend(block_modules.iter().map(|declaration| declaration.syntax.span.to_range()));
+        ignored.extend(
+            block_modules
+                .iter()
+                .map(|declaration| declaration.syntax.span.to_range()),
+        );
         let tokens = self.modules[module.0]
             .syntax
             .syntax

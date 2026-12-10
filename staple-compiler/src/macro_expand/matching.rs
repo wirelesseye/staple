@@ -365,9 +365,7 @@ pub(super) fn meta_type_matches(expected: &MetaType, argument: &Expression) -> b
             })
         }
         MetaType::Visibility => matches!(argument, Expression::VisibilityArgument(_)),
-        MetaType::MacroCallMetadata | MetaType::ProductTypeField => {
-            false
-        }
+        MetaType::MacroCallMetadata | MetaType::ProductTypeField => false,
         MetaType::Syntax => true,
         MetaType::SyntaxNode => !matches!(argument, Expression::SyntaxArgument(_)),
         MetaType::Expr => !matches!(
@@ -719,13 +717,7 @@ fn match_slotted_contents(
         let checkpoint = *next_syntax_id;
         if let Some(mut values) = match_slotted_contents(parent, cursor, end, rest, next_syntax_id)
         {
-            values.insert(
-                0,
-                (
-                    None,
-                    MatchedValue::Structured,
-                ),
-            );
+            values.insert(0, (None, MatchedValue::Structured));
             return Some(values);
         }
         *next_syntax_id = checkpoint;
@@ -758,9 +750,9 @@ fn match_sequence_contents(
             && let Some((docs, doc_end)) = leading_doc_modifiers(parent, cursor, end)
         {
             for doc in docs {
-                values.push(MatchedValue::Syntax(SyntaxValue::Modifier(OpaqueModifier {
-                    invocation: doc,
-                })));
+                values.push(MatchedValue::Syntax(SyntaxValue::Modifier(
+                    OpaqueModifier { invocation: doc },
+                )));
             }
             cursor = doc_end;
             continue;
@@ -854,7 +846,8 @@ pub(super) fn match_syntax_fragment(
             return if empty {
                 Some(MatchedValue::Structured)
             } else {
-                match_syntax_fragment(element, syntax, next_syntax_id).map(|_| MatchedValue::Structured)
+                match_syntax_fragment(element, syntax, next_syntax_id)
+                    .map(|_| MatchedValue::Structured)
             };
         }
         MetaType::Sequence(element) => {
@@ -863,8 +856,7 @@ pub(super) fn match_syntax_fragment(
             return Some(MatchedValue::Sequence(values.into()));
         }
         MetaType::TypeParameter | MetaType::TypeParameters => {
-            let (value, consumed) =
-                parse_parameter_syntax(expected, syntax, next_syntax_id)?;
+            let (value, consumed) = parse_parameter_syntax(expected, syntax, next_syntax_id)?;
             return (skip_trivia(syntax.tokens(), consumed, syntax.tokens().len())
                 == syntax.tokens().len())
             .then_some(value);
@@ -874,7 +866,8 @@ pub(super) fn match_syntax_fragment(
             return Some(MatchedValue::Structured);
         }
         MetaType::Delimited(_, _) => {
-            return delimiter_argument_value(expected, syntax, next_syntax_id).map(MatchedValue::Syntax);
+            return delimiter_argument_value(expected, syntax, next_syntax_id)
+                .map(MatchedValue::Syntax);
         }
         _ => {}
     }
@@ -992,9 +985,7 @@ pub(super) fn match_syntax_leaf(
             {
                 return None;
             }
-            SyntaxValue::Modifier(OpaqueModifier {
-                invocation,
-            })
+            SyntaxValue::Modifier(OpaqueModifier { invocation })
         }
         MetaType::Visibility => {
             let (value, ids) = expression()?;
@@ -1030,7 +1021,10 @@ pub(super) fn type_category_matches(expected: &MetaType, ty: &Type) -> bool {
     }
 }
 
-pub(super) fn structural_syntax_value(syntax: &Syntax, next_syntax_id: &mut usize) -> Option<SyntaxValue> {
+pub(super) fn structural_syntax_value(
+    syntax: &Syntax,
+    next_syntax_id: &mut usize,
+) -> Option<SyntaxValue> {
     let tokens = syntax
         .tokens()
         .iter()
@@ -1371,7 +1365,10 @@ fn category_argument_syntax(argument: &Expression) -> Option<(&Syntax, bool)> {
 /// Parentheses normally delimit a compound category argument and are removed.
 /// If their contents are not a complete type, retry with the parentheses as
 /// part of the type so product types can use their natural spelling.
-pub(super) fn parse_type_argument(argument: &Expression, next_syntax_id: &mut usize) -> Option<Type> {
+pub(super) fn parse_type_argument(
+    argument: &Expression,
+    next_syntax_id: &mut usize,
+) -> Option<Type> {
     let (syntax, grouped) = category_argument_syntax(argument)?;
     if grouped && let Ok(ty) = staple_syntax::parse_type_fragment(syntax, true, next_syntax_id) {
         return Some(ty);
@@ -1385,7 +1382,10 @@ pub(super) fn parse_type_argument(argument: &Expression, next_syntax_id: &mut us
 /// valid, then retain the parentheses when they form the pattern itself. This
 /// lets `(left, right)` be captured directly as a product pattern while keeping
 /// `((left, right))` and `(Some value)` compatible with existing macros.
-pub(super) fn parse_pattern_argument(argument: &Expression, next_syntax_id: &mut usize) -> Option<Pattern> {
+pub(super) fn parse_pattern_argument(
+    argument: &Expression,
+    next_syntax_id: &mut usize,
+) -> Option<Pattern> {
     let (syntax, grouped) = category_argument_syntax(argument)?;
     if grouped
         && let Ok(pattern) = staple_syntax::parse_pattern_fragment(syntax, true, next_syntax_id)
@@ -1395,7 +1395,10 @@ pub(super) fn parse_pattern_argument(argument: &Expression, next_syntax_id: &mut
     staple_syntax::parse_pattern_fragment(syntax, false, next_syntax_id).ok()
 }
 
-pub(super) fn meta_argument_expression<'a>(expected: &MetaType, argument: &'a Expression) -> &'a Expression {
+pub(super) fn meta_argument_expression<'a>(
+    expected: &MetaType,
+    argument: &'a Expression,
+) -> &'a Expression {
     if matches!(
         expected,
         MetaType::Syntax | MetaType::SyntaxNode | MetaType::Expr

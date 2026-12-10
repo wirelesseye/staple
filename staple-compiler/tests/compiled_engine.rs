@@ -34,8 +34,10 @@ fn expanded_items(source: &str) -> String {
         .unwrap_or_else(|error| panic!("load: {error}"));
     let config = MacroBuildConfig::for_embedding().expect("the macro server is found");
     let backend = CompiledMacroBackend::new(config).expect("the backend starts");
-    let expanded = with_macro_backend(Box::new(backend), || staple_compiler::expand_macros(program))
-        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    let expanded = with_macro_backend(Box::new(backend), || {
+        staple_compiler::expand_macros(program)
+    })
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
     let items = &expanded.module(expanded.entry()).syntax.items;
     staple_syntax::with_compact_syntax_debug(|| format!("{items:#?}"))
 }
@@ -174,7 +176,9 @@ macro fails_inner: move Expr -> Expr = move value => { let n: I32 = \"text\"; va
         .count();
     assert_eq!(reports, 1, "{messages:#?}");
     assert!(
-        !messages.iter().any(|message| message.contains("internal error")),
+        !messages
+            .iter()
+            .any(|message| message.contains("internal error")),
         "{messages:#?}"
     );
 }
@@ -238,11 +242,17 @@ impl MacroBackend for CountingChecks {
         self.inner.available(overload)
     }
 
-    fn prepare(&mut self, request: ClosureLibraryRequest<'_>) -> Result<Vec<SyntaxId>, Vec<Diagnostic>> {
+    fn prepare(
+        &mut self,
+        request: ClosureLibraryRequest<'_>,
+    ) -> Result<Vec<SyntaxId>, Vec<Diagnostic>> {
         self.inner.prepare(request)
     }
 
-    fn check(&mut self, request: CodeCheckRequest<'_>) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
+    fn check(
+        &mut self,
+        request: CodeCheckRequest<'_>,
+    ) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
         let result = self.inner.check(request);
         if let Some(Ok(outcome)) = &result {
             self.checks.lock().unwrap().push(*outcome);
@@ -280,8 +290,10 @@ pub def main = () => 0
             inner: CompiledMacroBackend::new(config).expect("a backend starts"),
             checks: checks.clone(),
         };
-        with_macro_backend(Box::new(backend), || NameResolver::new().resolve_program(program))
-            .unwrap_or_else(|errors| panic!("{errors:?}"));
+        with_macro_backend(Box::new(backend), || {
+            NameResolver::new().resolve_program(program)
+        })
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
     }
     let checks = checks.lock().unwrap();
     assert_eq!(checks.len(), 2, "both builds ask for the check: {checks:?}");
@@ -302,7 +314,10 @@ macro @clone_item: Item -> Item = item => Clone.clone item
 type Documented = I32
 ",
     );
-    assert!(cloned.contains("\" A documented type.\""), "Clone.clone dropped docs:\n{cloned}");
+    assert!(
+        cloned.contains("\" A documented type.\""),
+        "Clone.clone dropped docs:\n{cloned}"
+    );
 
     let grouped = expanded_items(
         "\
@@ -350,7 +365,11 @@ typegroup Switch {
 type After
 ",
     );
-    for docs in ["\" Outer docs.\"", "\" Docs after the modifiers.\"", "\" Enabled docs.\""] {
+    for docs in [
+        "\" Outer docs.\"",
+        "\" Docs after the modifiers.\"",
+        "\" Enabled docs.\"",
+    ] {
         assert_eq!(
             expanded.matches(docs).count(),
             1,
@@ -374,7 +393,10 @@ type Twice = I32
 ",
     );
     assert!(expanded.contains("Twice"), "{expanded}");
-    assert!(!expanded.contains("Modified("), "a modifier was left:\n{expanded}");
+    assert!(
+        !expanded.contains("Modified("),
+        "a modifier was left:\n{expanded}"
+    );
 }
 
 #[test]

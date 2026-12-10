@@ -15,9 +15,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use staple_compiler::macro_build::{CompiledMacroBackend, LibraryRecord, MacroBuildConfig};
 use staple_compiler::{
-    BindingType, ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CompiledCall, ConstantCall, MacroBackend,
-    ModuleId, NameResolver,
-    OverloadId, Program, ResolvedModule,
+    BindingType, ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CompiledCall, ConstantCall,
+    MacroBackend, ModuleId, NameResolver, OverloadId, Program, ResolvedModule,
 };
 use staple_syntax::{Diagnostic, Syntax, SyntaxId};
 
@@ -131,8 +130,7 @@ impl MacroBuilds {
     ) -> (Option<ResolvedModule>, Vec<Diagnostic>) {
         let backend = Box::new(self.backend.clone());
         let resolved = staple_compiler::with_macro_backend(backend, || {
-            NameResolver::new()
-                .resolve_program_recovering(program)
+            NameResolver::new().resolve_program_recovering(program)
         });
         if let Some(version) = self.backend.lock().finish_analysis() {
             let start = (self.last_edit + BUILD_DELAY).max(Instant::now());
@@ -229,7 +227,9 @@ struct SharedBackend(Arc<Mutex<CompiledMacroBackend>>);
 
 impl SharedBackend {
     fn lock(&self) -> MutexGuard<'_, CompiledMacroBackend> {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -262,7 +262,10 @@ impl MacroBackend for SharedBackend {
         self.lock().prepare_unchanged(program, entry, inputs)
     }
 
-    fn check(&mut self, request: CodeCheckRequest<'_>) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
+    fn check(
+        &mut self,
+        request: CodeCheckRequest<'_>,
+    ) -> Option<Result<CodeCheck, Vec<Diagnostic>>> {
         self.lock().check(request)
     }
 

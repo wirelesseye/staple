@@ -38,7 +38,12 @@ impl MacroExpander {
 
     /// Freshens syntax reparsed from spliced tokens, each node taking the
     /// hygiene its tokens recorded.
-    pub(super) fn freshen_by_tokens(&mut self, value: &mut SyntaxValue, module: ModuleId, mark: u64) {
+    pub(super) fn freshen_by_tokens(
+        &mut self,
+        value: &mut SyntaxValue,
+        module: ModuleId,
+        mark: u64,
+    ) {
         let previous = std::mem::replace(&mut self.token_hygiene, true);
         match value {
             SyntaxValue::Ident(_) | SyntaxValue::Call(_) | SyntaxValue::Unstructured(_) => {
@@ -60,7 +65,12 @@ impl MacroExpander {
         self.token_hygiene = previous;
     }
 
-    pub(super) fn freshen_expression(&mut self, expression: &mut Expression, module: ModuleId, mark: u64) {
+    pub(super) fn freshen_expression(
+        &mut self,
+        expression: &mut Expression,
+        module: ModuleId,
+        mark: u64,
+    ) {
         self.freshen_syntax(expression_syntax_mut(expression), module, mark);
         // A generated reference that lies outside the outermost invocation
         // reports that invocation as its caller location, like `std.source`.
@@ -227,7 +237,9 @@ impl Marks {
             Marks::Quoted(marks) => syntax
                 .tokens()
                 .iter()
-                .find(|token| token.kind == staple_syntax::TokenKind::Identifier && token.text == name)
+                .find(|token| {
+                    token.kind == staple_syntax::TokenKind::Identifier && token.text == name
+                })
                 .and_then(|token| token.hygiene)
                 .map(|(_, mark)| mark)
                 .filter(|mark| marks.contains(mark)),
@@ -236,7 +248,8 @@ impl Marks {
 
     /// The new name of a binder, when this pass renames it.
     fn binder(&self, syntax: &Syntax, name: &str) -> Option<String> {
-        self.mark(syntax, name).map(|mark| hygienic_name(name, mark))
+        self.mark(syntax, name)
+            .map(|mark| hygienic_name(name, mark))
     }
 
     /// Whether a use of `name` refers to the binder renamed to `renamed`.
@@ -839,7 +852,12 @@ fn freshen_default_bound(
     freshen_type(expander, &mut bound.default, module, mark);
 }
 
-pub(super) fn freshen_item(expander: &mut MacroExpander, item: &mut Item, module: ModuleId, mark: u64) {
+pub(super) fn freshen_item(
+    expander: &mut MacroExpander,
+    item: &mut Item,
+    module: ModuleId,
+    mark: u64,
+) {
     match item {
         Item::Modified(modified) => {
             expander.freshen_syntax(&mut modified.syntax, module, mark);

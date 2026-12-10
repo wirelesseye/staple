@@ -108,7 +108,9 @@ impl MacroExpander {
             return Some(Some(SyntaxValue::Item(Box::new(item.clone()))));
         }
         let mut bound = HashMap::new();
-        for ((pattern, expected), argument) in parts.parameters.iter().zip(parameters).zip(&arguments) {
+        for ((pattern, expected), argument) in
+            parts.parameters.iter().zip(parameters).zip(&arguments)
+        {
             if !bind_tree(pattern, expected, argument, &mut bound) {
                 self.diagnostics.push(Diagnostic::new(
                     definition.declaration.syntax.span.clone(),
@@ -121,7 +123,11 @@ impl MacroExpander {
         let Some(syntax) = self.fill_template_body(definition, parts.body, &bound) else {
             return Some(None);
         };
-        let mut value = match compiled_call::compiled_result(&definition.result, syntax, &mut self.next_syntax_id) {
+        let mut value = match compiled_call::compiled_result(
+            &definition.result,
+            syntax,
+            &mut self.next_syntax_id,
+        ) {
             Ok(ExpandedSyntax(value)) => value,
             Err(message) => {
                 self.diagnostics
@@ -131,7 +137,10 @@ impl MacroExpander {
         };
         // The names the quotation binds take its mark, and each node resolves
         // where its tokens were written, as a compiled call's result does.
-        let marks = Marks::Quoted(compiled_call::quotation_marks(&value, first_mark..self.next_mark));
+        let marks = Marks::Quoted(compiled_call::quotation_marks(
+            &value,
+            first_mark..self.next_mark,
+        ));
         let mark = self.next_mark;
         alpha_rename_value(&mut value, &marks);
         self.freshen_by_tokens(&mut value, definition.key.module, mark);
@@ -190,8 +199,10 @@ impl MacroExpander {
                 }
                 None if quote_result_type(&definition.result) => definition.result.clone(),
                 None => {
-                    self.diagnostics
-                        .push(Diagnostic::new(quote.syntax.span.clone(), NO_PARSE_QUOTE_CONTEXT));
+                    self.diagnostics.push(Diagnostic::new(
+                        quote.syntax.span.clone(),
+                        NO_PARSE_QUOTE_CONTEXT,
+                    ));
                     return None;
                 }
             },
@@ -218,11 +229,15 @@ impl MacroExpander {
         // `parse_quote` reads its tokens as the category its context names.
         if expected != MetaType::Syntax
             && expected != definition.result
-            && compiled_call::compiled_result(&expected, filled.clone(), &mut self.next_syntax_id).is_err()
+            && compiled_call::compiled_result(&expected, filled.clone(), &mut self.next_syntax_id)
+                .is_err()
         {
             self.diagnostics.push(Diagnostic::new(
                 quote.contents.span.clone(),
-                format!("quotation cannot be interpreted as {}", format_meta_type(&expected)),
+                format!(
+                    "quotation cannot be interpreted as {}",
+                    format_meta_type(&expected)
+                ),
             ));
             return None;
         }
@@ -303,7 +318,12 @@ fn joined_syntax(fragments: &[Syntax], like: &Syntax) -> Syntax {
         append_syntax_tokens(&mut tokens, fragment, root_hygiene(fragment));
     }
     let length = syntax_ops::number_stream(&mut tokens);
-    let source: Arc<str> = Arc::from(tokens.iter().map(|token| token.text.as_str()).collect::<String>());
+    let source: Arc<str> = Arc::from(
+        tokens
+            .iter()
+            .map(|token| token.text.as_str())
+            .collect::<String>(),
+    );
     let mut syntax = fragments.first().unwrap_or(like).clone();
     syntax.tokens = Arc::from(tokens);
     syntax.token_range = 0..syntax.tokens.len();
@@ -424,7 +444,15 @@ mod tests {
                 .filter(|entry| **entry == (name.to_owned(), template))
                 .count()
         };
-        assert_eq!((count("if", true), count("if", false)), (3, 5), "{classified:?}");
-        assert_eq!((count("when", true), count("when", false)), (0, 1), "{classified:?}");
+        assert_eq!(
+            (count("if", true), count("if", false)),
+            (3, 5),
+            "{classified:?}"
+        );
+        assert_eq!(
+            (count("when", true), count("when", false)),
+            (0, 1),
+            "{classified:?}"
+        );
     }
 }

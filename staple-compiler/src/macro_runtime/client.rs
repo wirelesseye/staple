@@ -74,8 +74,9 @@ impl MacroClient {
     /// Creates a client that spawns the currently running `staple` executable
     /// (`std::env::current_exe`) and reads `STAPLE_MACRO_TIMEOUT` if set.
     pub fn new() -> Result<Self, String> {
-        let binary = std::env::current_exe()
-            .map_err(|error| format!("internal error: could not locate `staple` binary: {error}"))?;
+        let binary = std::env::current_exe().map_err(|error| {
+            format!("internal error: could not locate `staple` binary: {error}")
+        })?;
         Ok(Self::with_binary(binary))
     }
 
@@ -406,7 +407,9 @@ mod unix {
                     intrinsics_checksum: expected_checksum,
                 },
             )
-            .map_err(|error| format!("internal error: macro server handshake write failed: {error}"))?;
+            .map_err(|error| {
+                format!("internal error: macro server handshake write failed: {error}")
+            })?;
 
             let reply = read_frame(&mut self.stream).map_err(|error| {
                 format!("internal error: macro server handshake read failed: {error}")
@@ -434,9 +437,9 @@ mod unix {
                     }
                     Ok(())
                 }
-                Some(Message::Error { message, .. }) => {
-                    Err(format!("internal error: macro server handshake failed: {message}"))
-                }
+                Some(Message::Error { message, .. }) => Err(format!(
+                    "internal error: macro server handshake failed: {message}"
+                )),
                 Some(other) => Err(format!(
                     "internal error: unexpected macro server handshake reply: {other:?}"
                 )),
@@ -697,14 +700,11 @@ mod unix {
     }
 
     fn is_overflow_message(line: &str) -> bool {
-        line.contains("overflowed its stack") || line.contains("fatal runtime error: stack overflow")
+        line.contains("overflowed its stack")
+            || line.contains("fatal runtime error: stack overflow")
     }
 
-    pub(super) fn classify_crash(
-        subject: &str,
-        signal: Option<c_int>,
-        stderr: &[u8],
-    ) -> String {
+    pub(super) fn classify_crash(subject: &str, signal: Option<c_int>, stderr: &[u8]) -> String {
         let stderr_text = String::from_utf8_lossy(stderr);
         if matches!(signal, Some(SIGABRT | SIGSEGV))
             && (stderr_text.contains("overflowed its stack")

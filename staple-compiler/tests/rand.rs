@@ -483,7 +483,10 @@ fn float_ranges_reject_infinite_spans() {
         ));
         assert!(!output.status.success(), "{range}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("between: float range must have a finite span"), "{stderr}");
+        assert!(
+            stderr.contains("between: float range must have a finite span"),
+            "{stderr}"
+        );
     }
 }
 
@@ -498,7 +501,10 @@ let uniform = Uniform.new (5..5)
     );
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Uniform.new: range cannot be sampled"), "{stderr}");
+    assert!(
+        stderr.contains("Uniform.new: range cannot be sampled"),
+        "{stderr}"
+    );
     assert!(stderr.contains("<stdin>.sta:3:"), "{stderr}");
 }
 

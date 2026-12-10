@@ -1493,16 +1493,12 @@ impl<'a> BodyCloner<'a> {
             LoweredExpressionKind::Float(float) => LoweredExpressionKind::Float(float),
             LoweredExpressionKind::String(string) => LoweredExpressionKind::String(string),
             LoweredExpressionKind::CString(c_string) => LoweredExpressionKind::CString(c_string),
-            LoweredExpressionKind::SyntaxClone { value } => {
-                LoweredExpressionKind::SyntaxClone {
-                    value: self.clone_expression(value),
-                }
-            }
-            LoweredExpressionKind::SyntaxOrigin { value } => {
-                LoweredExpressionKind::SyntaxOrigin {
-                    value: self.clone_expression(value),
-                }
-            }
+            LoweredExpressionKind::SyntaxClone { value } => LoweredExpressionKind::SyntaxClone {
+                value: self.clone_expression(value),
+            },
+            LoweredExpressionKind::SyntaxOrigin { value } => LoweredExpressionKind::SyntaxOrigin {
+                value: self.clone_expression(value),
+            },
             LoweredExpressionKind::SyntaxIdentSpelling { value } => {
                 LoweredExpressionKind::SyntaxIdentSpelling {
                     value: self.clone_expression(value),
@@ -1887,10 +1883,12 @@ impl<'a> BodyCloner<'a> {
                 test: super::LoweredPatternTestPlan::undecided(CheckedType::Error),
             });
         };
-        let concrete_subject = if matches!(pattern.kind, super::LoweredPatternKind::Nominal { .. }) {
+        let concrete_subject = if matches!(pattern.kind, super::LoweredPatternKind::Nominal { .. })
+        {
             self.program.concrete_syntax_subject(&self.ty(subject))
         } else {
-            self.program.concrete_syntax_representation(&self.ty(subject))
+            self.program
+                .concrete_syntax_representation(&self.ty(subject))
         };
         let value_type = self.ty(&pattern.value_type);
         let shape = super::pattern_plan_shape_from_kind(&pattern.kind, pattern.test.identity);
@@ -1902,7 +1900,11 @@ impl<'a> BodyCloner<'a> {
             &|id| self.program.types.get(id).and_then(|meta| meta.builtin),
             string_representation.as_ref(),
             &|id| self.program.is_syntax_node_type_id(id),
-            &|ty| self.program.syntax_node_representation(ty).or_else(|| self.program.recursive_representation(ty)),
+            &|ty| {
+                self.program
+                    .syntax_node_representation(ty)
+                    .or_else(|| self.program.recursive_representation(ty))
+            },
         ) {
             Ok(result) => result,
             Err(message) => {
@@ -2744,7 +2746,8 @@ impl<'a> BodyCloner<'a> {
                                 .and_then(|symbol| symbol.function)
                                 == Some(closure.function)
                         {
-                            value_type = CheckedType::Function(Box::new(concrete_function_type.clone()));
+                            value_type =
+                                CheckedType::Function(Box::new(concrete_function_type.clone()));
                         }
                         let symbol = self.program.symbols.get(capture.capture.symbol);
                         LoweredClosureCapture {
@@ -5170,7 +5173,11 @@ impl<'a> BodyValidator<'a> {
                 &|id| self.program.types.get(id).and_then(|meta| meta.builtin),
                 self.program.semantic_ids.string_representation.as_ref(),
                 &|id| self.program.is_syntax_node_type_id(id),
-                &|ty| self.program.syntax_node_representation(ty).or_else(|| self.program.recursive_representation(ty)),
+                &|ty| {
+                    self.program
+                        .syntax_node_representation(ty)
+                        .or_else(|| self.program.recursive_representation(ty))
+                },
             ) {
                 Ok((mut expected, child_subjects)) => {
                     expected.refined = pattern.test.refined.clone();
@@ -5192,8 +5199,7 @@ impl<'a> BodyValidator<'a> {
                         let Some(child) = self.body.patterns.get(*child) else {
                             continue;
                         };
-                        let representation =
-                            self.program.concrete_syntax_representation(subject);
+                        let representation = self.program.concrete_syntax_representation(subject);
                         let wrapper = self.program.concrete_syntax_subject(subject);
                         if !unresolved(&child.test.subject)
                             && child.test.subject != *subject
@@ -6331,9 +6337,9 @@ mod tests {
             }
         }
         for (_, call) in body.calls.iter() {
-            assert!(!contains_type_parameter(&CheckedType::Function(
-                Box::new(call.function_type.clone())
-            )));
+            assert!(!contains_type_parameter(&CheckedType::Function(Box::new(
+                call.function_type.clone()
+            ))));
             assert!(!contains_type_parameter(&call.result_type));
             for argument in &call.arguments {
                 assert!(!contains_type_parameter(&argument.expected));

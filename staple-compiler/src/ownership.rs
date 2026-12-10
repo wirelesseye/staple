@@ -153,7 +153,9 @@ impl<'a> OwnershipChecker<'a> {
                 }
             }
             Pattern::At(at) => {
-                self.collect_top_level_pattern(&Pattern::Binding(Box::new(at.binding.as_ref().clone())));
+                self.collect_top_level_pattern(&Pattern::Binding(Box::new(
+                    at.binding.as_ref().clone(),
+                )));
                 self.collect_top_level_pattern(&at.pattern);
             }
             Pattern::Product(product) => {
@@ -1048,7 +1050,9 @@ impl<'a> OwnershipChecker<'a> {
                 }
                 if let Some(symbol) = self.module.symbol_for(assignment.target.syntax().id) {
                     if self.states.get(&symbol) == Some(&ValueState::Moved) {
-                        self.info.reinitialized_assignments.insert(assignment.syntax.id);
+                        self.info
+                            .reinitialized_assignments
+                            .insert(assignment.syntax.id);
                     }
                     self.states.insert(symbol, ValueState::Available);
                 }
@@ -1188,7 +1192,10 @@ impl<'a> OwnershipChecker<'a> {
                 }
             }
             Pattern::At(at) => {
-                self.bind_pattern(&Pattern::Binding(Box::new(at.binding.as_ref().clone())), freeze);
+                self.bind_pattern(
+                    &Pattern::Binding(Box::new(at.binding.as_ref().clone())),
+                    freeze,
+                );
                 self.bind_pattern(&at.pattern, freeze);
             }
             Pattern::Product(value) => {

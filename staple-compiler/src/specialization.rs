@@ -893,7 +893,8 @@ impl ConstructorAdapterKey {
         callable_type: &CheckedFunctionType,
         origin: &Origin,
     ) -> Result<Self, Diagnostic> {
-        if !crate::contains_type_parameter(&CheckedType::Function(Box::new(callable_type.clone()))) {
+        if !crate::contains_type_parameter(&CheckedType::Function(Box::new(callable_type.clone())))
+        {
             return Self::new(symbol, type_id, adapter, callable_type, origin);
         }
         Ok(Self {

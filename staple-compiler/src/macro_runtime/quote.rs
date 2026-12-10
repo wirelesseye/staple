@@ -110,7 +110,10 @@ pub(crate) extern "C" fn quote_begin(template: u64) -> u64 {
 /// Gives a quotation the value of its next distinct splice name.
 pub(crate) extern "C" fn quote_splice(quotation: u64, splice: u64) -> u64 {
     let added = with_arena(|arena| arena.push_quote_splice(quotation.into(), splice));
-    assert!(added, "quotation handle {quotation:#x} is not a quotation being filled");
+    assert!(
+        added,
+        "quotation handle {quotation:#x} is not a quotation being filled"
+    );
     quotation
 }
 

@@ -1633,7 +1633,14 @@ mod tests {
         assert_eq!(position("😀x\r\ny", "😀".len()), (0, 2));
         assert_eq!(position("😀x\r\ny", "😀x\r\n".len()), (1, 0));
         assert_eq!(position("x\ry", "x\r".len()), (1, 0));
-        let samples = ["", "x", "😀x\r\ny", "x\ry\n\nz\r\n\r\nw😀", "\n\r\r\n\n", "ab\r\n"];
+        let samples = [
+            "",
+            "x",
+            "😀x\r\ny",
+            "x\ry\n\nz\r\n\r\nw😀",
+            "\n\r\r\n\n",
+            "ab\r\n",
+        ];
         for source in samples {
             let lines = LineIndex::new(source);
             for offset in 0..=source.len() + 1 {
@@ -1879,7 +1886,9 @@ mod tests {
             .with_standard_library_root(stdlib_root)
             .load_source_at(&path, &source)
             .unwrap();
-        let resolved = crate::lsp::building_resolver().resolve_program(program).unwrap();
+        let resolved = crate::lsp::building_resolver()
+            .resolve_program(program)
+            .unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(&source).unwrap();
         let labels = labels(
@@ -2156,7 +2165,9 @@ mod tests {
             .with_standard_library_root(stdlib)
             .load_source_at(&path, &source)
             .unwrap();
-        let resolved = crate::lsp::building_resolver().resolve_program(program).unwrap();
+        let resolved = crate::lsp::building_resolver()
+            .resolve_program(program)
+            .unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(&source).unwrap();
         let labels = labels(

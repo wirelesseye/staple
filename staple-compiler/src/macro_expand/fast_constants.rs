@@ -81,7 +81,8 @@ impl MacroExpander {
     /// Whether the fast path is on for `module`: always in the standard
     /// library, and elsewhere unless the environment turns it off.
     pub(super) fn fast_path_enabled(&self, module: ModuleId) -> bool {
-        self.in_standard_library(module) || std::env::var(FAST_PATH_VARIABLE).map_or(true, |value| value != "off")
+        self.in_standard_library(module)
+            || std::env::var(FAST_PATH_VARIABLE).map_or(true, |value| value != "off")
     }
 
     /// Folds the top-level `const` `binding` of `module` here if its
@@ -97,7 +98,10 @@ impl MacroExpander {
             return FastFold::Declined;
         }
         let span = value.syntax().span.clone();
-        let unit = self.closure.unit_of(binding.syntax.id).unwrap_or(binding.syntax.id);
+        let unit = self
+            .closure
+            .unit_of(binding.syntax.id)
+            .unwrap_or(binding.syntax.id);
         let mut visiting = HashSet::from([unit]);
         let folded = match self.fold_binding(module, binding, &mut visiting) {
             Ok(folded) => folded,
@@ -193,7 +197,8 @@ impl MacroExpander {
                 .filter(|value| value.is_finite())
                 .map(f64::to_bits),
         };
-        bits.map(|bits| Folded::Float(float, bits)).ok_or(Stop::Declined)
+        bits.map(|bits| Folded::Float(float, bits))
+            .ok_or(Stop::Declined)
     }
 
     /// Folds `expression`, written in `module`, where `expected` is expected.
@@ -228,9 +233,10 @@ impl MacroExpander {
                 };
                 // Negation subtracts from zero, so `-0.0` is positive zero.
                 let negated = match folded {
-                    Folded::Float(FloatType::F32, bits) => {
-                        Folded::Float(FloatType::F32, u64::from((0.0 - f32::from_bits(bits as u32)).to_bits()))
-                    }
+                    Folded::Float(FloatType::F32, bits) => Folded::Float(
+                        FloatType::F32,
+                        u64::from((0.0 - f32::from_bits(bits as u32)).to_bits()),
+                    ),
                     Folded::Float(FloatType::F64, bits) => {
                         Folded::Float(FloatType::F64, (0.0 - f64::from_bits(bits)).to_bits())
                     }
@@ -247,7 +253,9 @@ impl MacroExpander {
             }
             Expression::Product(product) => {
                 let element_types = match expected {
-                    Expected::Product(types) if types.len() == product.elements.len() => types.clone(),
+                    Expected::Product(types) if types.len() == product.elements.len() => {
+                        types.clone()
+                    }
                     Expected::Unknown => vec![Expected::Unknown; product.elements.len()],
                     _ => return Err(Stop::Declined),
                 };
@@ -263,7 +271,8 @@ impl MacroExpander {
                         if element.spread || element.named_spread || element.designated {
                             return Err(Stop::Declined);
                         }
-                        let value = self.fold_expression(module, &element.value, expected, span, visiting)?;
+                        let value =
+                            self.fold_expression(module, &element.value, expected, span, visiting)?;
                         Ok((element.name.clone(), value))
                     })
                     .collect::<Result<_, Stop>>()?;
@@ -277,7 +286,8 @@ impl MacroExpander {
                 if matches!(ascribed, Expected::Other) {
                     return Err(Stop::Declined);
                 }
-                let folded = self.fold_expression(module, &ascription.value, &ascribed, span, visiting)?;
+                let folded =
+                    self.fold_expression(module, &ascription.value, &ascribed, span, visiting)?;
                 let folded = self.default_types(folded, span)?;
                 self.check_expected(folded, expected)
             }
@@ -297,14 +307,17 @@ impl MacroExpander {
     /// An integer literal, typed by its suffix or else by `expected`. A
     /// literal that doesn't fit its type is the type checker's to report.
     fn fold_integer_literal(literal: &str, expected: &Expected) -> Result<Folded, Stop> {
-        let decoded = staple_syntax::number_literal::decode_integer(literal).map_err(|_| Stop::Declined)?;
+        let decoded =
+            staple_syntax::number_literal::decode_integer(literal).map_err(|_| Stop::Declined)?;
         let value = i128::try_from(decoded.value).map_err(|_| Stop::Declined)?;
         let suffix = match decoded.suffix {
             Some(suffix) => Some(IntegerType::from_number_suffix(suffix).ok_or(Stop::Declined)?),
             None => None,
         };
         let integer = match (suffix, expected) {
-            (Some(suffix), Expected::Integer(expected)) if suffix != *expected => return Err(Stop::Declined),
+            (Some(suffix), Expected::Integer(expected)) if suffix != *expected => {
+                return Err(Stop::Declined);
+            }
             (Some(suffix), Expected::Unknown | Expected::Integer(_)) => Some(suffix),
             (None, Expected::Integer(expected)) => Some(*expected),
             (None, Expected::Unknown) => None,
@@ -324,14 +337,17 @@ impl MacroExpander {
 
     /// A float literal, typed by its suffix or else by `expected`.
     fn fold_float_literal(literal: &str, expected: &Expected) -> Result<Folded, Stop> {
-        let decoded = staple_syntax::number_literal::decode_float(literal).map_err(|_| Stop::Declined)?;
+        let decoded =
+            staple_syntax::number_literal::decode_float(literal).map_err(|_| Stop::Declined)?;
         let suffix = match decoded.suffix {
             Some(suffix) => Some(FloatType::from_number_suffix(suffix).ok_or(Stop::Declined)?),
             None => None,
         };
         match (suffix, expected) {
             (Some(suffix), Expected::Float(expected)) if suffix != *expected => Err(Stop::Declined),
-            (Some(float), Expected::Unknown | Expected::Float(_)) => Self::typed_float(&decoded.digits, float),
+            (Some(float), Expected::Unknown | Expected::Float(_)) => {
+                Self::typed_float(&decoded.digits, float)
+            }
             (None, Expected::Float(float)) => Self::typed_float(&decoded.digits, *float),
             (None, Expected::Unknown) => {
                 Self::typed_float(&decoded.digits, FloatType::F64)?;
@@ -362,7 +378,9 @@ impl MacroExpander {
                 if !integer.is_signed() {
                     return Err(Stop::Declined);
                 }
-                let Folded::Integer(value, _) = Self::fold_integer_literal(&literal.literal, &typed)? else {
+                let Folded::Integer(value, _) =
+                    Self::fold_integer_literal(&literal.literal, &typed)?
+                else {
                     return Err(Stop::Declined);
                 };
                 Ok(-value)
@@ -388,7 +406,10 @@ impl MacroExpander {
                 }
                 Ok(value)
             }
-            Expression::Integer(_) | Expression::Name(_) | Expression::Access(_) | Expression::TypeAscription(_) => {
+            Expression::Integer(_)
+            | Expression::Name(_)
+            | Expression::Access(_)
+            | Expression::TypeAscription(_) => {
                 match self.fold_expression(module, expression, &typed, span, visiting)? {
                     Folded::Integer(value, Some(found)) if found == integer => Ok(value),
                     _ => Err(Stop::Declined),
@@ -412,10 +433,12 @@ impl MacroExpander {
         };
         match expression {
             Expression::Integer(integer) => {
-                let decoded =
-                    staple_syntax::number_literal::decode_integer(&integer.literal).map_err(|_| Stop::Declined)?;
+                let decoded = staple_syntax::number_literal::decode_integer(&integer.literal)
+                    .map_err(|_| Stop::Declined)?;
                 match decoded.suffix {
-                    Some(suffix) => Ok(Some(IntegerType::from_number_suffix(suffix).ok_or(Stop::Declined)?)),
+                    Some(suffix) => Ok(Some(
+                        IntegerType::from_number_suffix(suffix).ok_or(Stop::Declined)?,
+                    )),
                     None => Ok(None),
                 }
             }
@@ -432,14 +455,18 @@ impl MacroExpander {
                 let right = self.arithmetic_type(module, &binary.right, visiting)?;
                 join(left, right)
             }
-            Expression::TypeAscription(ascription) => match self.expected_type(module, &ascription.ty) {
-                Expected::Integer(integer) => Ok(Some(integer)),
-                _ => Err(Stop::Declined),
-            },
-            Expression::Name(_) | Expression::Access(_) => match self.fold_reference(module, expression, visiting)? {
-                Folded::Integer(_, integer) => Ok(integer),
-                _ => Err(Stop::Declined),
-            },
+            Expression::TypeAscription(ascription) => {
+                match self.expected_type(module, &ascription.ty) {
+                    Expected::Integer(integer) => Ok(Some(integer)),
+                    _ => Err(Stop::Declined),
+                }
+            }
+            Expression::Name(_) | Expression::Access(_) => {
+                match self.fold_reference(module, expression, visiting)? {
+                    Folded::Integer(_, integer) => Ok(integer),
+                    _ => Err(Stop::Declined),
+                }
+            }
             _ => Err(Stop::Declined),
         }
     }
@@ -456,17 +483,29 @@ impl MacroExpander {
                 }
                 Ok(Folded::Integer(value, Some(*integer)))
             }
-            (folded @ Folded::Integer(_, Some(actual)), Expected::Integer(integer)) if actual == *integer => Ok(folded),
-            (Folded::UntypedFloat(digits), Expected::Float(float)) => Self::typed_float(&digits, *float),
-            (folded @ Folded::Float(actual, _), Expected::Float(float)) if actual == *float => Ok(folded),
+            (folded @ Folded::Integer(_, Some(actual)), Expected::Integer(integer))
+                if actual == *integer =>
+            {
+                Ok(folded)
+            }
+            (Folded::UntypedFloat(digits), Expected::Float(float)) => {
+                Self::typed_float(&digits, *float)
+            }
+            (folded @ Folded::Float(actual, _), Expected::Float(float)) if actual == *float => {
+                Ok(folded)
+            }
             (folded @ Folded::Literal(_), Expected::Other) => Ok(folded),
-            (Folded::Product { slotted, elements }, Expected::Product(types)) if types.len() == elements.len() => {
+            (Folded::Product { slotted, elements }, Expected::Product(types))
+                if types.len() == elements.len() =>
+            {
                 Ok(Folded::Product {
                     slotted,
                     elements: elements
                         .into_iter()
                         .zip(types)
-                        .map(|((name, element), expected)| Ok((name, self.check_expected(element, expected)?)))
+                        .map(|((name, element), expected)| {
+                            Ok((name, self.check_expected(element, expected)?))
+                        })
                         .collect::<Result<_, Stop>>()?,
                 })
             }
@@ -476,7 +515,11 @@ impl MacroExpander {
 
     /// The float type whose `from_bits` `call` calls: the item `from_bits`
     /// or `F.from_bits` names is a float companion's own `from_bits`.
-    fn from_bits_float(&self, module: ModuleId, call: &staple_syntax::CallExpression) -> Option<FloatType> {
+    fn from_bits_float(
+        &self,
+        module: ModuleId,
+        call: &staple_syntax::CallExpression,
+    ) -> Option<FloatType> {
         if call.spread {
             return None;
         }
@@ -484,13 +527,15 @@ impl MacroExpander {
             Expression::Name(name) if name.name == "from_bits" => {
                 (vec![name.name.clone()], name.syntax.definition_module)
             }
-            Expression::Access(access)
-                if matches!(&access.accessor, staple_syntax::Accessor::Name(name) if name == "from_bits") =>
+            Expression::Access(access) if matches!(&access.accessor, staple_syntax::Accessor::Name(name) if name == "from_bits") =>
             {
                 let Expression::Name(name) = access.value.as_ref() else {
                     return None;
                 };
-                (vec![name.name.clone(), "from_bits".to_string()], name.syntax.definition_module)
+                (
+                    vec![name.name.clone(), "from_bits".to_string()],
+                    name.syntax.definition_module,
+                )
             }
             _ => return None,
         };
@@ -504,7 +549,9 @@ impl MacroExpander {
             .values_named(&lookup, definition.map_or(module, ModuleId), &path);
         FloatType::ALL.into_iter().find(|float| {
             self.float_namespaces[*float as usize].is_some_and(|namespace| {
-                let own = self.closure.values_named(&lookup, namespace, &["from_bits".to_string()]);
+                let own = self
+                    .closure
+                    .values_named(&lookup, namespace, &["from_bits".to_string()]);
                 !own.is_empty() && own.iter().all(|item| found.contains(item))
             })
         })
@@ -591,7 +638,9 @@ impl MacroExpander {
                     && binding.name == *last
                     && !constants
                         .iter()
-                        .any(|(_, _, found): &(ModuleId, SyntaxId, Binding)| found.syntax.id == binding.syntax.id)
+                        .any(|(_, _, found): &(ModuleId, SyntaxId, Binding)| {
+                            found.syntax.id == binding.syntax.id
+                        })
                 {
                     constants.push((target, id, *binding.clone()));
                 }
@@ -614,7 +663,9 @@ impl MacroExpander {
     /// would write differently.
     fn write_folded(&mut self, folded: &Folded, span: &Span) -> Option<Expression> {
         match folded {
-            Folded::Integer(value, Some(integer)) => Some(self.write_integer(*value, *integer, span)),
+            Folded::Integer(value, Some(integer)) => {
+                Some(self.write_integer(*value, *integer, span))
+            }
             Folded::Float(float, bits) => self.write_float(*float, *bits, span),
             Folded::Literal(expression) => {
                 let mut expression = expression.clone();
@@ -658,7 +709,13 @@ impl MacroExpander {
         })
     }
 
-    fn binary(&mut self, operator: BinaryOperator, left: Expression, right: Expression, span: &Span) -> Expression {
+    fn binary(
+        &mut self,
+        operator: BinaryOperator,
+        left: Expression,
+        right: Expression,
+        span: &Span,
+    ) -> Expression {
         Expression::Binary(Box::new(staple_syntax::BinaryExpression {
             syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
             operator_syntax: Syntax::synthetic(self.fresh_id(), span.clone()),
@@ -690,11 +747,19 @@ impl MacroExpander {
         let (value, text, by_bits) = match float {
             FloatType::F32 => {
                 let value = f32::from_bits(bits as u32);
-                (f64::from(value), format_g(f64::from(value), 9), !value.is_finite() || bits == 0x8000_0000)
+                (
+                    f64::from(value),
+                    format_g(f64::from(value), 9),
+                    !value.is_finite() || bits == 0x8000_0000,
+                )
             }
             FloatType::F64 => {
                 let value = f64::from_bits(bits);
-                (value, format_g(value, 17), !value.is_finite() || bits == 0x8000_0000_0000_0000)
+                (
+                    value,
+                    format_g(value, 17),
+                    !value.is_finite() || bits == 0x8000_0000_0000_0000,
+                )
             }
         };
         if by_bits {
@@ -742,7 +807,11 @@ impl MacroExpander {
             format!("{magnitude}.0{suffix}")
         };
         let literal = float_literal(self, literal);
-        Some(if value < 0.0 { negate(self, literal) } else { literal })
+        Some(if value < 0.0 {
+            negate(self, literal)
+        } else {
+            literal
+        })
     }
 }
 
@@ -753,14 +822,23 @@ fn format_g(value: f64, precision: usize) -> String {
         return value.to_string();
     }
     if value == 0.0 {
-        return if value.is_sign_negative() { "-0".into() } else { "0".into() };
+        return if value.is_sign_negative() {
+            "-0".into()
+        } else {
+            "0".into()
+        };
     }
     let scientific = format!("{value:.*e}", precision - 1);
-    let (mantissa, exponent) = scientific.split_once('e').expect("`{:e}` writes an exponent");
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .expect("`{:e}` writes an exponent");
     let exponent: i32 = exponent.parse().expect("`{:e}` writes a decimal exponent");
     let trim = |digits: &str| -> String {
         if digits.contains('.') {
-            digits.trim_end_matches('0').trim_end_matches('.').to_string()
+            digits
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string()
         } else {
             digits.to_string()
         }

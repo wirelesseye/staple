@@ -62,10 +62,8 @@ fn run(source: &str) -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let base = std::env::temp_dir().join(format!(
-        "staple-bool-alias-{}-{nonce}",
-        std::process::id()
-    ));
+    let base =
+        std::env::temp_dir().join(format!("staple-bool-alias-{}-{nonce}", std::process::id()));
     let object = base.with_extension("o");
     let context = Context::create();
     CodeGenerator::new(&context)

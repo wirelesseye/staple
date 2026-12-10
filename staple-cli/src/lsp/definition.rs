@@ -2026,7 +2026,9 @@ mod tests {
             .with_standard_library_root(stdlib)
             .load_source_at(&path, &source)
             .unwrap();
-        let resolved = crate::lsp::building_resolver().resolve_program(program).unwrap();
+        let resolved = crate::lsp::building_resolver()
+            .resolve_program(program)
+            .unwrap();
         let typed = TypeChecker::new().check(resolved).unwrap();
         let module = parse(&source).unwrap();
         let entries = entries(&module, typed.resolved(), Some(&typed));

@@ -2513,7 +2513,11 @@ mod tests {
             .load_source_at(&path, &source)
             .unwrap();
         let typed = TypeChecker::new()
-            .check(crate::lsp::building_resolver().resolve_program(program).unwrap())
+            .check(
+                crate::lsp::building_resolver()
+                    .resolve_program(program)
+                    .unwrap(),
+            )
             .unwrap();
         let module = parse(&source).unwrap();
         let completion = index(&module, &typed);

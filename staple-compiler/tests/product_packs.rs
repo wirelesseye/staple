@@ -332,10 +332,7 @@ let slotted: (I32; Bool; I32) = (4; True; 5)
 println (Show.show slotted)
 "#
     ));
-    assert_eq!(
-        output,
-        "1 [yes [3]]\n1 [no [2]]\na [b [c]]\n4; yes; 5\n"
-    );
+    assert_eq!(output, "1 [yes [3]]\n1 [no [2]]\na [b [c]]\n4; yes; 5\n");
 }
 
 /// A pair has its own implementation, so the rest of `(A, B, C, ...T)` is at
@@ -429,7 +426,10 @@ def go = () => {
 
 go ()
 "#);
-    assert_eq!(output, "4 True (True, 3)\n1 True 3\n1 (y: \"p\", z: \"q\")\n");
+    assert_eq!(
+        output,
+        "4 True (True, 3)\n1 True 3\n1 (y: \"p\", z: \"q\")\n"
+    );
 }
 
 #[test]
@@ -559,10 +559,7 @@ def go = () => {
 go ()
 "#
     ));
-    assert_eq!(
-        output,
-        "loud [2 [loud]]\nloud [2 [loud]]\ndrop 3\ndrop 1\n"
-    );
+    assert_eq!(output, "loud [2 [loud]]\nloud [2 [loud]]\ndrop 3\ndrop 1\n");
 }
 
 #[test]

@@ -115,7 +115,9 @@ pub fn prepare_macro_library_object(
 
         let recorded = calls
             .iter()
-            .find(|call| call.definition_module == entry_module && call.declaration.name == *macro_name)
+            .find(|call| {
+                call.definition_module == entry_module && call.declaration.name == *macro_name
+            })
             .or(fallback_call.as_ref())
             .ok_or_else(|| format!("no recorded call for `{macro_name}`"))?;
         prepared_calls.push(TestMacroCall {

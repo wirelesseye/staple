@@ -35,13 +35,12 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 pub use codegen::*;
 pub use expansion_render::render_expanded_module;
 pub use lower::*;
+pub use macro_expand::check_program::{BindingType, prepare_package_library};
 pub use macro_expand::compiled_call::{
     ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CompiledCall, ConstantCall, EntryId,
-    MacroBackend, OverloadId,
-    PackageLibraryBuild, PackageLibraryMacro,
-    prebuild_package_library, with_macro_backend,
+    MacroBackend, OverloadId, PackageLibraryBuild, PackageLibraryMacro, prebuild_package_library,
+    with_macro_backend,
 };
-pub use macro_expand::check_program::{BindingType, prepare_package_library};
 pub use macro_expand::expand_macros;
 pub use macro_expand::lower_quote::TemplateTable;
 pub use program::*;

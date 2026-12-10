@@ -661,7 +661,12 @@ impl ClosureIndex {
     /// items visible under that name, and otherwise the items the last segment
     /// names in the namespace the others reach. Unlike [`Self::resolve_ref`],
     /// a prefix of the path names nothing.
-    pub(super) fn values_named(&self, lookup: &Lookup, module: ModuleId, path: &[String]) -> Vec<ItemId> {
+    pub(super) fn values_named(
+        &self,
+        lookup: &Lookup,
+        module: ModuleId,
+        path: &[String],
+    ) -> Vec<ItemId> {
         let Some((last, prefix)) = path.split_last() else {
             return Vec::new();
         };
@@ -673,7 +678,8 @@ impl ClosureIndex {
         };
         let mut namespace = Self::namespace(lookup, module, first);
         for segment in rest {
-            namespace = namespace.and_then(|target| lookup.scopes[target.0].namespaces.get(segment).copied());
+            namespace = namespace
+                .and_then(|target| lookup.scopes[target.0].namespaces.get(segment).copied());
         }
         namespace
             .and_then(|target| self.exports[target.0].get(last).cloned())
@@ -1140,7 +1146,11 @@ impl ClosureIndex {
                 pending_impls.push((group.clone(), index));
             }
         }
-        let shared = if stop_at_shared { self.shared.clone() } else { HashSet::new() };
+        let shared = if stop_at_shared {
+            self.shared.clone()
+        } else {
+            HashSet::new()
+        };
         let follow = |item: &ItemId| !shared.contains(item);
         loop {
             while let Some(resolved) = pending
@@ -1213,14 +1223,20 @@ impl ClosureIndex {
                             implementation.traits.contains(bound)
                                 && !implementation.blanket
                                 && !implementation.selves.is_empty()
-                                && implementation.selves.iter().all(|item| closure.items.contains(item))
+                                && implementation
+                                    .selves
+                                    .iter()
+                                    .all(|item| closure.items.contains(item))
                         })
                     };
                     let mut bounds = Vec::new();
                     let reachable = self.companions_of(lookup, origin).iter().any(|entry| {
                         if entry.blanket {
                             if entry.blanket_traits.is_empty()
-                                || entry.blanket_traits.iter().any(|item| closure.items.contains(item))
+                                || entry
+                                    .blanket_traits
+                                    .iter()
+                                    .any(|item| closure.items.contains(item))
                             {
                                 return true;
                             }

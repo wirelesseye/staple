@@ -8,10 +8,8 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> Self {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-            "compiled-macros-{label}-{}",
-            std::process::id()
-        ));
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("compiled-macros-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("tempdir should be created");
         Self(path)
@@ -337,9 +335,9 @@ main ()
     // parent expands, and gets no library.
     let stats = String::from_utf8_lossy(&run.stderr);
     let has_library = |name: &str| {
-        stats
-            .lines()
-            .any(|line| line.trim_start().starts_with("lib #") && line.ends_with(&format!(": {name}")))
+        stats.lines().any(|line| {
+            line.trim_start().starts_with("lib #") && line.ends_with(&format!(": {name}"))
+        })
     };
     assert!(has_library("double_plus_two"), "{stats}");
     assert!(!has_library("add_one"), "{stats}");
@@ -633,8 +631,10 @@ fn a_prebuilt_standard_library_macro_library_is_used_without_a_build() {
         .expect("the prebuilt macro library is installed");
     assert!(
         fs::read_dir(&macros).unwrap().flatten().any(|entry| {
-            entry.path().extension().is_some_and(|extension| extension == "dylib"
-                || extension == "so")
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "dylib" || extension == "so")
         }),
         "the installed macro directory holds a library: {}",
         macros.display()
@@ -674,14 +674,21 @@ pub def main = () => {
     let stats = String::from_utf8_lossy(&check.stderr);
     assert!(check.status.success(), "check failed: {stats}");
     let packages = package_libraries(&stats);
-    assert!(packages.is_empty(), "the install is not rebuilt: {packages:?}");
+    assert!(
+        packages.is_empty(),
+        "the install is not rebuilt: {packages:?}"
+    );
     let closures = closure_libraries(&stats);
     assert!(
-        closures.iter().any(|names| names.split(", ").any(|name| name == "keep")),
+        closures
+            .iter()
+            .any(|names| names.split(", ").any(|name| name == "keep")),
         "the user macro still gets a closure library: {closures:?}"
     );
     assert!(
-        !closures.iter().any(|names| names.split(", ").any(|name| name == "if")),
+        !closures
+            .iter()
+            .any(|names| names.split(", ").any(|name| name == "if")),
         "the standard library's macros come from the install: {closures:?}"
     );
 }
@@ -743,7 +750,10 @@ pub def main = () => {
         .output()
         .unwrap();
     let second_stats = String::from_utf8_lossy(&second.stderr);
-    assert!(second.status.success(), "second check failed: {second_stats}");
+    assert!(
+        second.status.success(),
+        "second check failed: {second_stats}"
+    );
     assert!(
         package_libraries(&second_stats).is_empty(),
         "second build should not rebuild package libraries: {second_stats}"
@@ -810,7 +820,10 @@ pub def main = () => {
         .output()
         .unwrap();
     let fourth_stats = String::from_utf8_lossy(&fourth.stderr);
-    assert!(fourth.status.success(), "fourth check failed: {fourth_stats}");
+    assert!(
+        fourth.status.success(),
+        "fourth check failed: {fourth_stats}"
+    );
     assert!(
         closure_libraries(&fourth_stats).is_empty(),
         "an edit outside every closure rebuilds nothing: {fourth_stats}"
@@ -851,7 +864,10 @@ pub def main = () => {
         .unwrap();
     let first_stats = String::from_utf8_lossy(&first.stderr);
     assert!(first.status.success(), "first check failed: {first_stats}");
-    assert_eq!(closure_libraries(&first_stats), vec!["keep_cached".to_owned()]);
+    assert_eq!(
+        closure_libraries(&first_stats),
+        vec!["keep_cached".to_owned()]
+    );
 
     // Corrupt every closure manifest under target/staple/*/macros.
     let mut corrupted = 0usize;
@@ -882,7 +898,10 @@ pub def main = () => {
         .output()
         .unwrap();
     let second_stats = String::from_utf8_lossy(&second.stderr);
-    assert!(second.status.success(), "second check failed: {second_stats}");
+    assert!(
+        second.status.success(),
+        "second check failed: {second_stats}"
+    );
     assert_eq!(
         closure_libraries(&second_stats),
         vec!["keep_cached".to_owned()],
@@ -1023,7 +1042,10 @@ let c: I32 = m 2
 ",
     );
     assert!(!ok);
-    assert!(stderr.contains("unknown name `nope` at line 2, column 42"), "{stderr}");
+    assert!(
+        stderr.contains("unknown name `nope` at line 2, column 42"),
+        "{stderr}"
+    );
     // A library that fails to build is reported, and built, once.
     assert_eq!(stderr.matches("unknown name `nope`").count(), 1, "{stderr}");
 }
@@ -1069,7 +1091,10 @@ pub def main = () => {
     assert!(passed, "check failed: {stderr}");
     assert!(stderr.contains(": annotated"), "{stderr}");
     assert!(stderr.contains(": typed"), "{stderr}");
-    assert!(!stderr.contains("could not be run as compiled code"), "{stderr}");
+    assert!(
+        !stderr.contains("could not be run as compiled code"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -1094,10 +1119,19 @@ pub def main = () => {
         .map(|line| line[line.find("parameter `").unwrap()..].to_owned())
         .collect::<Vec<_>>();
     assert_eq!(messages.len(), 2, "{messages:?}");
-    assert!(messages[0].contains("parameter `expr` of macro `bare`"), "{messages:?}");
+    assert!(
+        messages[0].contains("parameter `expr` of macro `bare`"),
+        "{messages:?}"
+    );
     assert!(messages[0].contains("annotate the macro"), "{messages:?}");
-    assert!(messages[0].contains("give the parameter a type"), "{messages:?}");
-    assert!(messages[1].contains("parameter `untyped` of macro `mixed`"), "{messages:?}");
+    assert!(
+        messages[0].contains("give the parameter a type"),
+        "{messages:?}"
+    );
+    assert!(
+        messages[1].contains("parameter `untyped` of macro `mixed`"),
+        "{messages:?}"
+    );
 }
 
 #[test]
@@ -1163,9 +1197,18 @@ fn parse_quote_and_parse_all_without_a_type_are_rejected() {
         let messages = diagnostics_containing(&stderr, marker);
         assert_eq!(messages.len(), 1, "{name}: {messages:?}");
         if marker.contains("parse_quote") {
-            assert!(messages[0].contains("annotate the binding"), "{name}: {messages:?}");
-            assert!(messages[0].contains("use `T :: expression`"), "{name}: {messages:?}");
-            assert!(messages[0].contains("declare the macro's result type"), "{name}: {messages:?}");
+            assert!(
+                messages[0].contains("annotate the binding"),
+                "{name}: {messages:?}"
+            );
+            assert!(
+                messages[0].contains("use `T :: expression`"),
+                "{name}: {messages:?}"
+            );
+            assert!(
+                messages[0].contains("declare the macro's result type"),
+                "{name}: {messages:?}"
+            );
         }
     }
 }
@@ -1210,7 +1253,10 @@ macro @again: Item -> Item = item => {
 type Looping = I32
 ";
     let (passed, stderr) = check_source("modifier-again", source);
-    assert!(!passed, "a modifier that emits itself was accepted: {stderr}");
+    assert!(
+        !passed,
+        "a modifier that emits itself was accepted: {stderr}"
+    );
     let lines = diagnostics_containing(&stderr, "recursive modifier macro expansion of `@again`");
     assert_eq!(lines.len(), 1, "{stderr}");
 }
@@ -1229,7 +1275,10 @@ pub def main = () => {
 ";
     let (passed, stderr) = check_source("invalid-ident", source);
     assert!(!passed, "invalid Ident spelling was accepted: {stderr}");
-    let lines = diagnostics_containing(&stderr, "`not an identifier` is not a valid identifier spelling");
+    let lines = diagnostics_containing(
+        &stderr,
+        "`not an identifier` is not a valid identifier spelling",
+    );
     assert_eq!(lines.len(), 1, "{stderr}");
 }
 
@@ -1460,7 +1509,10 @@ fn run_constants(pkg: &Path, cache: &Path) -> (String, String) {
         .unwrap();
     let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
-    assert!(run.status.success(), "run failed: stdout={stdout} stderr={stderr}");
+    assert!(
+        run.status.success(),
+        "run failed: stdout={stdout} stderr={stderr}"
+    );
     (stdout, stderr)
 }
 
@@ -1484,7 +1536,11 @@ println \"${Area}\"
     );
     let (stdout, stats) = run_constants(&pkg, &cache);
     assert_eq!(stdout, "49\n");
-    assert_eq!(closure_libraries(&stats), vec!["Area".to_owned()], "{stats}");
+    assert_eq!(
+        closure_libraries(&stats),
+        vec!["Area".to_owned()],
+        "{stats}"
+    );
     assert!(stats.contains("calls: const Area 1"), "{stats}");
 }
 
@@ -1499,7 +1555,11 @@ fn a_module_s_constants_build_as_one_library() {
     // `Sum` is written after `Total` but needs nothing it computes, so it is
     // built with `Area`.
     let libraries = closure_libraries(&stats);
-    assert_eq!(libraries.first().map(String::as_str), Some("Area, Sum"), "{stats}");
+    assert_eq!(
+        libraries.first().map(String::as_str),
+        Some("Area, Sum"),
+        "{stats}"
+    );
 }
 
 #[test]
@@ -1532,7 +1592,10 @@ fn a_warm_rebuild_builds_no_constant_library() {
         "a warm rebuild should build nothing: {second_stats}"
     );
     // The libraries are loaded and their entries run instead.
-    assert!(second_stats.contains("calls: const Total 1"), "{second_stats}");
+    assert!(
+        second_stats.contains("calls: const Total 1"),
+        "{second_stats}"
+    );
 }
 
 /// A program of constants that the compiler folds itself: the standard
@@ -1545,7 +1608,12 @@ fn fast_path_constants() -> String {
         ("I8", "-127i8 - 1", "127", 8),
         ("I16", "-32767i16 - 1", "32767", 16),
         ("I32", "-2147483647i32 - 1", "2147483647", 32),
-        ("I64", "-9223372036854775807i64 - 1", "9223372036854775807", 64),
+        (
+            "I64",
+            "-9223372036854775807i64 - 1",
+            "9223372036854775807",
+            64,
+        ),
         ("U8", "0", "255", 8),
         ("U16", "0", "65535", 16),
         ("U32", "0", "4294967295", 32),
@@ -1664,7 +1732,11 @@ fn constants_folded_by_the_compiler_have_the_values_their_build_gives() {
 #[ignore = "builds macro libraries; run scripts/test-macro-libraries.sh"]
 fn the_standard_library_builds_no_constant_library() {
     let temp = TempDir::new("standard-library-constants");
-    let pkg = write_package(&temp.0, "standard_library_constants", "pub def main = () => 0\n");
+    let pkg = write_package(
+        &temp.0,
+        "standard_library_constants",
+        "pub def main = () => 0\n",
+    );
     // An empty cache, not a copy of the shared one, so the standard library's
     // macros and constants are all prepared here.
     let output = Command::new(env!("CARGO_BIN_EXE_staple"))
@@ -2092,12 +2164,18 @@ let total = Big + small
         command.arg("src/main.sta").output().unwrap()
     };
     let host = compile(None);
-    assert!(host.status.success(), "{}", String::from_utf8_lossy(&host.stderr));
+    assert!(
+        host.status.success(),
+        "{}",
+        String::from_utf8_lossy(&host.stderr)
+    );
     let narrow = compile(Some("i686-unknown-linux-gnu"));
     let stderr = String::from_utf8_lossy(&narrow.stderr);
     assert!(!narrow.status.success(), "{stderr}");
     assert!(
-        stderr.contains("integer literal `5000000000usize` does not fit in `USize` at line 3, column 20"),
+        stderr.contains(
+            "integer literal `5000000000usize` does not fit in `USize` at line 3, column 20"
+        ),
         "{stderr}"
     );
 
@@ -2111,7 +2189,8 @@ let total = Big + small
     let stderr = String::from_utf8_lossy(&narrow.stderr);
     assert!(!narrow.status.success(), "{stderr}");
     assert!(
-        stderr.contains("integer literal `5000000000` does not fit in `USize` at line 1, column 18"),
+        stderr
+            .contains("integer literal `5000000000` does not fit in `USize` at line 1, column 18"),
         "{stderr}"
     );
     assert!(compile(None).status.success());

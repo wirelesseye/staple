@@ -1114,11 +1114,17 @@ pub(crate) enum LoweredExpressionKind {
     /// An owned `await` suspension site in its owning coroutine plan.
     Await(LoweredAwaitId),
     /// A syntax node copied without rebuilding it.
-    SyntaxClone { value: ExpressionId },
+    SyntaxClone {
+        value: ExpressionId,
+    },
     /// The hidden origin of a boxed syntax node.
-    SyntaxOrigin { value: ExpressionId },
+    SyntaxOrigin {
+        value: ExpressionId,
+    },
     /// The spelling stored in an identifier box, as a `String`.
-    SyntaxIdentSpelling { value: ExpressionId },
+    SyntaxIdentSpelling {
+        value: ExpressionId,
+    },
     /// A boxed syntax node with a replacement origin.
     SyntaxWithOrigin {
         value: ExpressionId,
@@ -2551,7 +2557,8 @@ fn pattern_test_plan(
                                 )
                             })
                             .ok_or_else(|| {
-                                "checked product pattern does not select a sum alternative".to_owned()
+                                "checked product pattern does not select a sum alternative"
+                                    .to_owned()
                             })?;
                         plan.sum_alternative = Some(index);
                         match &sum.alternatives[index] {
@@ -2566,9 +2573,7 @@ fn pattern_test_plan(
                     }
                     CheckedType::Product(product) => product,
                     _ => {
-                        return Err(
-                            "checked product pattern has a non-product value".to_owned()
-                        );
+                        return Err("checked product pattern has a non-product value".to_owned());
                     }
                 };
                 if product.position_count() != *elements {
@@ -2624,9 +2629,7 @@ fn pattern_test_plan(
                                 if *id == expected
                         )
                     })
-                    .ok_or_else(|| {
-                        "match pattern does not select a sum alternative".to_owned()
-                    })?;
+                    .ok_or_else(|| "match pattern does not select a sum alternative".to_owned())?;
                 plan.sum_alternative = Some(index);
                 if is_syntax_node(expected) {
                     plan.identity = LoweredPatternIdentity::SyntaxNode;
@@ -2639,7 +2642,9 @@ fn pattern_test_plan(
                             id, representation, ..
                         } if *id == expected => representation.as_ref().clone(),
                         _ => representation_of(alternative).ok_or_else(|| {
-                            format!("checked sum alternative has no representation: {alternative:?}")
+                            format!(
+                                "checked sum alternative has no representation: {alternative:?}"
+                            )
                         })?,
                     },
                     _ => {
@@ -5662,7 +5667,10 @@ impl LoweredProgram {
                 &|id| module.resolved().builtin_type(id),
                 module.string_representation(),
                 &|id| self.is_syntax_node_type_id(id),
-                &|ty| self.syntax_node_representation(ty).or_else(|| self.recursive_representation(ty)),
+                &|ty| {
+                    self.syntax_node_representation(ty)
+                        .or_else(|| self.recursive_representation(ty))
+                },
             )
             .map_err(|message| Diagnostic::new(syntax.span.clone(), message))?;
             let argument = self.lower_dereferenced_pattern(module, pattern, payload, depth + 1)?;
@@ -5704,7 +5712,10 @@ impl LoweredProgram {
                 &|id| resolved.builtin_type(id),
                 module.string_representation(),
                 &|id| self.is_syntax_node_type_id(id),
-                &|ty| self.syntax_node_representation(ty).or_else(|| self.recursive_representation(ty)),
+                &|ty| {
+                    self.syntax_node_representation(ty)
+                        .or_else(|| self.recursive_representation(ty))
+                },
             )
             .map_err(|message| Diagnostic::new(syntax.span.clone(), message))?;
             let argument = self.lower_unprojected_pattern(module, pattern, &children[0])?;
@@ -5760,7 +5771,10 @@ impl LoweredProgram {
             &|id| resolved.builtin_type(id),
             module.string_representation(),
             &|id| self.is_syntax_node_type_id(id),
-            &|ty| self.syntax_node_representation(ty).or_else(|| self.recursive_representation(ty)),
+            &|ty| {
+                self.syntax_node_representation(ty)
+                    .or_else(|| self.recursive_representation(ty))
+            },
         ) {
             Ok(result) => result,
             Err(message) => {
@@ -5822,8 +5836,8 @@ impl LoweredProgram {
                 name: nominal.name.clone(),
                 moved: nominal.moved,
                 argument: {
-                    let argument_subject =
-                        self.concrete_syntax_representation(&child_subject_type(0, &nominal.argument));
+                    let argument_subject = self
+                        .concrete_syntax_representation(&child_subject_type(0, &nominal.argument));
                     self.lower_pattern(module, &nominal.argument, &argument_subject)?
                 },
             },
@@ -7751,7 +7765,8 @@ impl LoweredProgram {
                         format!("function {} has no checked type", function.0),
                     )
                 })?;
-                let function_type = checked_function_type.unwrap_or_else(|| Box::new(template.clone()));
+                let function_type =
+                    checked_function_type.unwrap_or_else(|| Box::new(template.clone()));
                 substitutions = call_substitutions(&template, &function_type);
                 let tracked = route != CallableValueRoute::AnonymousFunction
                     && resolved.is_track_caller(function);
@@ -8273,43 +8288,45 @@ impl LoweredProgram {
                     || name == "__staple_syntax_ident_spelling"
             })
         {
-                let arguments = syntax_intrinsic_arguments(&call.argument);
-                if arguments.is_empty() || arguments.len() > 2 {
+            let arguments = syntax_intrinsic_arguments(&call.argument);
+            if arguments.is_empty() || arguments.len() > 2 {
+                return Err(Diagnostic::new(
+                    call.syntax.span.clone(),
+                    format!("`{name}` takes one or two arguments"),
+                ));
+            }
+            let value = self.lower_expression(module, owner, context, arguments[0])?;
+            if name == "__staple_syntax_clone_syntax" {
+                // Copying only the handle is a clone of an immutable arena
+                // fragment. It would alias a structured node's box.
+                let is_handle = self.expressions.get(value).is_some_and(|expression| {
+                    matches!(
+                        expression.value_type.desugared(),
+                        CheckedType::Opaque { .. }
+                    )
+                });
+                if !is_handle {
                     return Err(Diagnostic::new(
                         call.syntax.span.clone(),
-                        format!("`{name}` takes one or two arguments"),
+                        "`__clone_syntax` only copies handle types",
                     ));
                 }
-                let value =
-                    self.lower_expression(module, owner, context, arguments[0])?;
-                if name == "__staple_syntax_clone_syntax" {
-                    // Copying only the handle is a clone of an immutable arena
-                    // fragment. It would alias a structured node's box.
-                    let is_handle = self.expressions.get(value).is_some_and(|expression| {
-                        matches!(expression.value_type.desugared(), CheckedType::Opaque { .. })
-                    });
-                    if !is_handle {
-                        return Err(Diagnostic::new(
-                            call.syntax.span.clone(),
-                            "`__clone_syntax` only copies handle types",
-                        ));
-                    }
-                    return Ok(LoweredExpressionKind::SyntaxClone { value });
-                }
-                if name == "__staple_syntax_origin" {
-                    return Ok(LoweredExpressionKind::SyntaxOrigin { value });
-                }
-                if name == "__staple_syntax_ident_spelling" {
-                    return Ok(LoweredExpressionKind::SyntaxIdentSpelling { value });
-                }
-                let Some(origin) = arguments.get(1) else {
-                    return Err(Diagnostic::new(
-                        call.syntax.span.clone(),
-                        "`__with_origin` needs an origin",
-                    ));
-                };
-                let origin = self.lower_expression(module, owner, context, origin)?;
-                return Ok(LoweredExpressionKind::SyntaxWithOrigin { value, origin });
+                return Ok(LoweredExpressionKind::SyntaxClone { value });
+            }
+            if name == "__staple_syntax_origin" {
+                return Ok(LoweredExpressionKind::SyntaxOrigin { value });
+            }
+            if name == "__staple_syntax_ident_spelling" {
+                return Ok(LoweredExpressionKind::SyntaxIdentSpelling { value });
+            }
+            let Some(origin) = arguments.get(1) else {
+                return Err(Diagnostic::new(
+                    call.syntax.span.clone(),
+                    "`__with_origin` needs an origin",
+                ));
+            };
+            let origin = self.lower_expression(module, owner, context, origin)?;
+            return Ok(LoweredExpressionKind::SyntaxWithOrigin { value, origin });
         }
         let mut substitutions = CallSubstitutions::default();
         let mut initialization_checks = Vec::new();
@@ -8498,7 +8515,10 @@ impl LoweredProgram {
                             .get(dispatch.method)
                             .expect("member metadata");
                         let map = member_substitution_map(member, &dispatch.member_arguments, None);
-                        match crate::substitute_type(CheckedType::Function(Box::new(function)), &map) {
+                        match crate::substitute_type(
+                            CheckedType::Function(Box::new(function)),
+                            &map,
+                        ) {
                             CheckedType::Function(function) => function,
                             _ => unreachable!("function substitution"),
                         }
@@ -13344,7 +13364,10 @@ impl LoweredProgram {
             &|id| self.types.get(id).and_then(|meta| meta.builtin),
             self.semantic_ids.string_representation.as_ref(),
             &|id| self.is_syntax_node_type_id(id),
-            &|ty| self.syntax_node_representation(ty).or_else(|| self.recursive_representation(ty)),
+            &|ty| {
+                self.syntax_node_representation(ty)
+                    .or_else(|| self.recursive_representation(ty))
+            },
         ) {
             Ok((mut expected, child_subjects)) => {
                 expected.refined = pattern.test.refined.clone();
@@ -15283,13 +15306,20 @@ fn unresolved_diverging_call_operand<'a>(
         || module.type_of_expression(callee).is_some()
         || module.trait_dispatch_for(callee).is_some()
         || module.symbol_for(callee).is_some()
-        || module.resolved().primitive_macro_for(call.syntax.id).is_some()
+        || module
+            .resolved()
+            .primitive_macro_for(call.syntax.id)
+            .is_some()
         || module.juxtaposed_call_plan(call.syntax.id).is_some()
         || module.curried_default_plan(call.syntax.id).is_some()
     {
         return None;
     }
-    if !module.resolved().trait_methods_for_expression(callee).is_empty() {
+    if !module
+        .resolved()
+        .trait_methods_for_expression(callee)
+        .is_empty()
+    {
         return Some(&call.argument);
     }
     matches!(call.callee.as_ref(), Expression::Access(_)).then_some(&call.callee)
@@ -15304,8 +15334,8 @@ fn syntax_intrinsic_arguments(argument: &Expression) -> Vec<&Expression> {
     match argument {
         Expression::Product(product)
             if product.elements.iter().all(|element| {
-                    !element.spread && !element.named_spread && element.name.is_none()
-                }) =>
+                !element.spread && !element.named_spread && element.name.is_none()
+            }) =>
         {
             product
                 .elements
@@ -15337,19 +15367,18 @@ fn argument_diverges_before_path_callee(
 
 /// The symbol a call's callee names, looking through an explicit type
 /// application to the function it instantiates.
-fn call_callee_symbol(
-    module: &TypedModule,
-    callee: &Expression,
-) -> Option<crate::SymbolId> {
-    module.symbol_for(callee.syntax().id).or_else(|| match callee {
-        Expression::TypeApplication(application) => {
-            module.symbol_for(application.value.syntax().id)
-        }
-        Expression::TypeAscription(ascription) => {
-            module.symbol_for(ascription.value.syntax().id)
-        }
-        _ => None,
-    })
+fn call_callee_symbol(module: &TypedModule, callee: &Expression) -> Option<crate::SymbolId> {
+    module
+        .symbol_for(callee.syntax().id)
+        .or_else(|| match callee {
+            Expression::TypeApplication(application) => {
+                module.symbol_for(application.value.syntax().id)
+            }
+            Expression::TypeAscription(ascription) => {
+                module.symbol_for(ascription.value.syntax().id)
+            }
+            _ => None,
+        })
 }
 
 fn checked_call_function_type(
@@ -15385,8 +15414,7 @@ fn checked_call_function_type(
                     .filter(|target| !crate::typecheck::contains_inferred_type(target))
             });
         if let Some(actual) = actual
-            && let Some(merged) =
-                crate::merge_types(function_type.result.as_ref().clone(), actual)
+            && let Some(merged) = crate::merge_types(function_type.result.as_ref().clone(), actual)
         {
             function_type.result = Box::new(merged);
         }
@@ -15394,8 +15422,7 @@ fn checked_call_function_type(
     // A constructor's parameter is the result wrapper's representation. Once
     // the result is known, fill the holes the argument could not name.
     if crate::typecheck::contains_inferred_type(&function_type.parameter)
-        && let CheckedType::Wrapper { id, arguments, .. } =
-            function_type.result.as_ref()
+        && let CheckedType::Wrapper { id, arguments, .. } = function_type.result.as_ref()
         && !crate::typecheck::contains_inferred_type(&function_type.result)
         && let Some(representation) = module.type_representation(*id)
     {
@@ -15407,10 +15434,9 @@ fn checked_call_function_type(
             .zip(arguments.iter().cloned())
             .collect();
         let representation = crate::substitute_type(representation.clone(), &substitutions);
-        if let Some(merged) = crate::merge_types(
-            function_type.parameter.as_ref().clone(),
-            representation,
-        ) {
+        if let Some(merged) =
+            crate::merge_types(function_type.parameter.as_ref().clone(), representation)
+        {
             function_type.parameter = Box::new(merged);
         }
     }
@@ -16193,7 +16219,10 @@ impl<'a> SourceCoverage<'a> {
             && element.name.is_none()
             && !element.spread
             && !element.named_spread
-            && self.module.synthesized_thunk_for(product.syntax.id).is_none()
+            && self
+                .module
+                .synthesized_thunk_for(product.syntax.id)
+                .is_none()
             && !self.program.expression_lookup.contains_key(&ExpressionKey {
                 syntax: product.syntax.id,
                 owner,
@@ -21863,7 +21892,9 @@ mod tests {
                         .expect("checked function template");
                     assert!(
                         template == &call.function_type
-                            || contains_type_parameter(&CheckedType::Function(Box::new(template.clone())))
+                            || contains_type_parameter(&CheckedType::Function(Box::new(
+                                template.clone()
+                            )))
                     );
                 }
                 LoweredCallableTarget::IndirectClosure { callee } => {
@@ -25571,9 +25602,9 @@ mod tests {
                 .callable_values
                 .iter()
                 .any(|(_, value)| value.scheme.is_none()
-                    && !contains_type_parameter(&CheckedType::Function(
-                        Box::new(value.function_type.clone())
-                    )))
+                    && !contains_type_parameter(&CheckedType::Function(Box::new(
+                        value.function_type.clone()
+                    ))))
         );
         let diagnostics = program.build_specialization_worklist();
         assert!(diagnostics.is_empty(), "{diagnostics:?}");

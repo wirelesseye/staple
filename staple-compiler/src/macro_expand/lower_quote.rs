@@ -23,7 +23,9 @@ pub(super) fn splice_names(tokens: &[SyntaxToken]) -> impl Iterator<Item = &str>
         .enumerate()
         .filter(|(_, token)| token.kind == TokenKind::Dollar)
         .filter_map(|(index, _)| {
-            let next = tokens[index + 1..].iter().find(|next| !next.kind.is_trivia())?;
+            let next = tokens[index + 1..]
+                .iter()
+                .find(|next| !next.kind.is_trivia())?;
             (next.kind == TokenKind::Identifier).then_some(next.text.as_str())
         })
 }
@@ -114,12 +116,11 @@ impl QuoteLowering<'_> {
 
     fn sequence(&mut self, like: &Syntax, elements: Vec<(Option<&str>, Expression)>) -> Expression {
         let constructor = self.name(like, "Sequence");
-        let constructor =
-            Expression::TypeApplication(Box::new(TypeApplicationExpression {
-                syntax: self.syntax(like),
-                value: Box::new(constructor),
-                arguments: vec![self.syntax_type(like)],
-            }));
+        let constructor = Expression::TypeApplication(Box::new(TypeApplicationExpression {
+            syntax: self.syntax(like),
+            value: Box::new(constructor),
+            arguments: vec![self.syntax_type(like)],
+        }));
         let product = self.product(like, false, elements);
         self.call(like, constructor, product)
     }
@@ -156,7 +157,10 @@ impl QuoteLowering<'_> {
             module: self.module,
         });
         let mut list = self.sequence(like, Vec::new());
-        for name in distinct_splice_names(quote.contents.tokens()).into_iter().rev() {
+        for name in distinct_splice_names(quote.contents.tokens())
+            .into_iter()
+            .rev()
+        {
             let splice = {
                 let trait_ = self.name(like, "Splice");
                 Expression::Access(staple_syntax::AccessExpression {
@@ -167,10 +171,7 @@ impl QuoteLowering<'_> {
             };
             let value = self.local(like, &name);
             let spliced = self.call(like, splice, value);
-            list = self.sequence(
-                like,
-                vec![(Some("first"), spliced), (Some("rest"), list)],
-            );
+            list = self.sequence(like, vec![(Some("first"), spliced), (Some("rest"), list)]);
         }
         let template = Expression::Integer(IntegerExpression {
             syntax: self.syntax(like),
@@ -276,7 +277,9 @@ impl QuoteLowering<'_> {
                 self.lower_expression(&mut pipe.stage);
             }
             Expression::Function(function) => self.lower_expression(&mut function.body),
-            Expression::TypeApplication(application) => self.lower_expression(&mut application.value),
+            Expression::TypeApplication(application) => {
+                self.lower_expression(&mut application.value)
+            }
             Expression::TypeAscription(ascription) => self.lower_expression(&mut ascription.value),
             Expression::Match(match_) => {
                 self.lower_expression(&mut match_.subject);

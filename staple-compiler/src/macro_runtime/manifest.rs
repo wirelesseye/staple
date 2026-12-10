@@ -174,7 +174,9 @@ pub(crate) fn macro_overload_key(
             }
         }
     }
-    if let Some(binding) = module_constants(program, module).find(|binding| binding.syntax.id == declaration_id) {
+    if let Some(binding) =
+        module_constants(program, module).find(|binding| binding.syntax.id == declaration_id)
+    {
         return Some(EntryKey {
             module: module_key(program, module),
             constant: true,
@@ -355,16 +357,23 @@ pub(crate) fn module_constants(
     program: &Program,
     module: ModuleId,
 ) -> impl Iterator<Item = &staple_syntax::Binding> {
-    program.module(module).syntax.items.iter().filter_map(|item| {
-        let mut item = item;
-        while let Item::Modified(modified) = item {
-            item = &modified.item;
-        }
-        match item {
-            Item::Binding(binding) if binding.kind == staple_syntax::BindingKind::Const => Some(&**binding),
-            _ => None,
-        }
-    })
+    program
+        .module(module)
+        .syntax
+        .items
+        .iter()
+        .filter_map(|item| {
+            let mut item = item;
+            while let Item::Modified(modified) = item {
+                item = &modified.item;
+            }
+            match item {
+                Item::Binding(binding) if binding.kind == staple_syntax::BindingKind::Const => {
+                    Some(&**binding)
+                }
+                _ => None,
+            }
+        })
 }
 
 /// The stable key of the macro overload or `const` `declaration_id` in
@@ -378,7 +387,12 @@ pub fn stable_entry_key(
 ) -> Option<String> {
     let key = macro_overload_key(program, module, declaration_id)?;
     Some(if key.constant && key.overload_index > 0 {
-        format!("{}#const#{}#{}", key.module.display(), key.macro_name, key.overload_index)
+        format!(
+            "{}#const#{}#{}",
+            key.module.display(),
+            key.macro_name,
+            key.overload_index
+        )
     } else if key.constant {
         format!("{}#const#{}", key.module.display(), key.macro_name)
     } else {
@@ -487,7 +501,8 @@ impl LibraryManifest {
         }
         let entry_count = cursor
             .read_u32()
-            .map_err(|error| manifest_error(library_path, &error))? as usize;
+            .map_err(|error| manifest_error(library_path, &error))?
+            as usize;
         let mut entries = Vec::with_capacity(entry_count.min(bytes.len()));
         for _ in 0..entry_count {
             let module = read_module_key(&mut cursor)
@@ -496,14 +511,14 @@ impl LibraryManifest {
                 .read_u8()
                 .map_err(|error| manifest_error(library_path, &error))?
                 != 0;
-            let macro_name = read_string(&mut cursor)
-                .map_err(|error| manifest_error(library_path, &error))?;
+            let macro_name =
+                read_string(&mut cursor).map_err(|error| manifest_error(library_path, &error))?;
             let overload_index = cursor
                 .read_u32()
                 .map_err(|error| manifest_error(library_path, &error))?
                 as usize;
-            let shim_symbol = read_string(&mut cursor)
-                .map_err(|error| manifest_error(library_path, &error))?;
+            let shim_symbol =
+                read_string(&mut cursor).map_err(|error| manifest_error(library_path, &error))?;
             entries.push(ManifestEntry {
                 key: EntryKey {
                     module,
@@ -516,13 +531,14 @@ impl LibraryManifest {
         }
         let template_count = cursor
             .read_u32()
-            .map_err(|error| manifest_error(library_path, &error))? as usize;
+            .map_err(|error| manifest_error(library_path, &error))?
+            as usize;
         let mut templates = Vec::with_capacity(template_count.min(bytes.len()));
         for _ in 0..template_count {
             let module = read_module_key(&mut cursor)
                 .map_err(|error| manifest_error(library_path, &error))?;
-            let fragment = read_bytes(&mut cursor)
-                .map_err(|error| manifest_error(library_path, &error))?;
+            let fragment =
+                read_bytes(&mut cursor).map_err(|error| manifest_error(library_path, &error))?;
             templates.push(ManifestTemplate { module, fragment });
         }
         if !cursor.bytes.is_empty() {
@@ -847,7 +863,10 @@ mod tests {
         )
         .expect("the manifest builds from the expanded program");
         assert_eq!(manifest.entries[0].key.overload_index, 1);
-        assert_eq!(call.overload.index, 1, "the expander numbers overloads as the manifest does");
+        assert_eq!(
+            call.overload.index, 1,
+            "the expander numbers overloads as the manifest does"
+        );
         let loaded = manifest
             .resolve(&run.expanded, Path::new("/tmp/libpick.so"))
             .expect("the manifest resolves");
@@ -878,7 +897,12 @@ mod tests {
         let stripped = without_compilation_numbers(&contents);
         assert_eq!(stripped.definition_module, None);
         assert_eq!(stripped.expansion_mark, None);
-        assert!(stripped.token_stream().iter().all(|token| token.hygiene.is_none()));
+        assert!(
+            stripped
+                .token_stream()
+                .iter()
+                .all(|token| token.hygiene.is_none())
+        );
         assert_eq!(stripped.text(), contents.text());
     }
 

@@ -127,7 +127,8 @@ main ()
 #[test]
 fn builder_is_not_display() {
     // Formatting moves its value, so interpolation would consume the builder.
-    let errors = check("let builder = StringBuilder.new ()\nlet text = \"${builder}\"\n").unwrap_err();
+    let errors =
+        check("let builder = StringBuilder.new ()\nlet text = \"${builder}\"\n").unwrap_err();
     assert!(!errors.is_empty());
 }
 
