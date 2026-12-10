@@ -5,9 +5,13 @@ with staged compilation: macro code, and everything it calls, goes through the
 normal pipeline first. The compiled code then runs, and the code that uses the
 macro is expanded afterwards.
 
-This is the umbrella plan. Each phase below will get its own breakdown plan
-before work starts. Line references are against `main` at `4d28a844`
-(2026-10-31). Nothing here has been prototyped yet.
+All phases are done. "Where we are" to "Phases" describe the plan as it was
+made and what each phase did; "As built" has the rules that hold now, and
+"Future work" what is left. Each phase had a breakdown plan with its
+measurements and the reasons behind each change. They are deleted; read one
+with `git show ed40446a:plans/staged-macro-compilation-phase-<n>.md`, where
+`<n>` is 0 to 6 or `5a`. Line references are against `main` at `4d28a844`
+(2026-10-31).
 
 Don't refer to the plan files or phase numbers in the code and
 documentation, except from the plan files themselves. Code comments,
@@ -68,8 +72,8 @@ When it is done:
 
 ## Decisions
 
-These are proposals. Each one is confirmed or changed in the breakdown plan of
-the phase that first needs it.
+These are the proposals the plan started from. "As built" below says what
+changed.
 
 ### 1. Phases are per item, and cycles are errors
 
@@ -300,21 +304,126 @@ expression at compile time is wanted later. Both should take the same path.
 The reference's `const` section changes with this: types, overflow, recursion
 and NaN bits. Phase 5a confirms or changes each point.
 
-Phase 5a changed some of this; its breakdown's decisions are the current
-rules. The compiler, not `Lift`, writes an annotated constant's ascription,
-and `Lift` writes every literal with its suffix. Sums are `Lift` structurally.
-The layout rule covers only queries from outside the standard library. NaN
-bits keep the promise, with the checks built into constant libraries.
+Phase 5a changed some of this; "As built" has the current rules. The
+compiler, not `Lift`, writes an annotated constant's ascription, and `Lift`
+writes every literal with its suffix. Sums are `Lift` structurally. The
+layout rule covers only queries from outside the standard library. NaN bits
+keep the promise, with the checks built into constant libraries.
+
+## As built
+
+What differs from the decisions above, or isn't in them. `Staple.md` is the
+reference for what macro authors see; this is for working on the compiler.
+
+### Libraries
+
+- **Package library:** every macro of a dependency, checked and compiled with
+  the whole package. Built once per fingerprint. The standard library always
+  has one.
+- **Closure library:** one macro of the package being expanded, from that
+  macro's closure. It emits only its own package's code and links its
+  dependencies' macro-mode objects, the packages compiled with their
+  compile-time items. Computed constants get the same kind of library.
+- **Nothing numbered per compilation goes into a library**, since a cached one
+  outlives the compilation. Its manifest names entries by package, module path,
+  macro name and overload index (a `const` by its name), and templates by
+  module path. Fingerprints leave out spans, syntax ids, marks and hygiene
+  numbers for the same reason.
+- **A library file is never rewritten in place.** Loading a path again gives
+  the image already in the process, so each fingerprint has its own path. A
+  manifest is renamed into place before its library.
+- **Pruning skips files used in the last 24 hours**, and loading a library
+  updates its time, so concurrent builds need no lock files.
+- **Optimization:** package libraries `O1`, closure libraries `O0`
+  (`PACKAGE_OPTIMIZATION` and `CLOSURE_OPTIMIZATION` in
+  `macro_build/backend.rs`). No level made calls faster, because a call's time
+  is in the wire format and the host's intrinsics; `O1` makes the standard
+  library's library 24% smaller.
+- **Concrete `Parse` impls come first in a check program.** Appending them
+  after the generic ones made a standard-library check take 104 s instead of
+  7 s: trait obligation resolution is sensitive to impl order.
+
+### The server
+
+- One request at a time, over file descriptor 3. Standard output and error are
+  captured during a call and forwarded, labeled with the macro.
+- One thread with a 256 MiB stack runs every initializer and call, since the
+  collector's stack bottom and the syntax arena are per thread.
+- A call has 10 s (`STAPLE_MACRO_TIMEOUT` overrides it). After a timeout or a
+  crash the parent starts a new server. There is no memory limit.
+- `exit`, and so `panic`, jumps back to the entry shim. The frames it skips
+  never run their `Drop`s; this is accepted, because the effects that need
+  such resources are forbidden.
+- Host functions take and return only scalars and handles. One that returned a
+  five-`U64` product crashed with `SIGBUS` when called from a trait method,
+  and the ABI fault was never found.
+- The wire carries tokens, not syntax trees; the receiver reparses. It also
+  carries where a fragment starts in its file, so positions survive.
+
+### Effects (replaces Decision 7's restricted runtime)
+
+After lowering, the call graph is walked from the entry functions. Reaching a
+forbidden `std` function, or any foreign function the standard library doesn't
+declare, is an error with the chain. There is no debug `println`: it needs
+`IO`, so `panic` and `compile_error` are how a macro reports anything.
+
+### Syntax and quotations
+
+- Most syntax is non-`Copy`. `Ident`, punctuation, `Visibility` and
+  `ParseStream` are `Copy`; `Sequence` and `Separated` never are. `Clone` is a
+  deep copy that keeps origins. A splice borrows, so a name may be spliced any
+  number of times, and each use emits (and evaluates) the code again.
+- An unchanged node splices back as its original tokens: each rebuild compares
+  its children with the origin's. The comparison ignores hygiene on everything
+  but identifiers.
+- `Clone` for `Sequence` walks a copy of the top cell and moves down the
+  original's cells, which only works because no syntax type has a `Drop` impl.
+- A `parse_quote` takes its type only from context, never from the call site
+  or its template's shape, and every macro parameter needs a type.
+- A quotation's template id indexes the table of the library that compiled it.
+  A non-generic standard-library function runs in the standard library's
+  object, so **one called from another library can't quote**; it joins syntax
+  instead (`__lift_wrap` and the other non-generic helpers).
+- `std.syntax` code may use `if`, `for` and `while`, which are templates, but
+  not `when` inside `when`'s own closure, which is a cycle. `when` can't become
+  a template: it can't split off its first clause.
+
+### Constants (changes Decision 9)
+
+- The compiler folds literals, negation, `from_bits`, folded constants,
+  products of these, and integer `+`, `-` and `*`, when the result is what the
+  build would give. Everything else is computed in a library. The standard
+  library must stay on the first path: its constants can't be built, because
+  their libraries would need the companions that define them.
+- Overflow checks and NaN bits are a switch that each entry shim sets, on for a
+  constant and off for a macro, not a separate build. `*`, `+`, `-` and prefix
+  `-` are `@track_caller` so an overflow names the user's operator.
+  Standard-library code that means to wrap uses `wrapping_*`.
+- `Lift` writes every literal with its suffix, and infinities, NaNs and
+  negative zero by their bits. The compiler writes an annotated constant's
+  ascription.
+- Only a layout query from outside the standard library is an error, since
+  every `String` sizes its buffer with one.
+
+### The language server
+
+- Analysis never builds. It uses the newest library in memory for a macro's
+  key, or leaves the invocations unexpanded with an information diagnostic.
+- A background worker builds 500 ms after the last edit. A build is dropped
+  only when a newer analysis no longer needs it; dropping it on every edit
+  meant none finished while typing.
+- A hash of the source a closure reaches decides whether its library is
+  current, so an edit elsewhere costs nothing.
+- The server restarts after 64 loads, since it never unloads a library.
 
 ## Phases
 
-Each phase leaves `main` working, and the interpreter stays the default until
+Each phase left `main` working, and the interpreter stayed the default until
 Phase 5.
 
 ### Phase 0: spike
 
 Prove the risky parts before committing to them. The spike doesn't merge.
-Breakdown and status: [`staged-macro-compilation-phase-0.md`](staged-macro-compilation-phase-0.md).
 
 **Status (2026-11-03): done on macOS and Linux.** The result is go on
 Decision 3. Libraries link with the existing runtime unchanged. A panic is
@@ -340,7 +449,6 @@ not worth pursuing.
 ### Phase 1: phase-separation analysis (interpreter still runs)
 
 Make the phase rules real before anything is compiled.
-Breakdown and status: [`staged-macro-compilation-phase-1.md`](staged-macro-compilation-phase-1.md).
 
 **Status (2026-11-03): done.** Closures, stage-ordered expansion, template
 macros and cycle errors are in. Corpus expansion output is identical to the
@@ -352,8 +460,7 @@ so B3 did not get faster; `True`, `False`, `None`, `Some` and `Ordering` are
 written by hand because the derive macros and `typegroup` reach them;
 the expansion timings are unchanged within noise;
 `MacroAnalysis` carries `closures` (for the macros that were invoked) and
-`templates`, which Phase 2 reads. See the Phase 1 breakdown for the cycle
-inventory and measurements.
+`templates`, which Phase 2 reads.
 
 - Compute compile-time closures and the stage order on unexpanded syntax
   (Decision 1). Report cycles with item chains.
@@ -375,7 +482,6 @@ inventory and measurements.
 
 Every closure must pass the real front end. The interpreter still runs the
 macros. The real pipeline only checks them.
-Breakdown and status: [`staged-macro-compilation-phase-2.md`](staged-macro-compilation-phase-2.md).
 
 **Status (2026-11-05): done.** The check exists and is opt-in
 (`STAPLE_CHECK_MACRO_CLOSURES`): it builds a program from the expanded
@@ -388,7 +494,7 @@ the syntax types' handle representation and the variadic `Parse` impls go to
 Phase 3; the quotation cycle through `Char` and the generated-item loops go to
 Phase 4. The check found no language change beyond the code that already had to
 be annotated; corpus expansion is unchanged apart from the standard-library
-files edited for the check. See the Phase 2 breakdown for the inventory.
+files edited for the check.
 
 - Add a check that sends each closure through `NameResolver` and `TypeChecker`
   as a standalone program, after expansion. Run it on the standard library and
@@ -410,13 +516,11 @@ files edited for the check. See the Phase 2 breakdown for the inventory.
   - The special orphan rule for `impl Parse` (`Staple.md`, "Parsing syntax with
     `Parse`"). It becomes the normal orphan rule.
 - Decide Decision 7.
-- Output: a list of language changes, each landed with run-time tests. The
-  inventory is the main deliverable of this phase's breakdown plan.
+- Output: a list of language changes, each landed with run-time tests.
 
 ### Phase 3: syntax runtime
 
 Make syntax values exist in compiled code.
-Breakdown and status: [`staged-macro-compilation-phase-3.md`](staged-macro-compilation-phase-3.md).
 
 **Status (2026-11-22): done.** Syntax values exist in compiled code, run
 in-process under a JIT test harness rather than a server. The syntax types
@@ -471,8 +575,6 @@ written into those sections.
 
 ### Phase 4: building and running phase-1 libraries
 
-Breakdown and status: [`staged-macro-compilation-phase-4.md`](staged-macro-compilation-phase-4.md).
-
 **Status (2026-11-25): done.** Macro code compiles into shared libraries for
 the host and runs in `staple __macro-server`, behind the hidden
 `--macro-engine=compiled`. A package's own macros get one closure library
@@ -495,7 +597,7 @@ rewritten without `if`, the closure check is clean, and the workspace tests
 pass apart from one failure that predates the phase. `Staple.md` documents
 the limits, macro output, host layouts and caching.
 
-The breakdown changes three proposals here: requests are not batched,
+The work changed three proposals here: requests are not batched,
 effects are enforced by reachability from the entry functions rather than by a
 restricted runtime, and the hidden `--macro-engine` flag arrives in this phase.
 
@@ -563,8 +665,6 @@ What Phase 3 leaves for this phase:
 
 ### Phase 5: switch over
 
-Breakdown and status: [`staged-macro-compilation-phase-5.md`](staged-macro-compilation-phase-5.md).
-
 **Status (2026-12-04): done.** Macros run as compiled code by default on the
 command line, in the language server and in the compiler's tests; the hidden
 `--macro-engine=interp` and `STAPLE_MACRO_ENGINE=interp` still reach the
@@ -587,10 +687,10 @@ package libraries are built at `O1` again. At the close the workspace tests
 pass, the closure check is clean, the expansion comparison matches 232/232
 against a compiled baseline, and the engine comparison matches the standard
 library 45/45 and 2045 of 2061 inputs overall, the rest being interpreter
-limits and wording listed in the breakdown's Findings. `Staple.md` describes
+limits and wording. `Staple.md` describes
 compiled code as how macros run.
 
-The breakdown adds four things to this section:
+The work added four things to this section:
 - the macro backend moves into `staple-compiler`, so the compiler's tests and
   the language server use the compiled engine too;
 - the switch is gated on warm performance within 25% of the interpreter;
@@ -599,7 +699,7 @@ The breakdown adds four things to this section:
 - the standard library uses `if` and `when` again. Its derives stay
   hand-written (open question 5).
 
-What Phase 4 leaves for this phase (details in its Findings):
+What Phase 4 leaves for this phase:
 
 - **Macro code that is only valid dynamically.** Compiling a macro
   type-checks it, so code the interpreter accepted fails: refutable `let Ok x
@@ -625,8 +725,7 @@ What Phase 4 leaves for this phase (details in its Findings):
   libraries. Pruning must keep libraries another process may be using.
 - **The language server.** Library builds run inside expansion and take
   seconds, a server never unloads a library, and a failed build leaves its
-  macro's invocations unexpanded. The task 14 findings say what the language
-  server needs from each.
+  macro's invocations unexpanded.
 - **Not from the engines.** A cycle between two type definitions names
   either type from run to run, and
   `derive_eq::derives_compose_in_every_order_and_preserve_docs` fails with a
@@ -661,8 +760,6 @@ What Phase 4 leaves for this phase (details in its Findings):
 
 ### Phase 5a: compile-time evaluation
 
-Breakdown and status: [`staged-macro-compilation-phase-5a.md`](staged-macro-compilation-phase-5a.md).
-
 **Status (2026-12-08): done.** With compiled code, a `const` is computed by
 an entry `Lift.lift (e)` that the compiler writes, built with the module's
 other constants into one cached library and run on the macro server. An
@@ -671,26 +768,26 @@ in the compiler with no build, so the standard library builds no constant
 library. `Lift` is in `std.syntax`, with implementations for the integers,
 floats, `Char`, `String`, the `Bool`, `Option` and `Result` alternatives and
 products, structural ones for sums, and `@derive_lift`. It can't be
-implemented for a type with `Drop`, a memory handle, a pointer, a function or
-syntax. The compiler ascribes an annotated constant's type, and every lifted
-literal carries its suffix. A constant is a stage item: one its own closure
-needs is a cycle error, and the server's limits stop one that never
-finishes. A block-level `const` can't use locals. Untyped integers compute at
-`I32`. Arithmetic traps while a constant is computed, the standard library's
-included, and reports "arithmetic overflow while computing constant `X`" with
-the operator's location, through `@track_caller` on the operator traits. A
-constant can't query a layout from outside the standard library, and lowering
-checks every `USize` and `ISize` literal against the target's pointer width.
-Constant libraries give the reference's NaN bits on every host, about 10%
-slower on float code. The language server leaves a constant without a library
-as written. At the close, the workspace tests pass, the closure check is
-clean, the expansion comparison matches 223/232 (the standard library's
-sources changed), and the engine comparison, now comparing constants by
-value, matches the standard library 45/45 and 2087 of 2134 inputs overall. No
-constant has a different value under the two engines; the 47 differences are
-errors one engine reports, and the interpreter's limits and wording, listed
-in the breakdown's Findings. `Staple.md` documents `Lift`, `@derive_lift`
-and the new `const` rules.
+implemented for a type with `Drop`, a memory handle, a pointer, a function
+or syntax. The compiler ascribes an annotated constant's type, and every
+lifted literal carries its suffix. A constant is a stage item: one its own
+closure needs is a cycle error, and the server's limits stop one that never
+finishes. A block-level `const` can't use locals. Untyped integers compute
+at `I32`. Arithmetic traps while a constant is computed, the standard
+library's included, and reports "arithmetic overflow while computing
+constant `X`" with the operator's location, through `@track_caller` on the
+operator traits. A constant can't query a layout from outside the standard
+library, and lowering checks every `USize` and `ISize` literal against the
+target's pointer width. Constant libraries give the reference's NaN bits on
+every host, about 10% slower on float code. The language server leaves a
+constant without a library as written. At the close, the workspace tests
+pass, the closure check is clean, the expansion comparison matches 223/232
+(the standard library's sources changed), and the engine comparison, now
+comparing constants by value, matches the standard library 45/45 and 2087 of
+2134 inputs overall. No constant has a different value under the two
+engines; the 47 differences are errors one engine reports, and the
+interpreter's limits and wording. `Staple.md` documents `Lift`,
+`@derive_lift` and the new `const` rules.
 
 Apart from instantiating templates, folding `const` initializers is the only
 job the evaluator still does with compiled code as the default. This phase
@@ -715,8 +812,6 @@ to compare against.
   accepts listed. Update the reference's `const` section.
 
 ### Phase 6: delete the interpreter
-
-Breakdown and status: [`staged-macro-compilation-phase-6.md`](staged-macro-compilation-phase-6.md).
 
 **Status (2026-12-10): done.** The compiler has no interpreter. Macro
 bodies, their helpers, `Parse` impls and every `const` that doesn't fold in
@@ -744,8 +839,7 @@ workspace tests pass, the closure check is clean over 232 inputs, and the
 expansion comparison against the phase's own baseline matches 230/232: the
 `conversions_as` rendering artifact, and `stdlib/syntax.sta`, which now keeps
 `MatchNode` and `FromMatch`. Warm B1–B3 are 8–11% slower than at the end of
-Phase 5, a change not tracked down (Future work). Details are in the
-breakdown's Findings.
+Phase 5, a change not tracked down (Future work).
 
 What Phase 5 leaves for this phase:
 
@@ -951,19 +1045,38 @@ that recurse through `Unique`, as user types do, for example
   gone, give it a name that says that.
 - The handle types (`Syntax` and the `Unstructured*` types) stay opaque.
 
+**Decided: spans are a separate field.** Each type that is `@syntax_node`
+today declares a field for its span in place of the hidden slot, and the
+`__origin` and `__with_origin` intrinsics become reading and setting it.
+
+- The field holds what the slot holds: a handle to the original syntax, or
+  nothing for a node a macro built. A source range alone isn't enough, since
+  hygiene comes from that syntax and an unchanged node splices as its
+  original.
+- Construction needn't change where the field can come last with a default:
+  positional construction may leave it out, and gets "nothing".
+- Types that wrap one value, such as `Ident` and `Parenthesized`, become
+  products. Every cell of a `Sequence` has an origin, so its field goes in
+  the cell, including the empty one.
+- Cloning a node keeps its span, as it does now.
+
+**Order: after phase 5 of the value-semantics plan**, before its phase 6, as
+a change of its own. Nothing in that plan needs this, its `ref` types and
+`let`-bound borrows make `Unique` fields easier to use, and doing this first
+would rewrite `std.syntax` twice. Its phase 6 can then write the iterators
+over `Sequence` against the final declarations.
+
 Open questions:
 
-- **Where the origin goes.** Spans and hygiene live in the hidden slot today.
-  They need an explicit home: a field, a wrapper around the node, or a handle.
-  Code that builds a node then supplies an origin or gets a default.
+- **The span field's declaration.** Its name and type, and how patterns such
+  as `Ident spelling` and `Sequence (first, rest)` leave it out.
 - **Patterns.** Macro code matches `Sequence (first, rest)` and
   `CallExpr (callee, argument)`. With `Unique` fields, a pattern has to see
   through the box, or every such match gets longer.
-- **Copies.** `Unique` isn't `Copy`, and macro code copies syntax freely
-  through the check's copy exception. A Phase 3 probe that removed the
-  exception found at least 33 errors in the standard library's macros, nearly
-  all moves out of borrowed parameters. Each needs a clone or a borrow, or the
-  rules for parameters change.
+- **Copies.** Mostly settled: Phase 3 removed the check's copy exception, so
+  the syntax nodes are already non-`Copy` and `std.syntax` clones where it has
+  to. Moving to `Unique` keeps that. Some clones can become borrows under the
+  value-semantics plan.
 - **Run-time use.** As ordinary data types, syntax values could exist at run
   time. Whether they may is a decision, not a side effect. It meets "Syntax
   types by resolved type" above: with ordinary declarations, classifying by
@@ -982,8 +1095,7 @@ and 650 MB. The cold cost comes back more often than "once" suggests:
   compiler makes the next check cold, even with the standard library's macros
   prebuilt by `install-stdlib.sh`.
 - Processes that start cold at the same time each build the same library.
-  Test threads after a source change did this and exhausted a 16 GB machine
-  (Phase 6 Findings).
+  Test threads after a source change did this and exhausted a 16 GB machine.
 - The whole standard library's macros are built, though `hello_world` uses
   few of them.
 
@@ -1008,9 +1120,47 @@ among the rest.
   too narrow serves stale libraries, so it needs a test that changes a
   relevant source and sees a rebuild.
 
+### Checked dependency snapshots
+
+Every edit in the language server checks the whole program again, standard
+library included. Most of a small file's analysis is that repeated work: when
+Phase 5 measured it, about 1.1 s of 1.33 s. The same gap makes each closure
+library type-check its part of the standard library again. This has nothing to
+do with macros, so it was set aside to be a plan of its own.
+
+A dependency can be checked once, because the rules are per package: an impl
+must be in its trait's or type's package, a companion in its type's (or, for a
+blanket or structural one, beside a trait or component of its own), and a
+package never imports one that depends on it. What stands in the way is that
+ids aren't stable (the loader inserts the entry module first, so `ModuleId`,
+`SyntaxId`, `TypeId` and `FunctionId` all depend on the user's files) and that
+the checker is one whole-program pass.
+
+1. **Load packages in dependency order**, each package's modules together, and
+   independently of who imports them. Then every package before the edited one
+   keeps its ids.
+2. **Expand and resolve in that order**, so the ids each allocates are a
+   prefix too.
+3. **Check in stages.** The checker's phases take the modules they add.
+   Coherence and blanket-companion overlap compare the added impls against all
+   of them; effects, ownership and coroutine plans cover only added functions.
+4. **Keep the checked prefix in the language server**, keyed by the packages'
+   fingerprints (which already hash unsaved buffers) and the features. An edit
+   clones it and runs the edited package and those after it. The command line
+   keeps the one-stage path.
+5. **Prove the paths agree** with a debug switch that runs both and compares
+   diagnostics and typed tables over the tests and the corpus.
+
+The risk is the checker, which has many whole-program tables; a companion in a
+later package applies to earlier types, and has to be added without changing
+earlier results. Cloning the snapshot likely costs 50–100 ms. Caching the
+checked library between processes is further off: `TypedModule` has no
+serialization, and each closure library checks a different subset. For closure
+libraries, narrower closures (open question 5) would help sooner.
+
 ### Leftovers from deleting the interpreter
 
-Smaller items Phase 6 found and didn't fix, each recorded in its Findings:
+Smaller items Phase 6 found and didn't fix:
 
 - **Warm expansion got slower.** B1–B3 take 0.431, 0.460 and 0.942 s, 8–11%
   over Phase 5's compiled figures after its call-cost work. Phase 5a and
@@ -1037,6 +1187,66 @@ Smaller items Phase 6 found and didn't fix, each recorded in its Findings:
   a bound type-checks but doesn't lower ("cannot resolve type parameter `T`
   for this instance"). Neither is macro-specific.
 
+### Known limits and unverified points
+
+Found during the phases, and still open unless something else fixed them.
+
+Not verified:
+
+- **NaN bits on x86-64.** Only macOS arm64 was run, whose hardware already
+  gives the reference's NaNs except in `min` and `max`. x86-64 is the host that
+  needs the checks.
+- **Linux** was only run for the Phase 0 spike. Windows was never tried.
+- **The `O1` fault.** Phase 4 saw an `O1` package library lose a `Sequence`'s
+  elements. Phase 5 couldn't reproduce it, forced collections included, and
+  the cause isn't known. If it returns, `PACKAGE_OPTIMIZATION` turns it off.
+- **A crash seen once.** A test's macro found no quotation template 0, and the
+  panic came from a function that can't unwind (`quote_end`), so the server
+  aborted. It passed on the next runs.
+
+Macros:
+
+- **The 10 s limit counts time waiting for the CPU**, so a call that takes
+  under a millisecond can time out on a loaded machine. It happened once.
+- **A bad cached library in a directory that can't be written**, such as an
+  installed standard library, is rebuilt on every build.
+- **Positions.** An error in a derived impl is reported at byte 0, as is a
+  modifier built with constructors rather than quoted.
+- **Doc comments.** One after the last modifier, or alone in a stream, reads
+  as empty, since `is_empty` counts comments as trivia.
+- **A bare macro call in a spliced `Sequence<Item>`** is separated by a space,
+  not a new line. Fixing it needs the element type in `sequence_syntax`.
+- **`move` in an annotated slotted macro** (`macro m: (move Expr; Expr) -> Expr`)
+  is rejected; use `Clone.clone`, or put `move` on an unannotated parameter.
+- **Cycles through a generated item** are recorded but not reported.
+- **A module that carries modifiers** (`@m pub mod`): if one gives items new
+  ids, an item expanded early for a closure is expanded again by the walk.
+- **`impl Lift`'s rule is checked only when compile-time code reaches the
+  impl.** Otherwise the impl is dropped unreported.
+- **Weaker diagnostics.** A call with too few arguments in an unused macro says
+  the macro "must be invoked". An unknown syntax type in a macro signature is
+  reported twice.
+- **`staple build --emit packages` checks the root package's macros twice.**
+- **`staple expand`** prints a lifted slotted product with commas, and leaves
+  an `if` in a trait's default body unexpanded in the standard library's own
+  files.
+- **Hovers** miss after an edit moves code whose library was reused, and show
+  no inferred type in the standard library's own compile-time code.
+
+Not specific to macros:
+
+- **`-0.0` is positive zero at run time**, since `Neg` for floats is
+  `0.0 - value`. IEEE negation flips the sign.
+- **A bare product pattern can't match a sum's product alternative**
+  (`(code, flag)` against `Ok<I64> | (U8, Bool)`); a typed pattern works.
+- **A refinement pattern needs a sum subject**: `Ident<"x">` can't match an
+  `Ident<String>`.
+- **An overflow reached through a run-time dictionary** names no place, since
+  dictionaries don't carry a caller's location.
+- **The parser recurses on a long application**, and overflows a 2 MiB stack
+  below 300 arguments in a debug build.
+- **`record_expression_effects`** is quadratic in nesting depth.
+
 ## Risks
 
 - **Build time for user macros.** Every new or edited user macro costs a full
@@ -1048,7 +1258,7 @@ Smaller items Phase 6 found and didn't fix, each recorded in its Findings:
   expansion) before adding escape hatches.
 - **Semantic drift found in Phase 2.** Some interpreter behavior may not match
   run-time semantics. Every such case is a language decision. It is written
-  down in Phase 2's plan, not resolved silently in Phase 5.
+  down, not resolved silently in Phase 5.
 - **Platform support for `dlopen` and shared libraries,** including Windows
   DLLs. If Phase 0 shows that loading is too fragile, link each phase-1 program
   as an executable instead. That only changes the server's loading step.
