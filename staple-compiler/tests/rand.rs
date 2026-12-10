@@ -136,7 +136,7 @@ while (index < 1000) {
 
 let mut distribution_rng = Rng.seeded 9
 require (Distribution.sample (Uniform.new (1..=6), distribution_rng) >= 1)
-require (!Distribution.sample (Bernoulli.new 0.0, distribution_rng))
+require (!(Distribution.sample (Bernoulli.new 0.0, distribution_rng)))
 require (Distribution.sample (Bernoulli.new 1.0, distribution_rng))
 let weighted = match (WeightedIndex.new (List.of (1.0, 0.0, 2.0))) {
     Ok value => value,

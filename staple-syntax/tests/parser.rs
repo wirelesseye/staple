@@ -1937,7 +1937,100 @@ fn conversions_bind_between_prefix_operators_and_arithmetic_and_chain_left() {
         panic!("expected inner conversion")
     };
     assert_eq!(inner.ty.syntax().text().trim(), "I64");
-    assert!(matches!(inner.value.as_ref(), Expression::Unary(_)));
+    let Expression::Call(call) = inner.value.as_ref() else {
+        panic!("expected a call")
+    };
+    assert!(matches!(call.callee.as_ref(), Expression::Unary(_)));
+}
+
+/// `expression` with every prefix operator, call and `?` parenthesized.
+fn grouped(expression: &Expression) -> String {
+    match expression {
+        Expression::Unary(unary) => {
+            format!("({}{})", unary.operator.text(), grouped(&unary.operand))
+        }
+        Expression::Call(call) => {
+            format!("({} {})", grouped(&call.callee), grouped(&call.argument))
+        }
+        Expression::Try(try_) => format!("({}?)", grouped(&try_.operand)),
+        Expression::Await(await_) => format!("(await {})", grouped(&await_.operand)),
+        Expression::Access(access) if matches!(access.value.as_ref(), Expression::Try(_)) => {
+            panic!("access after `?` is not rendered")
+        }
+        Expression::Binary(binary) => format!(
+            "({} {} {})",
+            grouped(&binary.left),
+            binary.operator_syntax.text().trim(),
+            grouped(&binary.right)
+        ),
+        other => other.syntax().text().trim().to_owned(),
+    }
+}
+
+#[test]
+fn prefix_operators_bind_tighter_than_application() {
+    for (source, expected) in [
+        ("-f x", "((-f) x)"),
+        ("!is_empty list", "((!is_empty) list)"),
+        ("!List.is_empty list", "((!List.is_empty) list)"),
+        ("-a.b", "(-a.b)"),
+        ("- -x", "(-(-x))"),
+        ("!!x", "(!(!x))"),
+        ("!-x", "(!(-x))"),
+        ("-!x", "(-(!x))"),
+        ("-a * b", "((-a) * b)"),
+        ("!x?", "(!(x?))"),
+        ("-a.b?", "(-(a.b?))"),
+        ("!x ?", "(!(x?))"),
+        ("!f x ?", "(((!f) x)?)"),
+        ("!await run ()", "(!(await (run ())))"),
+    ] {
+        assert_eq!(grouped(&parsed_expression(source)), expected, "{source}");
+    }
+    // Parentheses negate the call.
+    let Expression::Unary(negation) = parsed_expression("-(f x)") else {
+        panic!("expected negation");
+    };
+    assert_eq!(negation.operand.syntax().text().trim(), "(f x)");
+}
+
+#[test]
+fn a_not_operator_begins_an_argument_and_a_negation_does_not() {
+    for (source, expected) in [
+        ("f !x", "(f (!x))"),
+        ("f ! x", "(f (!x))"),
+        ("f !!x", "(f (!(!x)))"),
+        ("f !-x", "(f (!(-x)))"),
+        ("f !a.b c", "((f (!a.b)) c)"),
+        ("f !(g x) y", "((f (!(g x))) y)"),
+        ("f !x ?", "((f (!x))?)"),
+        ("check !flag \"flag is set\"", "((check (!flag)) \"flag is set\")"),
+        ("f -x", "(f - x)"),
+        ("f !-x - y", "((f (!(-x))) - y)"),
+        ("a != b", "(a != b)"),
+        ("a !=b", "(a != b)"),
+    ] {
+        assert_eq!(grouped(&parsed_expression(source)), expected, "{source}");
+    }
+    for (source, condition) in [
+        ("if !ready { run () }", "(!ready)"),
+        ("if !list.is_empty { run () }", "(!list.is_empty)"),
+        ("if !(List.is_empty items) { run () }", "(!(List.is_empty items))"),
+        ("while !done { run () }", "(!done)"),
+    ] {
+        let Expression::Call(body) = parsed_expression(source) else {
+            panic!("expected a call for {source}");
+        };
+        let Expression::Call(head) = body.callee.as_ref() else {
+            panic!("expected two arguments for {source}");
+        };
+        assert_eq!(grouped(&head.argument), condition, "{source}");
+    }
+    // A `!` on the next line starts a statement of its own.
+    let root = parse("def f = () => {\n    run\n    !x\n}\n").unwrap();
+    assert_eq!(root.syntax.text(), "def f = () => {\n    run\n    !x\n}\n");
+    assert!(parse("impl !Copy T {}\n").is_ok());
+    assert!(parse("f x ? !y\n").is_err());
 }
 
 #[test]
@@ -3829,7 +3922,7 @@ fn postfix_try_applies_to_the_whole_call_on_its_left() {
         panic!("expected a trailing `?`");
     };
     assert!(outer.operand.syntax().text().contains("validate"));
-    // Operators bind looser than `?`; unary operators looser still.
+    // Binary operators bind looser than `?`.
     let Expression::Binary(binary) = parsed_expression("a + f x ? * 2") else {
         panic!("expected a binary expression");
     };
@@ -3837,10 +3930,11 @@ fn postfix_try_applies_to_the_whole_call_on_its_left() {
         panic!("expected a product");
     };
     assert_eq!(try_operand_text(&product.left).as_deref(), Some("f x"));
-    let Expression::Unary(negation) = parsed_expression("-f x ?") else {
-        panic!("expected negation");
-    };
-    assert!(matches!(negation.operand.as_ref(), Expression::Try(_)));
+    // A prefix operator applies to the function being called.
+    assert_eq!(
+        try_operand_text(&parsed_expression("-f x ?")).as_deref(),
+        Some("-f x")
+    );
     // `?` can stack and be followed by access.
     let Expression::Try(stacked) = parsed_expression("f x ? ?") else {
         panic!("expected stacked `?`");

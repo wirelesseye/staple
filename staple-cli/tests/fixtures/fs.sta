@@ -11,7 +11,7 @@ use std.try.*
 use std.flow.for
 
 @track_caller
-def require = value: Bool => () :: if (!value) { panic "filesystem assertion failed" }
+def require = value: Bool => () :: if !value { panic "filesystem assertion failed" }
 
 def test = () =>{IO} () :: {
     require (Path.to_string (Path.join "a/" "b") == "a/b")

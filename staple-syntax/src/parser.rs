@@ -3824,7 +3824,7 @@ impl Grammar {
     /// multiplication.
     fn parse_conversion_expression(&mut self) -> Result<Expression, ParseError> {
         let start = self.position;
-        let mut expression = self.parse_unary_expression()?;
+        let mut expression = self.parse_call_expression()?;
         loop {
             if self.newline_terminates_expression && self.has_newline_before_next_token() {
                 break;
@@ -3857,23 +3857,35 @@ impl Grammar {
     }
 
     /// Parses the prefix operators `-` (arithmetic negation) and `!` (logical
-    /// negation) at precedence 8. They bind tighter than every binary
-    /// operator but looser than function application and access, so `-a.b`
-    /// negates `a.b` and `-a * b` is `(-a) * b`. Prefix operators stack:
-    /// `--x` and `!!x` parse as nested `UnaryExpression`s. An operand that is
-    /// itself a call or larger expression must be parenthesized, exactly as
-    /// with a bare atom (`-(f x)`).
-    fn parse_unary_expression(&mut self) -> Result<Expression, ParseError> {
+    /// negation). They bind tighter than application and every binary
+    /// operator but looser than access, so `-a.b` negates `a.b`, `-f x` is
+    /// `(-f) x` and `-a * b` is `(-a) * b`. Prefix operators stack: `- -x` and
+    /// `!!x` parse as nested `UnaryExpression`s. Negating a call needs
+    /// parentheses (`-(f x)`), except that `await` takes its own operand first.
+    ///
+    /// An `argument` leaves a following `?` for the call it belongs to:
+    /// `f !x ?` is `(f !x) ?`, while `!x ?` on its own is `!(x ?)`.
+    fn parse_prefix_expression(&mut self, argument: bool) -> Result<Expression, ParseError> {
         let start = self.position;
         let operator = if self.eat(TokenKind::Minus) {
             UnaryOperator::Negate
         } else if self.eat(TokenKind::Bang) {
             UnaryOperator::Not
         } else {
-            return self.parse_call_expression();
+            return self.parse_access_expression();
         };
         let operator_syntax = self.syntax(start);
-        let operand = self.parse_unary_expression()?;
+        let operand = if matches!(self.peek(), Some(TokenKind::Minus | TokenKind::Bang)) {
+            self.parse_prefix_expression(argument)?
+        } else if argument {
+            self.parse_access_expression()?
+        } else if self.peek_text("await") && self.is_await_operand_start() {
+            self.parse_call_expression()?
+        } else {
+            let operand_start = self.position;
+            let operand = self.parse_access_expression()?;
+            self.parse_try_suffixes(operand, operand_start)?
+        };
         Ok(Expression::Unary(Box::new(UnaryExpression {
             syntax: self.syntax(start),
             operator_syntax,
@@ -3925,7 +3937,7 @@ impl Grammar {
                 operand: Box::new(expression),
             }));
             expression = self.parse_access_suffixes(expression, start)?;
-            if self.starts_atom() {
+            if self.starts_argument() {
                 return Err(self.error("`?` ends a call; parenthesize it to apply the result"));
             }
         }
@@ -3943,8 +3955,8 @@ impl Grammar {
                 operand: Box::new(operand),
             }));
         }
-        let mut expression = self.parse_access_expression()?;
-        while self.starts_atom()
+        let mut expression = self.parse_prefix_expression(false)?;
+        while self.starts_argument()
             || (self.at_operator("<")
                 && self.angle_argument_end().is_some_and(|end| {
                     self.macro_punctuation_arguments
@@ -3997,7 +4009,12 @@ impl Grammar {
                     syntax: self.syntax(argument_start),
                 })
             } else {
-                match self.parse_access_expression() {
+                let argument = if self.at(TokenKind::Bang) {
+                    self.parse_prefix_expression(true)
+                } else {
+                    self.parse_access_expression()
+                };
+                match argument {
                     Ok(argument) => argument,
                     Err(error)
                         if self
@@ -4809,6 +4826,15 @@ impl Grammar {
     /// than an identifier named `coro`.
     fn is_coro_expression_start(&self) -> bool {
         self.peek_text("coro") && self.peek_n(1) == Some(TokenKind::LBrace)
+    }
+
+    /// Whether the next token can begin a juxtaposed argument: an atom, or a
+    /// `!` applied to one. `-` doesn't count, since it is also a binary
+    /// operator (`f -x` is a subtraction).
+    fn starts_argument(&self) -> bool {
+        self.starts_atom()
+            || self.peek() == Some(TokenKind::Bang)
+                && !(self.newline_terminates_expression && self.has_newline_before_next_token())
     }
 
     /// Returns whether the next token can begin an atom in the current context.

@@ -354,11 +354,11 @@ def unsigned_bits = bits: U64 => U64 :: BitXor.bit_xor (bits; 922337203685477580
 
 @track_caller
 def sample_f32_range = (mut rng: Rng; start: F32; end: F32) => F32 :: {
-    if (!(start < end)) {
+    if !(start < end) {
         panic "between: empty range"
     }
     let span = end - start
-    if (!F32.is_finite span) {
+    if !(F32.is_finite span) {
         panic "between: float range must have a finite span"
     }
     let mut value = start + span * unit_f32 rng
@@ -370,11 +370,11 @@ def sample_f32_range = (mut rng: Rng; start: F32; end: F32) => F32 :: {
 
 @track_caller
 def sample_f64_range = (mut rng: Rng; start: F64; end: F64) => F64 :: {
-    if (!(start < end)) {
+    if !(start < end) {
         panic "between: empty range"
     }
     let span = end - start
-    if (!F64.is_finite span) {
+    if !(F64.is_finite span) {
         panic "between: float range must have a finite span"
     }
     let mut value = start + span * unit_f64 rng
@@ -703,7 +703,7 @@ companion<R, T> Uniform<R, T> {
     /// Wraps a range, panicking at the caller when it cannot be sampled.
     @track_caller
     pub def new = <S where SampleRange S> move range: S => Uniform<S, SampleRange.Item S> :: {
-        if (!SampleRange.can_sample range) {
+        if !(SampleRange.can_sample range) {
             panic "Uniform.new: range cannot be sampled"
         }
         Uniform.<S, SampleRange.Item S> range
@@ -767,7 +767,7 @@ companion WeightedIndex {
             // Every weight was finite, but their sum overflowed.
             return DistributionError.InvalidParameter
         }
-        if (!(total > 0.0)) {
+        if !(total > 0.0) {
             return DistributionError.NoPositiveWeight
         }
         Ok (WeightedIndex (cumulative: cumulative))
@@ -871,7 +871,7 @@ impl Distribution Exponential {
 
 // The number of 64-bit outcomes below `p`, or `U64.Max` to mean "always".
 def probability_threshold = p: F64 => U64 :: {
-    if (!(p > 0.0)) {
+    if !(p > 0.0) {
         return 0
     }
     if (p >= 1.0) {
