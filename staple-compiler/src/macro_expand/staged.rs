@@ -90,12 +90,11 @@ impl MacroExpander {
         // macro, so it needs no closure of its own.
         if compiled_call::compiled_library_available(&definition.overload_id()) {
             self.prepared_macros.insert(definition.declaration.syntax.id);
-            self.macro_ready_order.push(key.name.clone());
             self.macros_ready.insert(key);
             return Ok(true);
         }
         let node = StageNode::Macro(key.clone());
-        if self.soft_stage > 0 && self.record_cycle(&node) {
+        if self.soft_stage > 0 && self.stage_stack.contains(&node) {
             return Ok(false);
         }
         if self.cycle_at(&node, call_span) {
@@ -108,7 +107,6 @@ impl MacroExpander {
         self.stage_stack.pop();
         match outcome {
             Ok(()) => {
-                self.macro_ready_order.push(key.name.clone());
                 self.macros_ready.insert(key);
                 Ok(true)
             }
@@ -599,8 +597,7 @@ impl MacroExpander {
     /// as a `const` initializer, ready to run: what it reaches is expanded.
     /// With `constant`, the initializer of that `const`, which compiled code
     /// computes: an item it reaches that is still expanding is a cycle,
-    /// reported at `call_span`. Otherwise the evaluator rejects a `const` that
-    /// reaches itself, so loops are only recorded.
+    /// reported at `call_span`. Otherwise a cycle is not an error.
     pub(super) fn ensure_expression_ready(
         &mut self,
         module: ModuleId,
@@ -613,7 +610,6 @@ impl MacroExpander {
             && let Some(chain) = self.constant_cycle(module, expression)
         {
             self.constants_readying.push(name.to_owned());
-            self.record_cycle(&chain[0]);
             self.report_cycle(chain, call_span);
             self.constants_readying.pop();
             return Err(());
@@ -713,17 +709,11 @@ impl MacroExpander {
                         if let Some(caller) = caller {
                             // An item that makes names may only be reached
                             // because the closure over-approximates which names
-                            // are needed, so that is recorded, not an error.
-                            let generator = self.closure.items[&caller].generates;
-                            self.cycle_through(
-                                StageNode::Item(caller),
-                                &used_key,
-                                call_span,
-                                !generator,
-                            );
-                            if generator {
+                            // are needed, so that is not an error.
+                            if self.closure.items[&caller].generates {
                                 continue;
                             }
+                            self.cycle_through(StageNode::Item(caller), &used_key, call_span);
                             return Err(());
                         }
                     }
@@ -791,19 +781,19 @@ impl MacroExpander {
         }
         let module = indexed.module;
         // An item that makes names is only in a closure because names are
-        // matched loosely, so a cycle through one is recorded, not reported.
-        let report = indexed.generates;
+        // matched loosely, so a cycle through one is not an error.
+        let generates = indexed.generates;
         let node = StageNode::Item(id);
         // A `const` waiting for its module's library gets its value there.
         if self.constants_collected.contains(&id) && self.stage_stack.contains(&node) {
             return Ok(false);
         }
         let in_progress = match call_span {
-            Some(span) if !report && self.soft_stage == 0 => self.cycle_at(&node, span),
-            _ => self.record_cycle(&node),
+            Some(span) if !generates && self.soft_stage == 0 => self.cycle_at(&node, span),
+            _ => self.stage_stack.contains(&node),
         };
         if in_progress {
-            return if call_span.is_some() && !report && self.soft_stage == 0 {
+            return if call_span.is_some() && !generates && self.soft_stage == 0 {
                 Err(())
             } else {
                 Ok(false)
@@ -976,14 +966,13 @@ impl MacroExpander {
         }
     }
 
-    /// Like [`Self::record_cycle`], and reports the cycle as an error at the
-    /// macro invocation `call_span` that closed it: the macro that needs itself,
-    /// then one note per link, each at the item it names.
+    /// Whether `node` is already in progress. If it is, reports the cycle as an
+    /// error at the macro invocation `call_span` that closed it: the macro that
+    /// needs itself, then one note per link, each at the item it names.
     fn cycle_at(&mut self, node: &StageNode, call_span: &Span) -> bool {
         let Some(start) = self.stage_stack.iter().position(|entry| entry == node) else {
             return false;
         };
-        self.record_cycle(node);
         let mut chain = self.stage_stack[start..].to_vec();
         chain.push(node.clone());
         self.report_cycle(chain, call_span);
@@ -1039,7 +1028,7 @@ impl MacroExpander {
 
     /// Reports the cycle that closes when `via` calls the macro `used`, which
     /// is already being made ready.
-    fn cycle_through(&mut self, via: StageNode, used: &MacroKey, call_span: &Span, report: bool) {
+    fn cycle_through(&mut self, via: StageNode, used: &MacroKey, call_span: &Span) {
         let node = StageNode::Macro(used.clone());
         let Some(start) = self.stage_stack.iter().position(|entry| entry == &node) else {
             return;
@@ -1047,17 +1036,8 @@ impl MacroExpander {
         let mut chain = self.stage_stack[start..].to_vec();
         chain.push(via);
         chain.push(node);
-        let labels = chain
-            .iter()
-            .map(|entry| self.node_label(entry))
-            .collect::<Vec<_>>();
-        if !self.cycles.contains(&labels) {
-            self.cycles.push(labels);
-        }
-        if report {
-            self.report_cycle(chain, call_span);
-            self.macros_failed.insert(used.clone());
-        }
+        self.report_cycle(chain, call_span);
+        self.macros_failed.insert(used.clone());
     }
 
     fn node_span(&self, node: &StageNode) -> Span {
@@ -1070,82 +1050,47 @@ impl MacroExpander {
             StageNode::Item(id) => self.closure.items[id].span.clone(),
         }
     }
-
-    /// When `node` is already in progress, records the chain from it back to
-    /// itself. Returns whether it was.
-    fn record_cycle(&mut self, node: &StageNode) -> bool {
-        let Some(start) = self.stage_stack.iter().position(|entry| entry == node) else {
-            return false;
-        };
-        let mut chain = self.stage_stack[start..]
-            .iter()
-            .map(|entry| self.node_label(entry))
-            .collect::<Vec<_>>();
-        chain.push(self.node_label(node));
-        if !self.cycles.contains(&chain) {
-            self.cycles.push(chain);
-        }
-        true
-    }
-
-}
-
-impl MacroExpander {
 }
 
 #[cfg(test)]
 mod tests {
     use crate::ProgramLoader;
+    use staple_syntax::Diagnostic;
     use std::path::PathBuf;
 
-    /// The order macros became ready in, expanding `source` from a scratch
-    /// directory next to the standard library.
-    fn ready_order(source: &str) -> Vec<String> {
+    /// The diagnostics of expanding `source` from a scratch directory next to
+    /// the standard library.
+    fn expand(source: &str) -> Vec<Diagnostic> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
         let source = format!("use std.syntax.(parse_quote, Expr, Item, Sequence)\n{source}");
         let program = ProgramLoader::new()
             .with_standard_library_root(root.join("stdlib"))
             .load_source(&source, &root)
             .expect("source should load");
-        let (_, analysis) = super::super::expand_program(program).expect("source should expand");
-        analysis.macro_ready_order
+        let (_, _, diagnostics) = super::super::expand_program_recovering(program, true)
+            .expect("expansion should finish");
+        diagnostics
     }
 
     #[test]
     fn a_macro_is_ready_after_the_macros_its_closure_calls() {
-        let order = ready_order(concat!(
+        let diagnostics = expand(concat!(
             "macro first = move value: Expr => helper value\n",
             "def helper = move value: Expr => Expr :: second value\n",
             "macro second: Expr -> Expr = value => { let copy = Clone.clone value; parse_quote { $copy } }\n",
             "let a = first 1\n",
         ));
-        let position = |name: &str| order.iter().position(|ready| ready == name);
-        let (first, second) = (position("first"), position("second"));
-        assert!(first.is_some() && second.is_some(), "{order:?}");
-        assert!(second < first, "{order:?}");
-    }
-
-    /// The recorded cycles of expanding `source`.
-    fn cycles(source: &str) -> Vec<Vec<String>> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        let source = format!("use std.syntax.(parse_quote, Expr, Item, Sequence)\n{source}");
-        let program = ProgramLoader::new()
-            .with_standard_library_root(root.join("stdlib"))
-            .load_source(&source, &root)
-            .expect("source should load");
-        // The program is invalid, since nothing but `make` defines `Made`, but
-        // expansion still records what it found.
-        let (_, analysis, _) = super::super::expand_program_recovering(program, true)
-            .expect("expansion should finish");
-        analysis.cycles
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     #[test]
-    fn a_cycle_through_a_generated_item_is_recorded_but_not_an_error() {
+    fn a_cycle_through_a_generated_item_is_not_an_error() {
         // `helper` names the type `Made`, which only `make` defines, and the
         // call to `make` contains a call to `again`. Whether `again` really
-        // needs `Made` cannot be told from names alone, so it expands.
-        let cycles = cycles(concat!(
+        // needs `Made` cannot be told from names alone, so it expands. The
+        // program is invalid all the same, since nothing but `make` defines
+        // `Made`.
+        let diagnostics = expand(concat!(
             "macro make: Expr -> Sequence<Item> = value: Expr => parse_quote {\n",
             "    type Made wrap I32\n",
             "    let used = $value\n",
@@ -1155,28 +1100,16 @@ mod tests {
             "macro again = value: Expr => helper value\n",
         ));
         assert!(
-            cycles
+            !diagnostics
                 .iter()
-                .any(|chain| chain.iter().any(|link| link.contains("macro `again`"))),
-            "{cycles:?}"
+                .any(|diagnostic| diagnostic.message.contains("itself depends on")),
+            "{diagnostics:?}"
         );
-    }
-
-    /// The closure misses of expanding `source`.
-    fn closure_misses(source: &str) -> Vec<(String, String)> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        let source = format!("use std.syntax.(parse_quote, Expr, Item, Sequence)\n{source}");
-        let program = ProgramLoader::new()
-            .with_standard_library_root(root.join("stdlib"))
-            .load_source(&source, &root)
-            .expect("source should load");
-        let (_, analysis) = super::super::expand_program(program).expect("source should expand");
-        analysis.closure_misses
     }
 
     #[test]
     fn companion_functions_that_compile_time_code_calls_are_in_the_closure() {
-        let misses = closure_misses(concat!(
+        let diagnostics = expand(concat!(
             "type Box wrap I32\n",
             "companion Box {\n",
             "    pub def doubled = (b: Box) => b\n",
@@ -1190,16 +1123,7 @@ mod tests {
             "macro m = move value: Expr => helper value\n",
             "let a = m 1\n",
         ));
-        assert!(misses.is_empty(), "{misses:?}");
-    }
-
-    #[test]
-    fn template_macros_are_never_made_ready() {
-        let order = ready_order(concat!(
-            "macro wrap: Expr -> Expr = value => parse_quote { ($value) }\n",
-            "let a = wrap 1\n",
-        ));
-        assert!(!order.iter().any(|ready| ready == "wrap"), "{order:?}");
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 }
 

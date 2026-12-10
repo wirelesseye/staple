@@ -522,11 +522,6 @@ impl MacroAnalysis {
             checked_binding_types: HashMap::new(),
             compile_time_items: HashSet::new(),
             caller_location_spans: HashMap::new(),
-            closures: HashMap::new(),
-            templates: HashSet::new(),
-            macro_ready_order: Vec::new(),
-            cycles: Vec::new(),
-            closure_misses: Vec::new(),
             check: None,
             next_syntax_id,
         }
@@ -587,19 +582,6 @@ pub(crate) struct MacroAnalysis {
     /// Macro-generated references mapped to the span of the outermost macro
     /// invocation that produced them.
     pub caller_location_spans: HashMap<SyntaxId, Span>,
-    /// What each macro needs to run, keyed by the syntax id of its declaration,
-    /// for the macros that were invoked.
-    pub closures: HashMap<SyntaxId, MacroClosure>,
-    /// The macro overloads whose body only fills in a quotation or returns a
-    /// parameter, by the syntax id of their declaration.
-    pub templates: HashSet<SyntaxId>,
-    /// The order macros became ready in.
-    pub macro_ready_order: Vec<String>,
-    /// Chains of items and macros that depend on themselves.
-    pub cycles: Vec<Vec<String>>,
-    /// Items that compile-time code reached although the running macro's
-    /// closure did not include them, as `(macro, item)` labels.
-    pub closure_misses: Vec<(String, String)>,
     /// What the compile-time code check needs, when it was asked for.
     pub check: Option<check_program::CheckSnapshot>,
     pub next_syntax_id: usize,
@@ -1659,14 +1641,6 @@ fn expand_program_with_backend(
             }
         }
     }
-    if std::env::var_os("STAPLE_MACRO_CYCLES").is_some() {
-        for chain in &expander.cycles {
-            eprintln!("macro cycle: {}", chain.join(" -> "));
-        }
-        for (name, item) in &expander.closure_misses {
-            eprintln!("macro closure miss: macro `{name}` reached {item}");
-        }
-    }
     let mut analysis = expander.analysis();
     analysis.check = check;
     if run_check && expander.diagnostics.is_empty() && analysis.check.is_some() {
@@ -1830,10 +1804,6 @@ struct MacroExpander {
     /// Helpers and macro declarations the check-program pass expanded, whose
     /// module items replace the raw forms in `CheckSnapshot::compile_time`.
     expanded_check_items: HashSet<SyntaxId>,
-    /// Chains of macros and items that each needed the next, back to the first.
-    cycles: Vec<Vec<String>>,
-    /// The order macros became ready in.
-    macro_ready_order: Vec<String>,
     /// The declarations of the user macros whose bodies are running,
     /// innermost last.
     running_macros: Vec<closure::ItemId>,
@@ -1841,8 +1811,6 @@ struct MacroExpander {
     /// innermost last. A block-level `const` that has folded is recorded with
     /// its binding, so a later `const` can read its value.
     local_scopes: Vec<Vec<(String, Option<SyntaxId>)>>,
-    /// See `MacroAnalysis::closure_misses`.
-    closure_misses: Vec<(String, String)>,
     module_names: Vec<String>,
     /// Non-zero while expanding compile-time code (a macro body or helper),
     /// where syntax constructors and quotations are expected.
@@ -2763,11 +2731,8 @@ impl MacroExpander {
             constants_readying: Vec::new(),
             reported_cycles: Vec::new(),
             expanded_check_items: HashSet::new(),
-            cycles: Vec::new(),
-            macro_ready_order: Vec::new(),
             running_macros: Vec::new(),
             local_scopes: Vec::new(),
-            closure_misses: Vec::new(),
             module_names: program
                 .modules()
                 .iter()
@@ -2870,16 +2835,6 @@ impl MacroExpander {
 
     fn analysis(&mut self) -> MacroAnalysis {
         MacroAnalysis {
-            closures: self.macro_closures.clone(),
-            macro_ready_order: self.macro_ready_order.clone(),
-            cycles: self.cycles.clone(),
-            closure_misses: self.closure_misses.clone(),
-            templates: self
-                .definitions
-                .values()
-                .filter(|definition| definition.is_template)
-                .map(|definition| definition.declaration.syntax.id)
-                .collect(),
             definitions: self
                 .definitions
                 .values()

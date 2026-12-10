@@ -5,12 +5,12 @@ with staged compilation: macro code, and everything it calls, goes through the
 normal pipeline first. The compiled code then runs, and the code that uses the
 macro is expanded afterwards.
 
-All phases are done. "Where we are" to "Phases" describe the plan as it was
-made and what each phase did; "As built" has the rules that hold now, and
-"Future work" what is left. Each phase had a breakdown plan with its
-measurements and the reasons behind each change. They are deleted; read one
-with `git show ed40446a:plans/staged-macro-compilation-phase-<n>.md`, where
-`<n>` is 0 to 6 or `5a`. Line references are against `main` at `4d28a844`
+It is done, in phases 0 to 6. "Where we are" to "Decisions" describe the plan
+as it was made; "As built" has the rules that hold now, and "Future work" what
+is left. What each phase did is deleted: `git show
+2aa6d427:plans/staged-macro-compilation.md` has a section for each, and `git
+show ed40446a:plans/staged-macro-compilation-phase-<n>.md`, where `<n>` is 0 to
+6 or `5a`, its breakdown plan with the measurements. Line references are against `main` at `4d28a844`
 (2026-10-31).
 
 Don't refer to the plan files or phase numbers in the code and
@@ -329,11 +329,19 @@ reference for what macro authors see; this is for working on the compiler.
   macro name and overload index (a `const` by its name), and templates by
   module path. Fingerprints leave out spans, syntax ids, marks and hygiene
   numbers for the same reason.
+- **Overloads stay separate.** Each has its own closure, library entry and
+  template-ness, and is named by index rather than by its declaration, so
+  multi-branch macros can replace overloads without changing the matcher.
+- **A cycle is an error only when it is certain.** A closure follows names
+  loosely, so one through an item that generates names is let through.
+  `True`, `False`, `None`, `Some` and `Ordering` have hand-written impls
+  because deriving them would be a cycle.
 - **A library file is never rewritten in place.** Loading a path again gives
   the image already in the process, so each fingerprint has its own path. A
   manifest is renamed into place before its library.
 - **Pruning skips files used in the last 24 hours**, and loading a library
-  updates its time, so concurrent builds need no lock files.
+  updates its time, so a build doesn't remove a library another process is
+  using. A lock file keeps two processes from building the same library.
 - **Optimization:** package libraries `O1`, closure libraries `O0`
   (`PACKAGE_OPTIMIZATION` and `CLOSURE_OPTIMIZATION` in
   `macro_build/backend.rs`). No level made calls faster, because a call's time
@@ -415,528 +423,6 @@ declare, is an error with the chain. There is no debug `println`: it needs
 - A hash of the source a closure reaches decides whether its library is
   current, so an edit elsewhere costs nothing.
 - The server restarts after 64 loads, since it never unloads a library.
-
-## Phases
-
-Each phase left `main` working, and the interpreter stayed the default until
-Phase 5.
-
-### Phase 0: spike
-
-Prove the risky parts before committing to them. The spike doesn't merge.
-
-**Status (2026-11-03): done on macOS and Linux.** The result is go on
-Decision 3. Libraries link with the existing runtime unchanged. A panic is
-trapped without a restart. A timeout or stack overflow comes back to the
-parent as an error. IPC costs about 7–10 µs per request. A closure builds in
-1.6–2 s against cached std objects. Findings that change later phases:
-phase-1 libraries must link cached std objects (Phase 4); the host table
-thunks and the `exit` trap must be hidden external definitions; the JIT is
-not worth pursuing.
-
-- Compile a hand-written phase-1 program (one macro, one helper using `List`
-  and `String`) for the host as a shared library with the existing
-  lowering/codegen. Load it from a `staple __macro-server` stub and call its
-  shim with a fake syntax handle.
-- Measure: compile and link time for a small closure, server startup, and
-  round-trip cost per call. Compare against interpreting `@derive_eq` on a
-  large type.
-- Confirm the runtime `.ll` files (`gc.ll`, `io.ll`, ...) can be linked into a
-  shared library (PIC relocation model, no `main`, GC roots initialized from
-  the shim).
-- Output: go/no-go on Decision 3, and numbers for the Phase 4 caching design.
-
-### Phase 1: phase-separation analysis (interpreter still runs)
-
-Make the phase rules real before anything is compiled.
-
-**Status (2026-11-03): done.** Closures, stage-ordered expansion, template
-macros and cycle errors are in. Corpus expansion output is identical to the
-baseline, apart from five standard-library files that were edited. The
-interpreter no longer expands macros lazily; the one remaining lazy
-expansion is in the static check (below). Findings that change later phases:
-`if` and `when` stayed ordinary macros, with `compile_error` instead of `panic`,
-so B3 did not get faster; `True`, `False`, `None`, `Some` and `Ordering` are
-written by hand because the derive macros and `typegroup` reach them;
-the expansion timings are unchanged within noise;
-`MacroAnalysis` carries `closures` (for the macros that were invoked) and
-`templates`, which Phase 2 reads.
-
-- Compute compile-time closures and the stage order on unexpanded syntax
-  (Decision 1). Report cycles with item chains.
-- Drive the existing expander in stage order. Behavior should only change by
-  reporting new cycle errors.
-- Recognize template macros (Decision 2) and instantiate them directly. The
-  interpreter is still used for every other macro. This is the first speed win,
-  and it gives Phase 5 a cheap differential test.
-- Make `if` and `when` closure-free, since `panic` reaches `String` and
-  `String` uses `if` (done with a `compile_error` intrinsic; no template or
-  repeated splice was needed). Find and break every other cycle in the standard
-  library before cycles become errors (done: hand-written `True`, `False`,
-  `None`, `Some`, `Ordering`).
-- Spec: add a "Phases" section to `Staple.md`.
-- Tests: closures across modules and packages, cycles, generated items in
-  closures, template detection edge cases.
-
-### Phase 2: make macro code compile as ordinary code (check only)
-
-Every closure must pass the real front end. The interpreter still runs the
-macros. The real pipeline only checks them.
-
-**Status (2026-11-05): done.** The check exists and is opt-in
-(`STAPLE_CHECK_MACRO_CLOSURES`): it builds a program from the expanded
-dependencies and the closures, lowers quotations to typed calls (`__quote`,
-`Parse.parse_quote`, `Splice`) and runs `NameResolver` and `TypeChecker` over
-it. Every standard-library macro, the fixture macros and the macro example
-check with no diagnostics. The interpreter's static check now runs after
-expansion and has no lazy macro expansion left. Gaps that remain are assigned:
-the syntax types' handle representation and the variadic `Parse` impls go to
-Phase 3; the quotation cycle through `Char` and the generated-item loops go to
-Phase 4. The check found no language change beyond the code that already had to
-be annotated; corpus expansion is unchanged apart from the standard-library
-files edited for the check.
-
-- Add a check that sends each closure through `NameResolver` and `TypeChecker`
-  as a standalone program, after expansion. Run it on the standard library and
-  the macro tests. It is opt-in at first, then on in CI.
-- Run the interpreter's static check (`validate_compile_time_code`) per closure
-  after expansion instead of once over raw syntax. It still expands macros
-  lazily, which Phase 1 could not remove because it runs before any expansion.
-- Close the gaps the check finds. Known candidates:
-  - The syntax types and intrinsics declared as run-time types with real
-    representations (handles), including `Ident<"else">`-style singleton
-    string types in patterns.
-  - Compile-time-only semantics written in `Staple.md` that differ from
-    run-time code. Examples: `?` that "leaves the innermost compile-time
-    function with that value" for any non-`Result`, `return` from nested
-    blocks, and `mut` parameters passed by address. Each one either already
-    matches run-time behavior or gets changed in the language for both.
-  - Places where the expander's permissive dispatch hid an ambiguity (integer
-    width, unbound type arguments). Fix them in the source with annotations.
-  - The special orphan rule for `impl Parse` (`Staple.md`, "Parsing syntax with
-    `Parse`"). It becomes the normal orphan rule.
-- Decide Decision 7.
-- Output: a list of language changes, each landed with run-time tests.
-
-### Phase 3: syntax runtime
-
-Make syntax values exist in compiled code.
-
-**Status (2026-11-22): done.** Syntax values exist in compiled code, run
-in-process under a JIT test harness rather than a server. The syntax types
-are boxed nodes with a hidden origin. `Ident`, punctuation, `Visibility` and
-`ParseStream` are `Copy`, other nodes have a deep `Clone`, and a splice
-borrows. `$name...` is gone. Host functions over a per-call arena are listed
-in one table, and the `Parse` impls share one leaf parser with the
-interpreter. Compiled quotations are filled by the interpreter's own code.
-Each macro has a generated entry function that decodes an argument tree
-through `FromMatch`. Calls and results cross a versioned wire format. Every
-standard-library macro, a set covering every macro shape, and the macro
-example expand the same compiled as interpreted, apart from four reparse
-differences listed under Phase 5. Compiled calls are slower than the
-interpreter for small control-flow macros in an unoptimized build: about
-1.15 ms per `if` call against 110 µs. Interpreter expansion is unchanged
-apart from the standard-library and example sources edited for the ownership
-rules, the closure check is clean, and the workspace tests pass. `Staple.md`
-documents the ownership rules. What this phase leaves to Phases 4 to 6 is
-written into those sections.
-
-- Give the `std.syntax` data types a run-time representation. They are boxed
-  nodes with a hidden origin slot, which solves both their infinite size and
-  the source syntax that plain data would lose.
-- Declare syntax ownership. `Ident`, punctuation, `Visibility` and `ParseStream`
-  are `Copy`; other nodes are non-`Copy`, and `Clone` is a deep copy of the
-  structured nodes. A splice borrows its value, so a name can be spliced any
-  number of times in a quotation without a clone. This replaces the closure
-  check's copy exception.
-- Replace `$name...` with plain `$name`. A sequence's type already says how it
-  splices, and `...` after a splice blocks spreading in generated code.
-- Server-side syntax arena and the intrinsic function table (Decision 4),
-  written in Rust on top of `staple-syntax`.
-- Rewrite `std.syntax`'s `Parse` implementations to use the non-generic
-  intrinsics. Delete `__parse_primitive` and the `__*_group` intrinsics they
-  replace. The variadic product and `Ident<S>` implementations move with them.
-- Lower `quote` and `parse_quote` inside phase-1 code exactly as the closure
-  check does: `__quote (template_id, splices)` and
-  `Parse.parse_quote.<T> (template_id, splices)`, with `Splice.splice` once per
-  distinct spliced name. Template ids index the per-program table in lowering
-  order.
-- Argument passing: the parent still matches arguments against `MetaType`
-  signatures. It sends the *match tree* (atoms, sequence elements, present or
-  absent options, delimiter contents) as handles. A generated entry function
-  for each macro builds the typed parameter values from that tree through a
-  `FromMatch` trait in `std.syntax`. Results come back as a handle
-  plus the declared result category. `Sequence<Item>` results and emitted items
-  come back as a list of handles.
-- Wire format between parent and server: a versioned, length-prefixed binary
-  encoding of `staple_syntax` trees with spans and hygiene numbers.
-- Tests: Rust unit tests for the arena and the intrinsics, and Staple tests that
-  run `Parse` implementations through a test harness without the server.
-
-### Phase 4: building and running phase-1 libraries
-
-**Status (2026-11-25): done.** Macro code compiles into shared libraries for
-the host and runs in `staple __macro-server`, behind the hidden
-`--macro-engine=compiled`. A package's own macros get one closure library
-each, built in stage order as expansion reaches them, and a dependency's
-macros one package library per fingerprint. The standard library expands
-from scratch with compiled `if`, `when` and `typegroup` and no macro body run
-by the interpreter. Libraries are cached by fingerprint in the package's
-`target` and the user cache, and installing the standard library prebuilds
-its own. A panic, `compile_error`, timeout, stack overflow or crash is a
-diagnostic at the invocation, and the server restarts. A macro that can
-reach a forbidden function is rejected with the chain. Libraries are built
-at `O0`: `O1` showed no call-time gain and corrupted one run. A closure
-library takes about 4 s, the cold standard library about 57 s; warm, B1–B3
-take 0.56, 0.61 and 1.27 s against the interpreter's 0.33, 0.34 and 0.81 s.
-`scripts/compare-engines.py` expands and checks every input with both
-engines. The standard library, examples, fixtures and corpus match, and
-1857 of 1989 integration-test sources do; the rest are listed by kind below.
-Interpreter expansion is unchanged apart from the standard-library files
-rewritten without `if`, the closure check is clean, and the workspace tests
-pass apart from one failure that predates the phase. `Staple.md` documents
-the limits, macro output, host layouts and caching.
-
-The work changed three proposals here: requests are not batched,
-effects are enforced by reachability from the entry functions rather than by a
-restricted runtime, and the hidden `--macro-engine` flag arrives in this phase.
-
-What Phase 3 leaves for this phase:
-
-- **The host table.** `macro_runtime/intrinsics.rs` lists each host function as
-  a `(name, pointer)` pair, with the symbol `__staple_syntax_<name>`. The
-  library binding maps the same table that the JIT harness maps. Host functions
-  return only scalars and handles: a host function returning a five-`U64`
-  product crashed when called from a trait method (`SIGBUS`), so a parse returns
-  one result handle. Keep that shape, or fix the product-return ABI first.
-- **Entry functions are the shims.** The check program already generates one
-  entry function per macro, `(arguments: MatchNode) -> Syntax`, which decodes
-  each parameter through `FromMatch`, calls the macro and splices the result.
-  Export those, rather than writing a second shim.
-- **The wire format.** `macro_runtime/wire.rs` encodes a call, a result and an
-  error as one frame, version 1. A fragment carries its first token's offset,
-  line and column, so a reparsed fragment keeps its positions.
-- **The `exit` trap.** `compile_error` is a trapping stub in compiled code
-  today, and a panic through JIT frames aborts the process without the message.
-  The host records the message and the Staple function calls `exit`, which the
-  server must catch and turn into a diagnostic at the invocation.
-- **What the parent does with a result.** `call_compiled` in
-  `macro_expand/compiled_call.rs` renames the binders that the quotation's own
-  tokens introduce, as the interpreter does, and then gives the result the
-  parent's hygiene. The server path keeps that step in the parent.
-- **Optimize the library.** Phase 3 measured calls at
-  `OptimizationLevel::None`: a small control-flow macro's entry function takes
-  0.4–0.9 ms per call against the interpreter's 40–370 µs. Build libraries
-  optimized and measure again before the switch.
-- **Keep concrete `Parse` impls first.** The check module places the compiled
-  `Parse` impls ahead of the shared generic ones. Appending them made a
-  standard-library check take 104 s instead of 7 s, from an ordering
-  sensitivity in trait obligation resolution. A whole-library build keeps that
-  order, or fixes the sensitivity.
-
-- Synthesize the phase-1 program for a stage: its closure items plus one shim
-  per macro (`extern "C"`, one symbol per macro, plus the template table).
-  Compile it for the host triple through the normal pipeline, and link it with
-  `-shared` against the restricted runtime (Decision 7).
-- Break the quotation-lowering cycle through `Char` before a closure-only
-  standard-library build compiles quotations, for example by writing `Char`
-  without `when` or by keeping the `Splice` impl set away from `Char`. Decide
-  whether the generated-item loops in `std.convert` need breaking for the same
-  reason.
-- Dependency macros are built with their package, as the closure check does;
-  the standard library is therefore always whole. A user package's own macros
-  still use its closure.
-- `staple __macro-server`: startup handshake (protocol version, intrinsic
-  table), loading libraries, requests, timeouts, and turning `panic`, abort and
-  crashes into diagnostics located at the invocation, with the macro's panic
-  message.
-- Build phase-1 libraries against the cached standard-library objects, as
-  incremental package builds do. A whole-program build costs about 3.2 s
-  even for an empty closure, against 1.6 s with cached objects. Most of what
-  is left is the front end checking the standard library. Cache that, or
-  check only the closure's modules.
-- Caching: fingerprint each closure (its items' syntax, the compiler version,
-  the host triple and active features) with the hashing that
-  `staple-cli/src/cache.rs` already uses. Store libraries in the user cache
-  root. Prebuild the standard library's macro libraries next to its objects
-  (`<stdlib>/target/<host>/macros`) in `scripts/install-stdlib.sh`.
-- Package builds: dependency macros are built once per dependency
-  fingerprint, not once per dependent.
-
-### Phase 5: switch over
-
-**Status (2026-12-04): done.** Macros run as compiled code by default on the
-command line, in the language server and in the compiler's tests; the hidden
-`--macro-engine=interp` and `STAPLE_MACRO_ENGINE=interp` still reach the
-interpreter. The backend is in `staple_compiler::macro_build`. Warm B1–B3 are
-7%, 10% and 4% over the interpreter, a cold closure library builds in 1.86 s,
-and the cold standard library in about a minute. The language decisions are
-in: a macro's result type is inferred from its body as a function's is,
-`parse_quote` takes its type only from context, every macro parameter needs a
-type, macro code follows the ordinary rules, a modifier's explicit argument is
-the whole parenthesized group, and the compiled engine's wording is the
-wording. `if` is a template, `when` stays an ordinary macro, and the standard
-library uses `if`, `when`, `for` and `while` again; its derives stay
-hand-written. A build's prune keeps recently used libraries, so two builds of
-one package no longer break each other. The language server never builds a
-library during analysis: it uses the newest library a macro has, builds in
-the background 500 ms after the last edit, restarts its server after 64 loads,
-and reuses a closure's library while the closure's source is unchanged. An
-edit's analysis takes 1.2–1.6 s. The `O1` fault no longer reproduces, and
-package libraries are built at `O1` again. At the close the workspace tests
-pass, the closure check is clean, the expansion comparison matches 232/232
-against a compiled baseline, and the engine comparison matches the standard
-library 45/45 and 2045 of 2061 inputs overall, the rest being interpreter
-limits and wording. `Staple.md` describes
-compiled code as how macros run.
-
-The work added four things to this section:
-- the macro backend moves into `staple-compiler`, so the compiler's tests and
-  the language server use the compiled engine too;
-- the switch is gated on warm performance within 25% of the interpreter;
-- `if` and `when` become templates if the interpreter can expand them the
-  same way;
-- the standard library uses `if` and `when` again. Its derives stay
-  hand-written (open question 5).
-
-What Phase 4 leaves for this phase:
-
-- **Macro code that is only valid dynamically.** Compiling a macro
-  type-checks it, so code the interpreter accepted fails: refutable `let Ok x
-  = …`, `move` markers that don't match the annotation, `std.syntax` types
-  used without an import, match arms of different result types. In the
-  integration tests these are most of the 132 sources that differ between
-  the engines. Each needs its test source fixed, or a language decision.
-- **Macros without a declared result type.** One that ends in `parse_quote`
-  has no type to parse as once compiled; the interpreter takes it from the
-  call (25 test sources). Decide whether to require the result type or infer
-  it from the parameters.
-- **Diagnostic wording.** The compiled engine reports a missing trait as `no
-  trait implementation …`, adds the macro's source position to a panic, and
-  can reach stage cycles in another order.
-- **Call cost.** Compiled `if` costs 383 µs a call against the interpreter's
-  110 µs. About a third of a call is the server's work, and half of that is
-  rebuilding the fragment's position from the start of its file. Fix that
-  before the switch.
-- **Optimization.** An `O1` package library lost a `Sequence`'s elements in
-  a later call, probably because optimized code keeps only derived pointers
-  that the conservative stack scan misses. Find it before raising the level.
-- **Concurrent builds.** Two builds of one package prune each other's
-  libraries. Pruning must keep libraries another process may be using.
-- **The language server.** Library builds run inside expansion and take
-  seconds, a server never unloads a library, and a failed build leaves its
-  macro's invocations unexpanded.
-- **Not from the engines.** A cycle between two type definitions names
-  either type from run to run, and
-  `derive_eq::derives_compose_in_every_order_and_preserve_docs` fails with a
-  `when` stage cycle in `std.string` under the interpreter.
-
-
-- Phase 4 adds the hidden `--macro-engine=interp|compiled`. The compiled engine
-  expands in stage order through the server, and template macros stay in the
-  parent.
-  With the compiled engine, normal builds start enforcing syntax ownership, so
-  user macros that reuse a non-`Copy` value without a clone stop compiling.
-- Differential testing: `scripts/compare-engines.py` (Phase 4) already runs
-  both engines on the standard library, the examples, the fixtures, the
-  corpus and every program the compiler's integration tests load, comparing
-  the debug trees (`staple expand --tree-dump`) and `staple check`'s
-  diagnostics. Mismatches are fixed or documented as intended changes.
-- Expected differences, found in Phase 3 task 11 and normalized there: the
-  `implied` flag on parser-supplied nodes, a `resolution_name` equal to the
-  name, a single-name `let $pattern = …` read back as a plain `let`, and a
-  modifier's `Parenthesized<Expr>` argument spliced as `(42)` where the
-  interpreter writes `42`.
-- Other known differences until the interpreter goes: the interpreter's
-  `Clone` is an identity, while compiled `Clone` is a deep copy, and only
-  compiled macros splice a bare `Sequence` or `Separated` outside item and
-  type-parameter lists.
-- Make `compiled` the default when the corpus agrees. Keep `interp` for one
-  release cycle as an escape hatch.
-- The LSP uses the compiled engine with recovery. If a macro fails to compile
-  or run, its invocations stay unexpanded and show a diagnostic, and the rest
-  of the file is still analyzed. Libraries are rebuilt in the background after
-  edits, with debouncing. The old library is used until the new one is ready.
-
-### Phase 5a: compile-time evaluation
-
-**Status (2026-12-08): done.** With compiled code, a `const` is computed by
-an entry `Lift.lift (e)` that the compiler writes, built with the module's
-other constants into one cached library and run on the macro server. An
-initializer of literals, folded constants and integer `+`, `-` and `*` folds
-in the compiler with no build, so the standard library builds no constant
-library. `Lift` is in `std.syntax`, with implementations for the integers,
-floats, `Char`, `String`, the `Bool`, `Option` and `Result` alternatives and
-products, structural ones for sums, and `@derive_lift`. It can't be
-implemented for a type with `Drop`, a memory handle, a pointer, a function
-or syntax. The compiler ascribes an annotated constant's type, and every
-lifted literal carries its suffix. A constant is a stage item: one its own
-closure needs is a cycle error, and the server's limits stop one that never
-finishes. A block-level `const` can't use locals. Untyped integers compute
-at `I32`. Arithmetic traps while a constant is computed, the standard
-library's included, and reports "arithmetic overflow while computing
-constant `X`" with the operator's location, through `@track_caller` on the
-operator traits. A constant can't query a layout from outside the standard
-library, and lowering checks every `USize` and `ISize` literal against the
-target's pointer width. Constant libraries give the reference's NaN bits on
-every host, about 10% slower on float code. The language server leaves a
-constant without a library as written. At the close, the workspace tests
-pass, the closure check is clean, the expansion comparison matches 223/232
-(the standard library's sources changed), and the engine comparison, now
-comparing constants by value, matches the standard library 45/45 and 2087 of
-2134 inputs overall. No constant has a different value under the two
-engines; the 47 differences are errors one engine reports, and the
-interpreter's limits and wording. `Staple.md` documents `Lift`,
-`@derive_lift` and the new `const` rules.
-
-Apart from instantiating templates, folding `const` initializers is the only
-job the evaluator still does with compiled code as the default. This phase
-moves it to the path Decision 9 describes, while the interpreter is still there
-to compare against.
-
-- Add `Lift` to `std.syntax`, its implementations for the types `const` folds
-  today plus `Bool`, and `@derive_lift` for products and sums. Check the impl
-  rule: no `Lift` for a type with `Drop`, a resource, a pointer, a function or
-  a syntax type.
-- Generate one entry per `const` initializer, build a module's initializers
-  into one cached library, and skip the build for a literal initializer.
-  Replace the `eval_expression` call in `expand_block_item_contents` with a
-  server call.
-- Make a `const` a stage item: one that its own closure needs is a cycle error.
-- Add the trap-on-overflow build mode for these libraries, the error for a
-  layout query called from outside the standard library, and the target-width check for `USize`
-  and `ISize`.
-- Decide the NaN promise.
-- Every `const` in the standard library, the examples and the test corpus
-  folds to the same value under both paths, with the differences Decision 9
-  accepts listed. Update the reference's `const` section.
-
-### Phase 6: delete the interpreter
-
-**Status (2026-12-10): done.** The compiler has no interpreter. Macro
-bodies, their helpers, `Parse` impls and every `const` that doesn't fold in
-the compiler run only as compiled code on the macro server. Templates fill
-their quotation with `fill_quote` from argument trees the matcher builds
-directly, and a call names its overload by module, name and index. At the end
-of expansion the root package's unused macros, helpers and `Parse` impls are
-type-checked in one cached check program, their own macro calls expanded
-first, and hovers in compile-time code show that program's types. A language
-server that can't set up builds leaves those calls unexpanded with an
-information diagnostic. `--macro-engine`, `STAPLE_MACRO_ENGINE`, strict mode,
-`compare-engines.py` and the other comparison tools are gone, and so are the
-evaluator, its static check, `CompileType`, compile-time trait dispatch and
-the step budget; `Value` survives as `MatchedValue`, the matcher's record of a
-matched fragment. `std.syntax` has one view, with no stage markers, and four
-rest impls parse and decode products of any length in place of 28
-fixed-arity ones. Matching and hygiene moved to `macro_expand/matching.rs`
-and `macro_expand/hygiene.rs`. `macro_expand.rs` and `macro_expand/` went
-from 31,008 lines to 20,299, `macro_runtime/` from 12,320 to 11,166, and
-`std.syntax` from 3,718 to 2,658. The `ordinary_syntax_types` gates and the
-`Parse`-default stripping stay (Decision 8, Future work). `Staple.md`
-describes compile-time code as ordinary compiled code, limited by the
-server's time limit and stack and 128 nested expansions. At the close the
-workspace tests pass, the closure check is clean over 232 inputs, and the
-expansion comparison against the phase's own baseline matches 230/232: the
-`conversions_as` rendering artifact, and `stdlib/syntax.sta`, which now keeps
-`MatchNode` and `FromMatch`. Warm B1–B3 are 8–11% slower than at the end of
-Phase 5, a change not tracked down (Future work).
-
-What Phase 5 leaves for this phase:
-
-- **Where the interpreter is still reached with compiled code as the default.**
-  - `const` initializers reach the evaluator only under
-    `--macro-engine=interp`, and when there is no backend or no `std.syntax`
-    module (`evaluate_constants`), which with compiled code means a program
-    without the standard library. Both go with the interpreter.
-  - Template instantiation evaluates its quotation (`instantiate_template`),
-    as below.
-  - Argument matching builds the interpreter's `Value`s, and `record_call`
-    builds the `ArgTree` from them.
-  - The interpreter's static check (`validate_compile_time_code`) runs on
-    every expansion, once on the written syntax to record the contextual
-    types templates read (`prepare_compile_time_evaluation`; with compiled code
-    `const` no longer reads them), and again on expanded syntax.
-  - A macro body that would reach the evaluator is refused instead
-    (`refuse_interpreter`), with ``could not be run as compiled code``; no
-    comparison input reports it.
-  - The language server falls back to the interpreter when it can't set up
-    macro builds, for example without a server binary, and its feature tests
-    (completion, definition, hover, semantic tokens and signature help, about
-    115 uses of `lsp::resolver()`) analyze with the interpreter.
-  - `--macro-engine=interp`, `STAPLE_MACRO_ENGINE`,
-    `compare-expansion.py capture --macro-engine interp` with the
-    interpreter's old baseline (`target/verify/expansion-base-3534a88f`), and
-    `check-macro-closures.py`'s interpreter mode, which sets
-    `STAPLE_CHECK_MACRO_CLOSURES`.
-- **Retiring `compare-engines.py`.** It compares the interpreter with compiled
-  code, so it has nothing to compare once the evaluator goes. Keep it while
-  templates move off the evaluator, since they are compared against the
-  interpreter (Phase 5a has already moved `const` folding). Then delete it
-  with `--macro-engine`, drop its two steps from `scripts/verify.sh`, and
-  rely on the expansion comparison
-  against the compiled baseline, the closure check and the workspace tests.
-  Its 47 remaining differences are the interpreter's limits and wording and
-  the constant errors Phase 5a changed on purpose (overflow, cycles,
-  pointer width, earlier type errors), so none carries over. Its canonical
-  constant values (`macro_runtime/canonical/constants.rs`) go with it, and
-  its ``could not be run as compiled code`` count goes with
-  `refuse_interpreter`.
-- `Staple.md` no longer says that integers have no width for dispatch; the
-  "Compile-time evaluation supports …" paragraph is still there.
-
-What Phase 4 leaves for this phase:
-
-- Closure programs add the `@compiled_only` items after the build and keep
-  their imports through `CheckSnapshot.added`. Once the markers are gone those
-  are ordinary items, and that path goes.
-- A macro with a library skips the interpreter's static check of its code,
-  since the library build checked it. The check goes with the interpreter.
-- The interpreter and the compiled `type_parameters_arguments` intrinsic
-  share `macro_expand::type_parameter_arguments`; keep it when the evaluator
-  goes.
-
-- **Template instantiation without the evaluator.** `instantiate_template`
-  (`macro_expand/templates.rs`) binds the arguments as `Value`s and evaluates
-  the quotation with `eval_expression`, which only reaches its quote branch and
-  `fill_quote`. Make it call `fill_quote` directly with the matched syntax of
-  each parameter (the `ArgTree` below), keeping `parse_quote`'s contextual
-  parse. Every template expands token for token the same
-  (`compare-expansion.py`).
-- Template instantiation lands before the evaluator is removed, so it can be
-  compared against the interpreter.
-
-- Remove `Value`, `ProductValue`, `SequenceValue`, `CompileType` and its
-  helpers, compile-time trait dispatch (`macro_expand/traits.rs`), the
-  evaluation half of `MacroExpander`, the step budget and the
-  `Parse`-default stripping (`macro_expand.rs:1851`). Keep signature matching,
-  overload selection, hygiene, intrinsic macros and template instantiation.
-- Replace `compile_time_items` (`resolve.rs:1877`), which lists the
-  `std.syntax` intrinsics so importing them is not an error, once those
-  intrinsics change.
-  Phase 1 already added `macro_expand/{templates, scan, closure, staged}.rs`;
-  consider splitting what remains into `macro_expand/{matching, hygiene}.rs`.
-- Remove `--macro-engine`.
-- Delete the `@interpreted_only` items in `std.syntax`, then the
-  `@interpreted_only` and `@compiled_only` modifiers, keeping the compiled
-  bodies unmarked.
-- Rewrite argument matching to produce `ArgTree` directly. Phase 3 builds the
-  tree from the interpreter's match values (`record_call` in
-  `macro_expand/compiled_call.rs`).
-  Identify the matched overload by its index within the macro's overload set,
-  not by its declaration. Multi-branch functions (`plans/multi-branch-functions.md`)
-  later replace overloaded macros with one `macro` whose overloads are `|`
-  branches; with an index, that changes the syntax and the data model, not the
-  matcher or the compiled entries. Keep template-ness, closures and compiled
-  entries per overload for the same reason.
-- Keep the closure check's `ordinary_syntax_types` gates and recursive
-  stand-ins, which keep the syntax types compile-time only in normal builds.
-  They go with "Syntax types as ordinary data types" (Future work).
-- Spec: replace the "Compile-time evaluation supports ..." paragraph and the
-  remaining-limitations list in `Staple.md` with the phase rules. Remove the
-  statements about ranges, `to_list` and `List`/`String` collection being
-  run-time only.
-- Expected size: most of the ~19k lines go away. Phase 3 and 4 code replaces
-  part of it.
 
 ## Future work
 
@@ -1225,7 +711,7 @@ Macros:
   not a new line. Fixing it needs the element type in `sequence_syntax`.
 - **`move` in an annotated slotted macro** (`macro m: (move Expr; Expr) -> Expr`)
   is rejected; use `Clone.clone`, or put `move` on an unannotated parameter.
-- **Cycles through a generated item** are recorded but not reported.
+- **Cycles through a generated item** are not reported.
 - **A module that carries modifiers** (`@m pub mod`): if one gives items new
   ids, an item expanded early for a closure is expanded again by the walk.
 - **`impl Lift`'s rule is checked only when compile-time code reaches the
@@ -1272,24 +758,34 @@ Not specific to macros:
 
 ## Open questions
 
-1. Should a macro be able to declare that it is template-only, and get an error
-   if it isn't? That would make the bootstrap guarantee explicit for `std.flow`.
-2. Should the "Phases" rules let a module opt into coarser, module-level phases
-   for clearer errors?
-3. Compile-time I/O: is debug `println` allowed (Decision 7)? Should file reads
-   like `include_str` ever be supported? If so, they need to feed into the
-   cache fingerprint.
-4. Does `staple expand` need a way to show which stage each item was expanded
-   in, for debugging cycles? Phase 1 added the hidden `STAPLE_MACRO_CYCLES`
-   environment variable, which prints recorded cycles; a public flag is still
-   open.
-5. Should closures be computed from checked code, with only the impls the type
-   checker selects? The `impl` rule takes every impl of a trait a closure holds
-   for every type it holds, so `Ordering` and `ConversionError` are in the
-   derive closures although the derive code never uses them. Their `Eq`,
-   `Hash` and `Debug` impls stay hand-written until closures stop over-reaching.
-   Phase 5 considered leaving out generated impls optimistically, and dropped
-   it.
-6. The inline compile-time expression (Decision 9, future work): its syntax,
-   and whether it may use type parameters by running once per instantiation
-   after specialization.
+Questions 1 to 4 are settled, 5 is settled for now, and 6 is still open.
+
+1. **Should a macro be able to declare that it is template-only, and get an
+   error if it isn't?** No. It would make the bootstrap guarantee explicit for
+   `std.flow`, but `the_flow_templates_are_detected_and_the_others_are_not`
+   already fails if one of its templates stops being one, and for any other
+   macro being a template only saves a build.
+2. **Should a module be able to opt into coarser, module-level phases for
+   clearer errors?** No. Per-item phases let a module define and use a macro
+   (Decision 1), and a cycle's error already names each item in the chain.
+3. **Is debug `println` allowed at compile time, and should file reads like
+   `include_str` be supported?** Neither. `println` needs `IO`, which macro
+   code can't reach; `panic` and `compile_error` report instead ("Effects").
+   File reads are forbidden in the same way. Allowing them would be a new
+   feature, and the files read would have to go into the cache fingerprint.
+4. **Does `staple expand` need a way to show which stage each item was
+   expanded in, for debugging cycles?** No. The cycle error gives the chain
+   and where each item in it is written. The hidden `STAPLE_MACRO_CYCLES`
+   variable, which also listed the cycles that aren't errors, only helped in
+   debugging the compiler and is gone. If an expansion order is ever hard to
+   explain, the error should say more.
+5. **Should closures be computed from checked code, with only the impls the
+   type checker selects?** Not for now. The `impl` rule takes every impl of a
+   trait a closure holds for every type it holds, so `Ordering` and
+   `ConversionError` are in the derive closures although the derive code never
+   uses them. The cost is small: their `Eq`, `Hash` and `Debug` impls are
+   hand-written. Leaving out generated impls optimistically was considered and
+   dropped. Reopen it if user code hits a false cycle.
+6. **What is the syntax of the inline compile-time expression** (Decision 9),
+   and may it use type parameters by running once per instantiation after
+   specialization? Open: it is future work, and nothing here depends on it.

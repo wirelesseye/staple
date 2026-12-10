@@ -38,8 +38,6 @@ pub(super) struct IndexedItem {
     /// from the written items.
     pub(super) group: Option<Rc<Vec<Item>>>,
     pub(super) kind: ItemKind,
-    /// Whether this is a modifier macro, which has its own namespace.
-    pub(super) modifier: bool,
     pub(super) expanded: bool,
     /// How the item is named in messages: what it defines, or its kind.
     pub(super) label: String,
@@ -246,7 +244,6 @@ impl ClosureIndex {
                                 generates: false,
                                 group: None,
                                 kind: ItemKind::Extern,
-                                modifier: false,
                                 expanded: true,
                                 label: binding.name.clone(),
                                 span: binding.syntax.span.clone(),
@@ -262,7 +259,6 @@ impl ClosureIndex {
                             generates: false,
                             group: None,
                             kind: ItemKind::Other,
-                            modifier: false,
                             expanded: false,
                             label: format!("extern block #{position}"),
                             span: item.syntax().span.clone(),
@@ -314,7 +310,6 @@ impl ClosureIndex {
                                     if !modified.modifiers.iter().all(|modifier| modifier.namespace.is_none() && modifier.name == "doc")),
                             group: None,
                             kind,
-                            modifier,
                             expanded: false,
                             label: if names.is_empty() {
                                 format!("{kind:?} #{position}").to_lowercase()

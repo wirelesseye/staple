@@ -76,6 +76,20 @@ fn the_embedded_configuration_finds_the_server_binary() {
 }
 
 #[test]
+fn a_template_macro_gets_no_library() {
+    let source = "\
+use std.syntax.*
+
+macro compiled_engine_template: Expr -> Expr = value => parse_quote { ($value) + 1 }
+
+pub def main = () => compiled_engine_template 41
+";
+    resolve(source).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let built = closure_libraries("compiled_engine_template");
+    assert!(built.is_empty(), "{built:?}");
+}
+
+#[test]
 fn a_macro_runs_as_compiled_code_through_the_name_resolver() {
     let source = "\
 use std.syntax.*

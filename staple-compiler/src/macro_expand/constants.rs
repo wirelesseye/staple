@@ -74,7 +74,7 @@ impl MacroExpander {
                 return;
             }
             // The stage check above finds a `const` that reaches itself, unless
-            // it was made ready where cycles are only recorded.
+            // it was made ready where a cycle is not an error.
             fast_constants::FastFold::Cycle => {
                 self.constant_failures.insert(id);
                 self.diagnostics.push(Diagnostic::new(
