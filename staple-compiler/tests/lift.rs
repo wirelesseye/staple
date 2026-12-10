@@ -1,11 +1,6 @@
 //! `std.syntax.Lift`: a value written as syntax by a macro reads back as the
 //! same value where it is spliced.
 
-mod common;
-
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 use inkwell::context::Context;
 use staple_compiler::{CodeGenerator, Lowerer, NameResolver, ProgramLoader, TypeChecker};
 use std::{
@@ -69,7 +64,7 @@ fn run_with_modules(source: &str, modules: &[(&str, &str)]) -> String {
     CodeGenerator::new(&context)
         .emit_object(&lowered, &object, None)
         .unwrap_or_else(|errors| panic!("emit: {errors:?}"));
-    let link = common::linker(&[&object], &base).output().unwrap();
+    let link = crate::common::linker(&[&object], &base).output().unwrap();
     assert!(
         link.status.success(),
         "link: {}",

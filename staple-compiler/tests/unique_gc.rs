@@ -1,13 +1,6 @@
 //! Runs programs that force collections while `Unique` payloads are live,
 //! raw, or part of a cycle through managed references.
 
-mod common;
-
-// Test binaries compile the standard library many times over; mimalloc keeps
-// the compiler's small allocations from dominating the suite.
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 use inkwell::context::Context;
 use staple_compiler::{
     CodeGenerator, LoweredModule, Lowerer, NameResolver, ProgramLoader, TypeChecker,
@@ -56,7 +49,7 @@ fn run_mode(source: &str, dynamic: bool) -> String {
     CodeGenerator::new(&context)
         .emit_object(&lowered, &object, None)
         .unwrap_or_else(|errors| panic!("emit: {errors:?}"));
-    let link = common::linker(&[&object], &base).output().unwrap();
+    let link = crate::common::linker(&[&object], &base).output().unwrap();
     assert!(
         link.status.success(),
         "link: {}",

@@ -4545,7 +4545,7 @@ mod tests {
 
     use inkwell::context::Context;
 
-    use crate::{LoweredModule, Lowerer, NameResolver, ProgramLoader, TypeChecker};
+    use crate::{LoweredModule, Lowerer, NameResolver, ProgramLoader, TypeChecker, TypedModule};
 
     use super::{CorpusProgram, CorpusSource, codegen_corpus};
 
@@ -4628,7 +4628,7 @@ mod tests {
         }
     }
 
-    fn lower(source: &str, root: &Path) -> LoweredModule {
+    fn check(source: &str, root: &Path) -> TypedModule {
         let program = ProgramLoader::new()
             .with_standard_library_root(workspace_root().join("stdlib"))
             .load_source(source, root)
@@ -4638,83 +4638,134 @@ mod tests {
             .unwrap_or_else(|diagnostics| {
                 panic!("source should resolve: {diagnostics:?}\n{source}")
             });
-        let module = TypeChecker::new()
+        TypeChecker::new()
             .check(resolved)
             .unwrap_or_else(|diagnostics| {
                 panic!("source should type check: {diagnostics:?}\n{source}")
-            });
+            })
+    }
+
+    fn lower(source: &str, root: &Path) -> LoweredModule {
         Lowerer::new()
-            .lower(&module)
+            .lower(&check(source, root))
             .unwrap_or_else(|diagnostics| panic!("source should lower: {diagnostics:?}\n{source}"))
+    }
+
+    /// Runs every corpus check on one program. Checking a program costs more
+    /// than any one of the corpus checks, so they share its checked module
+    /// instead of each sweeping the corpus. Returns the default lowering.
+    fn check_corpus_program(program: &CorpusProgram) -> LoweredModule {
+        let (source, root) = program_source(program);
+        let checked = check(&source, &root);
+        let lowered = Lowerer::new()
+            .lower(&checked)
+            .unwrap_or_else(|diagnostics| {
+                panic!("`{}` should lower: {diagnostics:?}", program.name)
+            });
+        check_default_lowering(program, &lowered);
+        check_differential_lowering(program, &checked);
+        lowered
+    }
+
+    /// Strictly emits the program and checks its catalog definitions, focus
+    /// instances, distinct generic artifacts and descriptor layouts.
+    fn check_default_lowering(program: &CorpusProgram, lowered: &LoweredModule) {
+        let context = Context::create();
+        let emitted =
+            crate::codegen::lowered_emissions(&context, lowered).unwrap_or_else(|diagnostics| {
+                panic!(
+                    "strict lowered emission should succeed for `{}`: {diagnostics:?}",
+                    program.name
+                )
+            });
+        assert!(
+            !emitted.defined_functions.is_empty(),
+            "`{}` must define functions",
+            program.name
+        );
+        if program.generic_artifacts.is_some() {
+            assert_distinct_d5_artifacts(program, lowered);
+        }
+        crate::lower::census::assert_catalog_census(program.name, lowered, &emitted);
+        assert_focus_emissions(program, lowered, &emitted.defined_functions);
+        crate::lower::census::assert_entry_block_allocas(program.name, &emitted);
+        let layouts = crate::codegen::layout::tests::check_descriptor_layouts(
+            program.name,
+            lowered,
+            &mut |_, _| {},
+        );
+        assert!(layouts > 0, "`{}` has no layouts to check", program.name);
     }
 
     /// The hidden differential option must lower and strictly emit every
     /// corpus program. Unsupported dynamic constructs fall back to
     /// monomorphization through the transitive support analysis, so an
     /// emission failure means the analysis and the dynamic emitter disagree.
-    #[test]
-    fn differential_lowering_emits_the_corpus() {
-        let mut failures = Vec::new();
-        let mut programs_with_dynamic = 0;
-        let mut dynamic_instances = 0;
-        let mut total = 0;
-        for program in codegen_corpus() {
-            total += 1;
-            let (source, root) = program_source(program);
-            let loaded = ProgramLoader::new()
-                .with_standard_library_root(workspace_root().join("stdlib"))
-                .load_source(&source, &root)
-                .unwrap_or_else(|diagnostics| {
-                    panic!("`{}` should load: {diagnostics:?}", program.name)
-                });
-            let resolved =
-                NameResolver::new()
-                    .resolve_program(loaded)
-                    .unwrap_or_else(|diagnostics| {
-                        panic!("`{}` should resolve: {diagnostics:?}", program.name)
-                    });
-            let checked = TypeChecker::new()
-                .check(resolved)
-                .unwrap_or_else(|diagnostics| {
-                    panic!("`{}` should type check: {diagnostics:?}", program.name)
-                });
-            let lowered = match Lowerer::new()
-                .with_dictionary_pass_generic_calls(true)
-                .lower(&checked)
-            {
-                Ok(lowered) => lowered,
-                Err(diagnostics) => {
-                    failures.push(format!("`{}` did not lower: {diagnostics:?}", program.name));
-                    continue;
-                }
-            };
-            let count = lowered
-                .program()
-                .instances()
-                .filter(|(id, _)| {
-                    lowered
-                        .program()
-                        .instance_runtime_parameters(*id)
-                        .is_some_and(|runtime| !runtime.is_empty())
-                })
-                .count();
-            if count > 0 {
-                programs_with_dynamic += 1;
-            }
-            dynamic_instances += count;
-            let context = Context::create();
-            if let Err(diagnostics) = crate::codegen::lowered_emissions(&context, &lowered) {
-                failures.push(format!("`{}` did not emit: {diagnostics:?}", program.name));
-            }
+    /// No template may be rejected for an in-scope reason.
+    fn check_differential_lowering(program: &CorpusProgram, checked: &TypedModule) {
+        let lowered = Lowerer::new()
+            .with_dictionary_pass_generic_calls(true)
+            .lower(checked)
+            .unwrap_or_else(|diagnostics| {
+                panic!(
+                    "`{}` did not lower differentially: {diagnostics:?}",
+                    program.name
+                )
+            });
+        let context = Context::create();
+        if let Err(diagnostics) = crate::codegen::lowered_emissions(&context, &lowered) {
+            panic!(
+                "`{}` did not emit differentially: {diagnostics:?}",
+                program.name
+            );
         }
-        eprintln!(
-            "differential lowering: {programs_with_dynamic}/{total} programs use dynamic instances, {dynamic_instances} dynamic instances"
-        );
+        let rejected = crate::lower::in_scope_rejections(&lowered);
         assert!(
-            failures.is_empty(),
-            "differential lowering failures:\n{}",
-            failures.join("\n")
+            rejected.is_empty(),
+            "`{}` has in-scope rejections: {rejected:?}",
+            program.name
         );
+    }
+
+    /// The corpus is split into this many tests, so they run in parallel.
+    const SHARDS: usize = 8;
+
+    /// Checks one shard of the corpus. The structural programs have a test of
+    /// their own.
+    fn check_corpus_shard(shard: usize) {
+        codegen_corpus()
+            .iter()
+            .filter(|program| program.topic != "structural")
+            .skip(shard)
+            .step_by(SHARDS)
+            .for_each(|program| {
+                check_corpus_program(program);
+            });
+    }
+
+    macro_rules! corpus_shards {
+        ($($name:ident: $shard:expr,)*) => {
+            $(#[test]
+            fn $name() {
+                check_corpus_shard($shard);
+            })*
+
+            #[test]
+            fn corpus_shards_cover_the_corpus() {
+                assert_eq!([$($shard),*], std::array::from_fn::<_, SHARDS, _>(|shard| shard));
+            }
+        };
+    }
+
+    corpus_shards! {
+        corpus_shard_0: 0,
+        corpus_shard_1: 1,
+        corpus_shard_2: 2,
+        corpus_shard_3: 3,
+        corpus_shard_4: 4,
+        corpus_shard_5: 5,
+        corpus_shard_6: 6,
+        corpus_shard_7: 7,
     }
 
     #[test]
@@ -4738,15 +4789,10 @@ mod tests {
         }
     }
 
-    /// Strictly emit the full corpus and check catalog definitions, focus instances,
-    /// structural coverage, and distinct generic artifacts.
+    /// Every runnable entry pins stdout and, for a trap, the missing exit
+    /// status. These expectations detect changes in observable behavior.
     #[test]
-    fn corpus_emits_catalog_definitions() {
-        let mut structural_kinds = std::collections::HashSet::new();
-        let mut structural_bodies = std::collections::HashSet::new();
-        let mut defined = 0;
-        // Every runnable entry pins stdout and, for a trap, the missing exit
-        // status. These expectations detect changes in observable behavior.
+    fn runnable_corpus_programs_pin_their_output() {
         for program in codegen_corpus() {
             if matches!(program.expectation, super::CorpusExpectation::MustRun) {
                 assert!(
@@ -4756,54 +4802,45 @@ mod tests {
                 );
             }
         }
-        for program in codegen_corpus() {
-            let (source, root) = program_source(program);
-            let lowered = lower(&source, &root);
-            if program.topic == "structural" {
-                for (_, artifact) in lowered.program().artifacts() {
-                    if let Some(crate::LoweredArtifactPlan::StructuralMethod(plan)) = &artifact.plan
-                    {
-                        structural_kinds.insert(plan.structural);
-                        use crate::StructuralBody;
-                        structural_bodies.insert(match &plan.body {
-                            StructuralBody::ProductEquality { .. } => "ProductEquality",
-                            StructuralBody::SumEquality { .. } => "SumEquality",
-                            StructuralBody::ProductHash { .. } => "ProductHash",
-                            StructuralBody::SumHash { .. } => "SumHash",
-                            StructuralBody::SumLift { .. } => "SumLift",
-                            StructuralBody::ProductDefault { .. } => "ProductDefault",
-                            StructuralBody::ProductDebug { .. } => "ProductDebug",
-                            StructuralBody::SumDebug { .. } => "SumDebug",
-                            StructuralBody::IndexSwitch { .. } => "IndexSwitch",
-                            StructuralBody::IndexLoad { .. } => "IndexLoad",
-                            StructuralBody::MutateReplace { .. } => "MutateReplace",
-                            StructuralBody::DerefIndexLoad { .. } => "DerefIndexLoad",
-                            StructuralBody::DerefDelegate { .. } => "DerefDelegate",
-                            StructuralBody::IntoIterator { .. } => "IntoIterator",
-                            StructuralBody::Next { .. } => "Next",
-                            StructuralBody::Unexpanded => {
-                                panic!("closed structural plan is unexpanded")
-                            }
-                        });
-                    }
+    }
+
+    /// Checks the structural programs, which together must reach every kind
+    /// of structural method and body.
+    #[test]
+    fn structural_corpus_covers_every_form() {
+        let mut structural_kinds = HashSet::new();
+        let mut structural_bodies = HashSet::new();
+        for program in codegen_corpus()
+            .iter()
+            .filter(|program| program.topic == "structural")
+        {
+            let lowered = check_corpus_program(program);
+            for (_, artifact) in lowered.program().artifacts() {
+                if let Some(crate::LoweredArtifactPlan::StructuralMethod(plan)) = &artifact.plan {
+                    structural_kinds.insert(plan.structural);
+                    use crate::StructuralBody;
+                    structural_bodies.insert(match &plan.body {
+                        StructuralBody::ProductEquality { .. } => "ProductEquality",
+                        StructuralBody::SumEquality { .. } => "SumEquality",
+                        StructuralBody::ProductHash { .. } => "ProductHash",
+                        StructuralBody::SumHash { .. } => "SumHash",
+                        StructuralBody::SumLift { .. } => "SumLift",
+                        StructuralBody::ProductDefault { .. } => "ProductDefault",
+                        StructuralBody::ProductDebug { .. } => "ProductDebug",
+                        StructuralBody::SumDebug { .. } => "SumDebug",
+                        StructuralBody::IndexSwitch { .. } => "IndexSwitch",
+                        StructuralBody::IndexLoad { .. } => "IndexLoad",
+                        StructuralBody::MutateReplace { .. } => "MutateReplace",
+                        StructuralBody::DerefIndexLoad { .. } => "DerefIndexLoad",
+                        StructuralBody::DerefDelegate { .. } => "DerefDelegate",
+                        StructuralBody::IntoIterator { .. } => "IntoIterator",
+                        StructuralBody::Next { .. } => "Next",
+                        StructuralBody::Unexpanded => {
+                            panic!("closed structural plan is unexpanded")
+                        }
+                    });
                 }
             }
-            let context = Context::create();
-            let emitted = crate::codegen::lowered_emissions(&context, &lowered).unwrap_or_else(
-                |diagnostics| {
-                    panic!(
-                        "strict lowered emission should succeed for `{}`: {diagnostics:?}\n{source}",
-                        program.name
-                    )
-                },
-            );
-            if program.generic_artifacts.is_some() {
-                assert_distinct_d5_artifacts(program, &lowered);
-            }
-            crate::lower::census::assert_catalog_census(program.name, &lowered, &emitted);
-            assert_focus_emissions(program, &lowered, &emitted.defined_functions);
-            crate::lower::census::assert_entry_block_allocas(program.name, &emitted);
-            defined += emitted.defined_functions.len();
         }
 
         use crate::StructuralTraitMethod;
@@ -4837,9 +4874,6 @@ mod tests {
                 "structural corpus misses {body}"
             );
         }
-
-        eprintln!("codegen corpus: {defined} catalog definitions checked");
-        assert!(defined > 0, "the corpus must define functions");
     }
 
     /// The catalog census rejects an unplanned function, a

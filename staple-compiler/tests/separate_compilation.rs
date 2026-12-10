@@ -2,13 +2,6 @@
 //! root package are emitted as independent objects that must link into the
 //! same executable the single-module build produces.
 
-mod common;
-
-// Test binaries compile the standard library many times over; mimalloc keeps
-// the compiler's small allocations from dominating the suite.
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 use inkwell::{context::Context, memory_buffer::MemoryBuffer, module::Linkage, values::BasicValue};
 use staple_compiler::{
     CodeGenerator, EmissionUnit, LoweredModule, Lowerer, NameResolver, ProgramLoader, TypeChecker,
@@ -303,7 +296,7 @@ fn the_standard_library_unit_has_no_foreign_definitions() {
 }
 
 fn link(objects: &[&Path], output: &Path) {
-    let result = common::linker(objects, output)
+    let result = crate::common::linker(objects, output)
         .output()
         .expect("a C compiler is available");
     assert!(

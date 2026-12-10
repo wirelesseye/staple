@@ -1,8 +1,3 @@
-// Test binaries compile the standard library many times over; mimalloc keeps
-// the compiler's small allocations from dominating the suite.
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 use inkwell::context::Context;
 use staple_compiler::{
     CheckedMutation, CheckedType, CodeGenerator, EmissionUnit, LoweredModule, Lowerer,
@@ -5068,7 +5063,7 @@ fn type_checks_transparent_aliases() {
 
 #[test]
 fn operator_traits_and_methods_require_explicit_imports() {
-    for (trait_name, method, arguments) in [
+    let operators = [
         ("Add", "add", "(1; 2)"),
         ("Subtract", "subtract", "(4; 3)"),
         ("Multiply", "multiply", "(2; 3)"),
@@ -5081,23 +5076,46 @@ fn operator_traits_and_methods_require_explicit_imports() {
         ("BitNot", "bit_not", "operand"),
         ("ShiftLeft", "shift_left", "(1; 2)"),
         ("ShiftRight", "shift_right", "(1; 2)"),
-    ] {
-        for usage in [
-            format!("let answer = {trait_name}.{method} {arguments}\n"),
-            format!("let answer = {method} {arguments}\n"),
-            format!(
-                "def identity: <T where Copy T, {trait_name} T> T -> T = <T where Copy T, {trait_name} T> value => value\n"
-            ),
-        ] {
-            let usage = format!("let operand: I32 = 1\nlet flag: Bool = True\n{usage}");
-            resolve_result(&usage).expect_err_diagnostics("operator names must require imports");
-            let source = format!("use std.ops.({trait_name})\n{usage}");
-            TypeChecker::new()
-                .check(resolve(&source))
-                .unwrap_or_else(|diagnostics| {
-                    panic!("explicit import should type-check `{source}`: {diagnostics:?}")
-                });
+    ];
+    // One program holds the same use of every operator, because each program
+    // type-checks the whole standard library.
+    let members: fn(usize, &str, &str, &str) -> String = |index, trait_name, method, arguments| {
+        format!("let answer{index} = {trait_name}.{method} {arguments}\n")
+    };
+    let methods: fn(usize, &str, &str, &str) -> String =
+        |index, _, method, arguments| format!("let answer{index} = {method} {arguments}\n");
+    let bounds: fn(usize, &str, &str, &str) -> String = |index, trait_name, _, _| {
+        format!(
+            "def identity{index}: <T where Copy T, {trait_name} T> T -> T = <T where Copy T, {trait_name} T> value => value\n"
+        )
+    };
+    for usage in [members, methods, bounds] {
+        let uses = operators
+            .iter()
+            .enumerate()
+            .map(|(index, (trait_name, method, arguments))| {
+                usage(index, trait_name, method, arguments)
+            })
+            .collect::<String>();
+        let unimported = format!("let operand: I32 = 1\nlet flag: Bool = True\n{uses}");
+        let diagnostics = resolve_result(&unimported)
+            .expect_err_diagnostics("operator names must require imports");
+        for (trait_name, method, _) in operators {
+            assert!(
+                diagnostics.iter().any(|diagnostic| {
+                    diagnostic.message.contains(&format!("`{trait_name}`"))
+                        || diagnostic.message.contains(&format!("`{method}`"))
+                }),
+                "`{trait_name}` must require an import: {diagnostics:?}"
+            );
         }
+        let imports = operators.map(|(trait_name, _, _)| trait_name).join(", ");
+        let imported = format!("use std.ops.({imports})\n{unimported}");
+        TypeChecker::new()
+            .check(resolve(&imported))
+            .unwrap_or_else(|diagnostics| {
+                panic!("explicit imports should type-check `{imported}`: {diagnostics:?}")
+            });
     }
 }
 

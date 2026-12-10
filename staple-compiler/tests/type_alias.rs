@@ -1,11 +1,6 @@
 //! Transparent type aliases keep their source name for display, while every
 //! semantic question is answered by the aliased type.
 
-// Test binaries compile the standard library many times over; mimalloc keeps
-// the compiler's small allocations from dominating the suite.
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 use staple_compiler::{NameResolver, ProgramLoader, TypeChecker};
 use staple_syntax::Diagnostic;
 use std::path::Path;

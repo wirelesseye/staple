@@ -47,6 +47,8 @@ mod cleanup_artifacts;
 mod coroutine_artifacts;
 mod descriptor_artifacts;
 mod dynamic_support;
+#[cfg(test)]
+pub(crate) use dynamic_support::tests::in_scope_rejections;
 mod emission;
 mod extern_artifacts;
 pub(crate) mod graph_validation;

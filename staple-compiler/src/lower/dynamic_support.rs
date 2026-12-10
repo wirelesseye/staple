@@ -1312,7 +1312,7 @@ fn collect_parameter_ids(ty: &CheckedType, ids: &mut HashSet<crate::TypeParamete
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
@@ -1711,11 +1711,35 @@ mod tests {
         }
     }
 
+    /// The names of the generic templates rejected for an in-scope reason.
+    /// The corpus tests require none in any program.
+    pub(crate) fn in_scope_rejections(lowered: &crate::LoweredModule) -> Vec<String> {
+        let program = &lowered.program;
+        program
+            .functions
+            .iter()
+            .filter(|(_, _, function)| {
+                program
+                    .relevant_parameters(function.semantic_id)
+                    .type_parameters()
+                    .next()
+                    .is_some()
+                    && program
+                        .dynamic_support_in_scope
+                        .get(&function.semantic_id)
+                        .copied()
+                        .unwrap_or(false)
+            })
+            .map(|(_, _, function)| function.name.clone())
+            .collect()
+    }
+
     /// The tracked coverage report. Every generic template in the
     /// corpus is counted once per program; a template is in scope when any of
     /// its reasons is. Baseline increases require new corpus programs or
     /// corrected classifications and an explanation in the commit message.
     #[test]
+    #[ignore = "prints the report; the corpus tests check the baseline"]
     fn coverage_report_stays_within_baseline() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut reason_counts: HashMap<RejectionReason, usize> = HashMap::new();

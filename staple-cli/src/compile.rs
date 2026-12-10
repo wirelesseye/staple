@@ -5283,75 +5283,110 @@ mod tests {
         let _ = std::fs::remove_file(output);
         assert!(status.success(), "string-add executable returned {status}");
     }
-    /// Strictly compile every corpus entry, then link and run runnable entries
-    /// and assert pinned stdout, successful exits, and expected traps.
+    /// Generic-heavy programs that also run with run-time type descriptors.
+    /// The full run is `codegen_corpus_differential_run_matches_default`.
+    #[cfg(unix)]
+    const DIFFERENTIAL_SUBSET: [&str; 25] = [
+        "trait_dictionary_values",
+        "trait_dictionary_adapters",
+        "trait_dictionary_builder",
+        "trait_dictionary_static_baseline",
+        "trait_dictionary_compound_baseline",
+        "local_recursive_generic",
+        "polymorphic_function_typed_instantiation",
+        "polymorphic_mixed_layout_calls",
+        "calls_generic",
+        "parameter_products",
+        "from_types",
+        "generic_drop_ownership",
+        "generic_drop_selection",
+        "loops_values",
+        "match_sums_products",
+        "destructuring",
+        "numeric_intrinsics",
+        "bitwise_intrinsics",
+        "example_traits_and_generics",
+        "polymorphic_goal",
+        "polymorphic_inside_generic_body",
+        "polymorphic_function_values_in_generic_body",
+        "polymorphic_lambda_follows_scheme_order",
+        "polymorphic_scheme_subsumption",
+        "polymorphic_adapter_outlives_its_frame",
+    ];
+
     #[cfg(unix)]
     #[test]
-    fn codegen_corpus_compiles_links_and_runs() {
-        use std::path::Path;
+    fn differential_subset_programs_exist() {
+        for name in DIFFERENTIAL_SUBSET {
+            assert!(
+                staple_compiler::codegen_corpus()
+                    .iter()
+                    .any(|program| program.name == name),
+                "`{name}` is not a corpus program"
+            );
+        }
+    }
 
-        use inkwell::context::Context;
-        use staple_compiler::{
-            CodeGenerator, CorpusExpectation, CorpusSource, Lowerer, NameResolver, ProgramLoader,
-            TypeChecker,
-        };
+    /// Strictly compiles one corpus program, links and runs it unless it is
+    /// compile-only, and requires its pinned stdout and exit status. Then runs
+    /// it in the differential modes it exercises, which must behave the same.
+    /// Every run shares one checked module, which costs the most to build.
+    #[cfg(unix)]
+    fn check_corpus_program(
+        program: &staple_compiler::CorpusProgram,
+        workspace_root: &Path,
+        options: &Options,
+    ) {
+        use staple_compiler::{CodeGenerator, CorpusExpectation, Lowerer};
 
-        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let standard_library = workspace_root.join("stdlib");
-        let options = parse_options([std::ffi::OsString::from("corpus.sta")])
-            .expect("corpus link options should parse");
-
-        let mut runnable = 0usize;
-        let mut compile_only = 0usize;
-        for program in staple_compiler::codegen_corpus() {
-            let (source, root) = match program.source {
-                CorpusSource::Inline(source) => (source.to_owned(), workspace_root.to_path_buf()),
-                CorpusSource::File(path) => {
-                    let full = workspace_root.join(path);
-                    let source = std::fs::read_to_string(&full)
-                        .unwrap_or_else(|error| panic!("`{path}` should read: {error}"));
-                    let root = full
-                        .parent()
-                        .expect("a corpus file has a parent directory")
-                        .to_path_buf();
-                    (source, root)
-                }
-            };
-            let loaded = ProgramLoader::new()
-                .with_standard_library_root(&standard_library)
-                .load_source(&source, &root)
-                .unwrap_or_else(|diagnostics| {
-                    panic!("`{}` should load: {diagnostics:?}", program.name)
-                });
-            let resolved =
-                NameResolver::new()
-                    .resolve_program(loaded)
-                    .unwrap_or_else(|diagnostics| {
-                        panic!("`{}` should resolve: {diagnostics:?}", program.name)
-                    });
-            let checked = TypeChecker::new()
-                .check(resolved)
-                .unwrap_or_else(|diagnostics| {
-                    panic!("`{}` should type check: {diagnostics:?}", program.name)
-                });
-            let lowered = Lowerer::new()
+        let (source, root) = corpus_source(program, workspace_root);
+        let checked = check_program(program.name, &source, &root, &workspace_root.join("stdlib"));
+        let lower = |types: bool, effects: bool| {
+            Lowerer::new()
+                .with_dictionary_pass_generic_calls(types)
+                .with_dictionary_pass_effect_rows(effects)
                 .lower(&checked)
                 .unwrap_or_else(|diagnostics| {
                     panic!("`{}` should lower: {diagnostics:?}", program.name)
-                });
+                })
+        };
+        let run = |lowered: &staple_compiler::LoweredModule| {
+            compile_link_run(lowered, options)
+                .unwrap_or_else(|error| panic!("`{}` should link and run: {error}", program.name))
+        };
 
-            let context = Context::create();
+        let named = |prefix: &str| program.name.starts_with(prefix);
+        let generic_members = program.topic == "generic-trait-members";
+        // Every generic call goes through run-time type descriptors.
+        let types = generic_members
+            || DIFFERENTIAL_SUBSET.contains(&program.name)
+            || program.name == "unique_ownership"
+            || named("dynamic_")
+            || named("trait_dictionary_")
+            || named("effect_generic_")
+            || named("effect_polymorphic_");
+        let types_must_call =
+            named("dynamic_") || matches!(program.name, "unique_ownership" | "effect_generic_rows");
+        // Every effect parameter of a routed call is a run-time bundle.
+        let effects = generic_members || named("effect_");
+        let effects_must_call = named("effect_");
+
+        let lowered = lower(false, false);
+        let compile_only = program.expectation == CorpusExpectation::CompileOnly;
+        if compile_only {
+            let context = inkwell::context::Context::create();
             CodeGenerator::new(&context)
                 .compile_module(&lowered)
                 .unwrap_or_else(|diagnostics| {
                     panic!("`{}` must emit strictly: {diagnostics:?}", program.name)
                 });
-            if program.expectation == CorpusExpectation::CompileOnly {
-                compile_only += 1;
-                continue;
+            if !types && !effects {
+                return;
             }
-            let behavior = compile_link_run(&lowered, &options)
-                .unwrap_or_else(|error| panic!("`{}` should link and run: {error}", program.name));
+        }
+        let behavior = run(&lowered);
+        drop(lowered);
+        if !compile_only {
             // `compile_link_run` reports a signal as its negated number.
             // `llvm.trap` is `ud2` (SIGILL) on x86-64 and `brk` (SIGTRAP) on
             // AArch64; a Staple panic exits with status 1.
@@ -5380,255 +5415,72 @@ mod tests {
                 "`{}` prints unexpected output",
                 program.name
             );
-            runnable += 1;
         }
-        eprintln!("codegen CLI corpus: {runnable} runnable, {compile_only} compile-only");
-        assert_eq!(
-            runnable + compile_only,
-            staple_compiler::codegen_corpus().len()
-        );
-    }
-
-    /// Run a generic-heavy subset of the corpus in both the default and
-    /// differential modes and require identical stdout and exit status. Also
-    /// reports how many call sites each program sent through
-    /// dynamic implementations.
-    #[cfg(unix)]
-    #[test]
-    fn codegen_corpus_differential_run_matches_default_subset() {
-        // The default suite runs a fixed, generic-heavy subset so the quick
-        // differential gate stays fast; the full run is
-        // `codegen_corpus_differential_run_matches_default`.
-        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let standard_library = workspace_root.join("stdlib");
-        let options = parse_options([std::ffi::OsString::from("corpus.sta")])
-            .expect("corpus link options should parse");
-        const SUBSET: [&str; 25] = [
-            "trait_dictionary_values",
-            "trait_dictionary_adapters",
-            "trait_dictionary_builder",
-            "trait_dictionary_static_baseline",
-            "trait_dictionary_compound_baseline",
-            "local_recursive_generic",
-            "polymorphic_function_typed_instantiation",
-            "polymorphic_mixed_layout_calls",
-            "calls_generic",
-            "parameter_products",
-            "from_types",
-            "generic_drop_ownership",
-            "generic_drop_selection",
-            "loops_values",
-            "match_sums_products",
-            "destructuring",
-            "numeric_intrinsics",
-            "bitwise_intrinsics",
-            "example_traits_and_generics",
-            "polymorphic_goal",
-            "polymorphic_inside_generic_body",
-            "polymorphic_function_values_in_generic_body",
-            "polymorphic_lambda_follows_scheme_order",
-            "polymorphic_scheme_subsumption",
-            "polymorphic_adapter_outlives_its_frame",
-        ];
-        let mut dynamic_calls = 0usize;
-        let mut matched = 0usize;
-        for program in staple_compiler::codegen_corpus() {
-            if !SUBSET.contains(&program.name) {
+        for (enabled, must_call, types, effects) in [
+            (types, types_must_call, true, false),
+            (effects, effects_must_call, false, true),
+        ] {
+            if !enabled {
                 continue;
             }
-            let (source, root) = corpus_source(program, workspace_root);
-            dynamic_calls +=
-                differential_compare(program.name, &source, &root, &standard_library, &options);
-            matched += 1;
-        }
-        assert_eq!(matched, SUBSET.len(), "every subset program exists");
-        eprintln!("quick differential run: {matched} programs, {dynamic_calls} dynamic call sites");
-        assert!(dynamic_calls > 0, "the quick subset must use dynamic calls");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unique_ownership_runs_in_static_and_dynamic_modes() {
-        use staple_compiler::{Lowerer, NameResolver, ProgramLoader, TypeChecker};
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let standard_library = root.join("stdlib");
-        let options = parse_options([std::ffi::OsString::from("corpus.sta")]).unwrap();
-        let program = staple_compiler::codegen_corpus()
-            .iter()
-            .find(|program| program.name == "unique_ownership")
-            .unwrap();
-        let (source, source_root) = corpus_source(program, root);
-        let loaded = ProgramLoader::new()
-            .with_standard_library_root(&standard_library)
-            .load_source(&source, &source_root)
-            .unwrap();
-        let resolved = NameResolver::new()
-            .resolve_program(loaded)
-            .unwrap_or_else(|errors| panic!("{errors:?}"));
-        let checked = TypeChecker::new()
-            .check(resolved)
-            .unwrap_or_else(|errors| panic!("{errors:?}"));
-        let lowered = Lowerer::new()
-            .lower(&checked)
-            .unwrap_or_else(|errors| panic!("{errors:?}"));
-        let result = compile_link_run(&lowered, &options).unwrap();
-        assert_eq!(
-            result,
-            (Some(0), program.expected_stdout.unwrap().to_owned())
-        );
-        assert!(
-            differential_compare(
-                program.name,
-                &source,
-                &source_root,
-                &standard_library,
-                &options
-            ) > 0
-        );
-    }
-
-    /// The `dynamic_*` corpus programs must execute through the descriptor ABI.
-    #[cfg(unix)]
-    #[test]
-    fn dynamic_forms_differential() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let standard_library = root.join("stdlib");
-        let options = parse_options([std::ffi::OsString::from("corpus.sta")]).unwrap();
-        let mut tested = 0;
-        for program in staple_compiler::codegen_corpus() {
-            if !program.name.starts_with("dynamic_") {
-                continue;
-            }
-            let (source, source_root) = corpus_source(program, root);
-            let calls = differential_compare(
-                program.name,
-                &source,
-                &source_root,
-                &standard_library,
-                &options,
-            );
-            assert!(calls > 0, "{} must exercise dynamic calls", program.name);
-            tested += 1;
-        }
-        assert!(tested > 0);
-    }
-
-    /// Bounded generics must run through dictionaries.
-    #[cfg(unix)]
-    #[test]
-    fn trait_dictionary_differential() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let standard_library = root.join("stdlib");
-        let options = parse_options([std::ffi::OsString::from("corpus.sta")]).unwrap();
-        let mut tested = 0;
-        for program in staple_compiler::codegen_corpus() {
-            if !program.name.starts_with("trait_dictionary_") {
-                continue;
-            }
-            let (source, source_root) = corpus_source(program, root);
-            let calls = differential_compare(
-                program.name,
-                &source,
-                &source_root,
-                &standard_library,
-                &options,
-            );
-            eprintln!("{}: {calls} dynamic call sites", program.name);
-            tested += 1;
-        }
-        assert!(tested > 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn generic_trait_member_differential() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let standard_library = root.join("stdlib");
-        let options = parse_options([std::ffi::OsString::from("corpus.sta")]).unwrap();
-        let mut tested = 0;
-        for program in staple_compiler::codegen_corpus() {
-            if program.topic != "generic-trait-members" {
-                continue;
-            }
-            let (source, source_root) = corpus_source(program, root);
-            for effects in [false, true] {
-                differential_compare_with(
-                    program.name,
-                    &source,
-                    &source_root,
-                    &standard_library,
-                    &options,
-                    !effects,
-                    effects,
-                );
-            }
-            tested += 1;
-        }
-        assert!(tested >= 2);
-    }
-
-    /// Effect-generic programs must run in both modes. Type-and-effect
-    /// generics also go through the descriptor ABI with compile-time rows.
-    #[cfg(unix)]
-    #[test]
-    fn effect_generic_differential() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let standard_library = root.join("stdlib");
-        let options = parse_options([std::ffi::OsString::from("corpus.sta")]).unwrap();
-        let mut tested = 0;
-        for program in staple_compiler::codegen_corpus() {
-            if !program.name.starts_with("effect_generic_")
-                && !program.name.starts_with("effect_polymorphic_")
-            {
-                continue;
-            }
-            let (source, source_root) = corpus_source(program, root);
-            let calls = differential_compare(
-                program.name,
-                &source,
-                &source_root,
-                &standard_library,
-                &options,
-            );
-            if program.name == "effect_generic_rows" {
-                assert!(calls > 0, "type-and-effect generics must run dynamically");
-            }
-            tested += 1;
-        }
-        assert!(tested > 0);
-    }
-
-    /// The effect-row differential mode: every effect parameter of a
-    /// routed call arrives as a run-time bundle.
-    #[cfg(unix)]
-    #[test]
-    fn effect_row_differential() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let standard_library = root.join("stdlib");
-        let options = parse_options([std::ffi::OsString::from("corpus.sta")]).unwrap();
-        let mut tested = 0;
-        for program in staple_compiler::codegen_corpus() {
-            if !program.name.starts_with("effect_") {
-                continue;
-            }
-            let (source, source_root) = corpus_source(program, root);
-            let calls = differential_compare_with(
-                program.name,
-                &source,
-                &source_root,
-                &standard_library,
-                &options,
-                false,
-                true,
-            );
+            let lowered = lower(types, effects);
             assert!(
-                calls > 0,
-                "{} must route calls through bundles",
+                !must_call || lowered.differential_dynamic_call_count() > 0,
+                "`{}` must make dynamic calls (types: {types}, effects: {effects})",
                 program.name
             );
-            tested += 1;
+            assert_eq!(
+                behavior,
+                run(&lowered),
+                "`{}` differs between default and differential modes (types: {types}, effects: {effects})",
+                program.name
+            );
         }
-        assert!(tested > 0);
+    }
+
+    /// The corpus is split into this many tests, so they run in parallel.
+    #[cfg(unix)]
+    const CORPUS_SHARDS: usize = 8;
+
+    #[cfg(unix)]
+    fn check_corpus_shard(shard: usize) {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let options = parse_options([std::ffi::OsString::from("corpus.sta")])
+            .expect("corpus link options should parse");
+        for program in staple_compiler::codegen_corpus()
+            .iter()
+            .skip(shard)
+            .step_by(CORPUS_SHARDS)
+        {
+            check_corpus_program(program, workspace_root, &options);
+        }
+    }
+
+    #[cfg(unix)]
+    macro_rules! corpus_shards {
+        ($($name:ident: $shard:expr,)*) => {
+            $(#[test]
+            fn $name() {
+                check_corpus_shard($shard);
+            })*
+
+            #[test]
+            fn corpus_shards_cover_the_corpus() {
+                assert_eq!([$($shard),*], std::array::from_fn::<_, CORPUS_SHARDS, _>(|shard| shard));
+            }
+        };
+    }
+
+    #[cfg(unix)]
+    corpus_shards! {
+        corpus_shard_0: 0,
+        corpus_shard_1: 1,
+        corpus_shard_2: 2,
+        corpus_shard_3: 3,
+        corpus_shard_4: 4,
+        corpus_shard_5: 5,
+        corpus_shard_6: 6,
+        corpus_shard_7: 7,
     }
 
     /// The full effect-row differential run: every runnable corpus program with
@@ -5759,19 +5611,9 @@ mod tests {
         types: bool,
         effects: bool,
     ) -> usize {
-        use staple_compiler::{LoweredModule, Lowerer, NameResolver, ProgramLoader, TypeChecker};
-        let lower = |differential: bool| -> LoweredModule {
-            let loaded = ProgramLoader::new()
-                .with_standard_library_root(standard_library)
-                .load_source(source, root)
-                .unwrap_or_else(|diagnostics| panic!("`{name}` should load: {diagnostics:?}"));
-            let resolved = NameResolver::new()
-                .resolve_program(loaded)
-                .unwrap_or_else(|diagnostics| panic!("`{name}` should resolve: {diagnostics:?}"));
-            let checked = TypeChecker::new()
-                .check(resolved)
-                .unwrap_or_else(|diagnostics| panic!("`{name}` should check: {diagnostics:?}"));
-            Lowerer::new()
+        let checked = check_program(name, source, root, standard_library);
+        let lower = |differential: bool| {
+            staple_compiler::Lowerer::new()
                 .with_dictionary_pass_generic_calls(differential && types)
                 .with_dictionary_pass_effect_rows(differential && effects)
                 .lower(&checked)
@@ -5788,6 +5630,27 @@ mod tests {
             "`{name}` differs between default and differential modes"
         );
         count
+    }
+
+    /// Loads, resolves and type-checks one program.
+    #[cfg(unix)]
+    fn check_program(
+        name: &str,
+        source: &str,
+        root: &Path,
+        standard_library: &Path,
+    ) -> staple_compiler::TypedModule {
+        use staple_compiler::{NameResolver, ProgramLoader, TypeChecker};
+        let loaded = ProgramLoader::new()
+            .with_standard_library_root(standard_library)
+            .load_source(source, root)
+            .unwrap_or_else(|diagnostics| panic!("`{name}` should load: {diagnostics:?}"));
+        let resolved = NameResolver::new()
+            .resolve_program(loaded)
+            .unwrap_or_else(|diagnostics| panic!("`{name}` should resolve: {diagnostics:?}"));
+        TypeChecker::new()
+            .check(resolved)
+            .unwrap_or_else(|diagnostics| panic!("`{name}` should check: {diagnostics:?}"))
     }
 
     /// Compile one lowered program, emit an object, link it, run

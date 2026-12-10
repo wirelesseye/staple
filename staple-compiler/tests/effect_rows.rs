@@ -2,11 +2,6 @@
 //! unannotated `let`, is checked against the parameter's effect row by its
 //! real effects.
 
-// Test binaries compile the standard library many times over; mimalloc keeps
-// the compiler's small allocations from dominating the suite.
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 use staple_compiler::{NameResolver, ProgramLoader, TypeChecker, TypedModule};
 use staple_syntax::Diagnostic;
 use std::path::Path;

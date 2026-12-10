@@ -2,9 +2,6 @@
 //! compiler's own tests: the backend, its cache and the server live in the
 //! compiler, and the server is the `staple-macro-server` binary.
 
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 use staple_compiler::macro_build::{CompiledMacroBackend, MacroBuildConfig};
 use staple_compiler::{
     ClosureLibraryRequest, CodeCheck, CodeCheckRequest, CompiledCall, ConstantCall, MacroBackend,

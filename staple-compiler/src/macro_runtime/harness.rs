@@ -1507,28 +1507,34 @@ def nested_sequence_clone: () -> I32 = () => {
         with_node_probes_threshold(None, body)
     }
 
+    /// The node probes' program. Every test of them shares it.
+    fn node_probes() -> &'static LoweredModule {
+        static LOWERED: std::sync::OnceLock<LoweredModule> = std::sync::OnceLock::new();
+        LOWERED.get_or_init(|| {
+            let library = library_with_origin_access();
+            let source = format!(
+                "use std.syntax.*\nuse std.clone.Clone\n{NODE_PROBES}\nmacro touch = () => {{\n    let _ = \
+                 (make_call (), clone_call (make_call ()), callee_is (make_call ()), \
+                 set_callee, make_body (), clone_body (make_body ()), body_call (make_body ()), \
+                 body_callee_is (make_body ()), set_body_callee, make_sequence (), \
+                 clone_sequence (make_sequence ()), sequence_rest (make_sequence ()), \
+                 sequence_callees_of (make_sequence ()), long_clone 1, nested_sequence_clone (), clone_through_collections (), \
+                 call_origin (make_call ()), sequence_origin (make_sequence ()), \
+                 body_origin (make_body ()), with_call_origin, with_sequence_origin, with_body_origin)\n    \
+                 syntax_from_string \"()\"\n}}\n"
+            );
+            let run = check_run_with_library(&source, &library);
+            let lowered = lower_run(&run).expect("the node probes should lower");
+            let _ = std::fs::remove_dir_all(library);
+            lowered
+        })
+    }
+
     fn with_node_probes_threshold(threshold: Option<u64>, body: impl FnOnce(&Probes<'_, '_>)) {
-        let library = library_with_origin_access();
-        let source = format!(
-            "use std.syntax.*\nuse std.clone.Clone\n{NODE_PROBES}\nmacro touch = () => {{\n    let _ = \
-             (make_call (), clone_call (make_call ()), callee_is (make_call ()), \
-             set_callee, make_body (), clone_body (make_body ()), body_call (make_body ()), \
-             body_callee_is (make_body ()), set_body_callee, make_sequence (), \
-             clone_sequence (make_sequence ()), sequence_rest (make_sequence ()), \
-             sequence_callees_of (make_sequence ()), long_clone 1, nested_sequence_clone (), clone_through_collections (), \
-             call_origin (make_call ()), sequence_origin (make_sequence ()), \
-             body_origin (make_body ()), with_call_origin, with_sequence_origin, with_body_origin)\n    \
-             syntax_from_string \"()\"\n}}\n"
-        );
-        let run = check_run_with_library(&source, &library);
-        let lowered = lower_run(&run).expect("the node probes should lower");
-        with_jit_threshold(&lowered, threshold, |engine| {
-            body(&Probes {
-                lowered: &lowered,
-                engine,
-            });
+        let lowered = node_probes();
+        with_jit_threshold(lowered, threshold, |engine| {
+            body(&Probes { lowered, engine })
         });
-        let _ = std::fs::remove_dir_all(library);
     }
 
     struct Probes<'a, 'context> {

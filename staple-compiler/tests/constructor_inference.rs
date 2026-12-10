@@ -1,8 +1,5 @@
 //! Constructor argument inference through a sum representation.
 
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 use std::path::Path;
 
 use inkwell::context::Context;

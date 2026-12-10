@@ -1007,7 +1007,7 @@ pub(crate) fn strip_place_wrappers(mut value_type: crate::CheckedType) -> crate:
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::{Path, PathBuf};
 
     use crate::{
@@ -1486,10 +1486,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn descriptor_layouts_match_target_data_for_the_corpus() {
+    /// Checks the descriptor layouts of every type `module` uses against the
+    /// target's, and returns how many there were. `measure` receives each
+    /// product-containing type, described, with its store size. The corpus
+    /// tests run this on every corpus program.
+    pub(in crate::codegen) fn check_descriptor_layouts(
+        label: &str,
+        module: &LoweredModule,
+        measure: &mut dyn FnMut(String, u64),
+    ) -> usize {
         use super::{Backend, DescriptorLayout};
-        use crate::codegen::{CorpusSource, codegen_corpus, create_target_machine};
         fn verify(backend: &Backend<'_, '_>, value_type: &CheckedType) {
             if matches!(
                 value_type,
@@ -1561,12 +1567,6 @@ mod tests {
                 _ => {}
             }
         }
-        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let context = inkwell::context::Context::create();
-        let target = create_target_machine(None).unwrap();
-        let mut checked = 0;
-        let measurement_path = std::env::var("STAPLE_LAYOUT_MEASUREMENTS").ok();
-        let mut measurements = std::collections::BTreeMap::new();
         fn contains_product(ty: &CheckedType) -> bool {
             match ty {
                 CheckedType::Product(_) => true,
@@ -1575,6 +1575,39 @@ mod tests {
                 _ => false,
             }
         }
+        let context = inkwell::context::Context::create();
+        let target = crate::codegen::create_target_machine(None).unwrap();
+        let backend = Backend::new(&context, &target, LayoutContext::new(module.program()));
+        let mut types = signature_types(module);
+        types.extend(module.program().initializer_layout_value_types().cloned());
+        for (_, instance) in module.program().instances() {
+            if let Some(body) = &instance.body {
+                types.extend(body.layout_value_types().cloned());
+            }
+        }
+        for value_type in &types {
+            verify(&backend, value_type);
+            if contains_product(value_type)
+                && !crate::contains_type_parameter(value_type)
+                && let Ok(ty) = backend.compile_type(value_type)
+            {
+                measure(
+                    format!("{label}:{value_type:?}"),
+                    backend.target_data.get_store_size(&ty),
+                );
+            }
+        }
+        types.len()
+    }
+
+    #[test]
+    #[ignore = "set STAPLE_LAYOUT_MEASUREMENTS to the report's path"]
+    fn report_corpus_layout_measurements() {
+        use crate::codegen::{CorpusSource, codegen_corpus};
+        let path =
+            std::env::var_os("STAPLE_LAYOUT_MEASUREMENTS").expect("set STAPLE_LAYOUT_MEASUREMENTS");
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut measurements = std::collections::BTreeMap::new();
         for fixture in codegen_corpus() {
             let (source, root) = match fixture.source {
                 CorpusSource::Inline(source) => (source.to_owned(), workspace.to_path_buf()),
@@ -1594,42 +1627,20 @@ mod tests {
                 .check(NameResolver::new().resolve_program(loaded).unwrap())
                 .unwrap();
             let module = Lowerer::new().lower(&typed).unwrap();
-            let backend = Backend::new(&context, &target, LayoutContext::new(module.program()));
-            let mut types = signature_types(&module);
-            types.extend(module.program().initializer_layout_value_types().cloned());
-            for (_, instance) in module.program().instances() {
-                if let Some(body) = &instance.body {
-                    types.extend(body.layout_value_types().cloned());
-                }
-            }
-            for value_type in types {
-                verify(&backend, &value_type);
-                if measurement_path.is_some()
-                    && contains_product(&value_type)
-                    && !crate::contains_type_parameter(&value_type)
-                    && let Ok(ty) = backend.compile_type(&value_type)
-                {
-                    measurements.insert(
-                        format!("{}:{value_type:?}", fixture.name),
-                        backend.target_data.get_store_size(&ty),
-                    );
-                }
-                checked += 1;
-            }
+            check_descriptor_layouts(fixture.name, &module, &mut |label, size| {
+                measurements.insert(label, size);
+            });
         }
-        assert!(checked > 1000, "the test must sweep the full corpus");
-        if let Some(path) = measurement_path {
-            let mut output = String::new();
-            for (ty, size) in &measurements {
-                output.push_str(&format!("{size}\t{ty}\n"));
-            }
-            std::fs::write(path, output).unwrap();
-            eprintln!(
-                "product-containing corpus types: {}, total store bytes: {}",
-                measurements.len(),
-                measurements.values().sum::<u64>()
-            );
+        let mut output = String::new();
+        for (ty, size) in &measurements {
+            output.push_str(&format!("{size}\t{ty}\n"));
         }
+        std::fs::write(path, output).unwrap();
+        eprintln!(
+            "product-containing corpus types: {}, total store bytes: {}",
+            measurements.len(),
+            measurements.values().sum::<u64>()
+        );
     }
 
     /// The emission `LayoutContext` must select exactly the representations
