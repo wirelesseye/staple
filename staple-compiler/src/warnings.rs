@@ -5,19 +5,22 @@
 //! checked, not its dependencies or the standard library.
 //!
 //! An unused name is one that nothing refers to once macros are expanded. The
-//! written program may still mention it: in a macro argument that the macro
-//! dropped, a quoted template, an item that `@feature` removed, or another
-//! place that isn't resolved as ordinary code. So the name is looked up in the
-//! file's tokens too, and a mention that resolution can't account for counts
-//! as a use.
+//! written program may still mention it in code that name resolution doesn't
+//! see: a macro argument that the macro dropped, a macro's body, a
+//! compile-time function, the initializer of a `const`, or an item that
+//! `@feature` removed. So the name is looked up in the tokens of such code,
+//! and a mention there that resolution can't account for counts as a use.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use staple_syntax::{Diagnostic, DiagnosticCode, Severity, Span, Syntax, SyntaxToken, TokenKind};
+use staple_syntax::{
+    Diagnostic, DiagnosticCode, Severity, Span, Syntax, SyntaxToken, TokenKind,
+    interpolated_expressions, lex,
+};
 
-use crate::macro_expand::Allowances;
+use crate::macro_expand::ExpansionNotes;
 use crate::program::source_location_at;
 use crate::{ModuleId, Program, SymbolId, TypedModule};
 
@@ -43,7 +46,7 @@ struct Candidate {
 /// What [`check_warnings`] needs to know from expansion and name resolution.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct WarningFacts {
-    allowances: Allowances,
+    notes: ExpansionNotes,
     /// The modules whose warnings are reported.
     reported: HashSet<ModuleId>,
     /// Names to report if they are unused, by source.
@@ -52,6 +55,8 @@ pub(crate) struct WarningFacts {
     accounted: HashSet<(Arc<str>, usize)>,
     /// Where parameters are declared.
     parameters: HashSet<(Arc<str>, usize)>,
+    /// Code that isn't resolved as it is written, or not at all.
+    unresolved: Vec<Span>,
 }
 
 impl WarningFacts {
@@ -74,14 +79,19 @@ impl WarningFacts {
             .collect();
     }
 
-    pub fn with_allowances(self, allowances: Allowances) -> Self {
-        Self { allowances, ..self }
+    pub fn with_notes(self, notes: ExpansionNotes) -> Self {
+        Self { notes, ..self }
     }
 
-    /// Records that resolution knows what the `name` written at `syntax` is.
-    pub fn account_for(&mut self, module: ModuleId, syntax: &Syntax, name: &str) {
+    pub fn add_unresolved(&mut self, span: &Span) {
+        self.unresolved.push(span.clone());
+    }
+
+    /// Records that resolution knows what the `name` written in `syntax` is:
+    /// the first one in it, or with `last` the last.
+    pub fn account_for(&mut self, module: ModuleId, syntax: &Syntax, name: &str, last: bool) {
         if self.reported.contains(&module)
-            && let Some((source, range)) = syntax.name_position(name)
+            && let Some((source, range)) = syntax.name_position(name, last)
         {
             self.accounted.insert((source, range.start));
         }
@@ -90,9 +100,9 @@ impl WarningFacts {
     /// Records that the `name` written at `syntax` is a parameter. Those are
     /// never reported, even if a macro also declares the name another way.
     pub fn add_parameter(&mut self, module: ModuleId, syntax: &Syntax, name: &str) {
-        self.account_for(module, syntax, name);
+        self.account_for(module, syntax, name, false);
         if self.reported.contains(&module)
-            && let Some((source, range)) = syntax.name_position(name)
+            && let Some((source, range)) = syntax.name_position(name, false)
         {
             self.parameters.insert((source, range.start));
         }
@@ -113,7 +123,7 @@ impl WarningFacts {
             // A macro may declare a local that its caller named, as `for`
             // does. Any other declaration it writes is its own business.
             && (!syntax.is_generated() || (local && kind == UnusedKind::Variable))
-            && let Some((source, range)) = syntax.name_position(name)
+            && let Some((source, range)) = syntax.name_position(name, false)
         {
             self.candidates.entry(source).or_default().push(Candidate {
                 symbol,
@@ -150,11 +160,36 @@ pub fn check_warnings(module: &TypedModule) -> Vec<Diagnostic> {
         }
     }
 
+    let mut unresolved: HashMap<&str, Vec<Range<usize>>> = HashMap::new();
+    for span in facts
+        .unresolved
+        .iter()
+        .chain(&facts.notes.macro_code)
+        .chain(program.removed_items())
+    {
+        if let Span::User {
+            source: Some(source),
+            range,
+            ..
+        } = span
+        {
+            unresolved.entry(source).or_default().push(range.clone());
+        }
+    }
+    let accounted: HashSet<&(Arc<str>, usize)> = facts
+        .accounted
+        .iter()
+        .chain(&facts.notes.macro_names)
+        .collect();
+
     let referenced = resolved.referenced_symbols();
     for (source, candidates) in &facts.candidates {
         let Some(file) = files.get(source) else {
             continue;
         };
+        let unresolved = unresolved
+            .get(source.as_ref())
+            .map_or(&[][..], Vec::as_slice);
         // A macro may have copied a declaration. It is used if a copy is.
         let mut declared: BTreeMap<usize, (&Candidate, bool)> = BTreeMap::new();
         for candidate in candidates {
@@ -170,10 +205,11 @@ pub fn check_warnings(module: &TypedModule) -> Vec<Diagnostic> {
             if used
                 || facts.parameters.contains(&(source.clone(), start))
                 || facts
-                    .allowances
+                    .notes
                     .allows(DiagnosticCode::UnusedVariables, source, start)
                 || file.mentions(index, candidate, |offset| {
-                    facts.accounted.contains(&(source.clone(), offset))
+                    !unresolved.iter().any(|range| range.contains(&offset))
+                        || accounted.contains(&(source.clone(), offset))
                 })
             {
                 continue;
@@ -186,7 +222,7 @@ pub fn check_warnings(module: &TypedModule) -> Vec<Diagnostic> {
         }
     }
 
-    for (module, name, span) in &facts.allowances.unknown {
+    for (module, name, span) in &facts.notes.unknown {
         if facts.reported.contains(module)
             && let Span::User {
                 source: Some(source),
@@ -194,7 +230,7 @@ pub fn check_warnings(module: &TypedModule) -> Vec<Diagnostic> {
                 ..
             } = span
             && !facts
-                .allowances
+                .notes
                 .allows(DiagnosticCode::UnknownCode, source, range.start)
         {
             let warning = Diagnostic::warning(
@@ -258,7 +294,7 @@ impl SourceFile<'_> {
     }
 
     /// Whether the text where `candidate`, declared at token `index`, is in
-    /// scope mentions its name somewhere that isn't `accounted` for.
+    /// scope mentions its name at an offset that isn't `accounted` for.
     fn mentions(
         &self,
         index: usize,
@@ -270,24 +306,8 @@ impl SourceFile<'_> {
         } else {
             0..self.tokens.len()
         };
-        scope.clone().any(|other| {
-            let token = &self.tokens[other];
-            match token.kind {
-                // Interpolations are part of their string's token.
-                TokenKind::String => {
-                    token.text.contains('$') && contains_word(&token.text, &candidate.name)
-                }
-                TokenKind::Identifier => {
-                    other != index
-                        && token.text == candidate.name
-                        && !accounted(token.span.start)
-                        // `.name` and `name:` don't name a local.
-                        && !(candidate.local
-                            && (self.significant_before(other) == Some(TokenKind::Dot)
-                                || self.significant_after(other) == Some(TokenKind::Colon)))
-                }
-                _ => false,
-            }
+        tokens_mention(&self.tokens[scope], 0, candidate, &|offset| {
+            offset == self.tokens[index].span.start || accounted(offset)
         })
     }
 
@@ -324,21 +344,6 @@ impl SourceFile<'_> {
         start.unwrap_or(0)..end.unwrap_or(self.tokens.len())
     }
 
-    fn significant_before(&self, index: usize) -> Option<TokenKind> {
-        self.tokens[..index]
-            .iter()
-            .rev()
-            .map(|token| token.kind)
-            .find(|kind| !kind.is_trivia())
-    }
-
-    fn significant_after(&self, index: usize) -> Option<TokenKind> {
-        self.tokens[index + 1..]
-            .iter()
-            .map(|token| token.kind)
-            .find(|kind| !kind.is_trivia())
-    }
-
     fn span(&self, source: &Arc<str>, range: Range<usize>) -> Span {
         let text = self
             .tokens
@@ -354,10 +359,45 @@ impl SourceFile<'_> {
     }
 }
 
-/// Whether `text` contains `word` with no identifier character beside it.
-fn contains_word(text: &str, word: &str) -> bool {
-    let part = |character: char| character == '_' || character.is_alphanumeric();
-    text.match_indices(word).any(|(start, _)| {
-        !text[..start].ends_with(part) && !text[start + word.len()..].starts_with(part)
+/// Whether `tokens` mention `candidate`'s name somewhere that isn't `accounted`
+/// for. Their spans count from `base` in the file.
+fn tokens_mention(
+    tokens: &[SyntaxToken],
+    base: usize,
+    candidate: &Candidate,
+    accounted: &dyn Fn(usize) -> bool,
+) -> bool {
+    tokens.iter().enumerate().any(|(index, token)| {
+        let start = base + token.span.start;
+        match token.kind {
+            // Interpolated code is part of its string's token.
+            TokenKind::String => interpolated_expressions(&token.text)
+                .into_iter()
+                .any(|range| {
+                    tokens_mention(
+                        &lex(&token.text[range.clone()]),
+                        start + range.start,
+                        candidate,
+                        accounted,
+                    )
+                }),
+            TokenKind::Identifier => {
+                token.text == candidate.name
+                    && !accounted(start)
+                    // `.name` and `name:` don't name a local.
+                    && !(candidate.local
+                        && (first_significant(tokens[..index].iter().rev())
+                            == Some(TokenKind::Dot)
+                            || first_significant(tokens[index + 1..].iter())
+                                == Some(TokenKind::Colon)))
+            }
+            _ => false,
+        }
     })
+}
+
+fn first_significant<'a>(tokens: impl Iterator<Item = &'a SyntaxToken>) -> Option<TokenKind> {
+    tokens
+        .map(|token| token.kind)
+        .find(|kind| !kind.is_trivia())
 }

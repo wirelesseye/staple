@@ -147,6 +147,119 @@ mod inner {
 }
 
 #[test]
+fn a_string_uses_only_the_names_it_interpolates() {
+    let source = "\
+use std.io.println
+use std.syntax.(parse_quote, Expr)
+macro twice = e: Expr => Expr :: parse_quote { ($e, $e).0 }
+macro discard: Expr -> Expr = _: Expr => parse_quote { 1 }
+macro show: Expr -> Expr = e => {
+    parse_quote { $e }
+}
+pub def f = (n: I32, s: String) => {
+    let word = 1
+    let scale = 1
+    let shown = 1
+    let braced = \"a\"
+    let debugged = 1
+    let nested = 1
+    let in_if = 1
+    let copied = 1
+    let passed = 1
+    let dropped = 1
+    let escaped = 1
+    let point = (scale: 2, x: 1)
+    println \"a word ${s} \\$escaped ${point.scale}\"
+    println \"é $shown ${braced} ${debugged:?} ${\"x ${nested}\"}\"
+    if (n == 1) {
+        let word = 2
+        println \"word ${in_if}\"
+    }
+    println (twice \"word ${copied}\")
+    println (show \"word ${passed}\")
+    discard \"${dropped}\"
+}
+";
+    assert_eq!(warned(source), ["word", "scale", "escaped", "word"]);
+}
+
+#[test]
+fn a_shadowed_variable_is_reported_beside_an_interpolation_of_another() {
+    let source = "\
+use std.io.println
+use std.syntax.(parse_quote, Expr)
+macro show: Expr -> Expr = e => {
+    parse_quote { $e }
+}
+pub def f = (n: I32) => {
+    let value = 1
+    let value = 2
+    println \"${value}\"
+    let shown = 1
+    let shown = 2
+    println (show \"${shown}\")
+}
+";
+    let found = warnings(source);
+    let lines = found
+        .iter()
+        .map(|warning| match &warning.span {
+            Span::User { location, .. } => location.as_ref().unwrap().line,
+            Span::Compiler => panic!("{warning:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [7, 10], "{found:?}");
+}
+
+#[test]
+fn another_thing_with_the_same_name_is_not_a_use() {
+    let source = "\
+use std.io.println
+mod shapes {
+    pub def corner = () => 1
+    pub def side = () => 2
+}
+type Wide = I32
+let scale = 1
+let value = 2
+let corner = 3
+pub def f = (p: (scale: I32, x: I32), n: I32) => {
+    let Wide = 5
+    let other: Wide = 6
+    let made = (value: 7, x: 1)
+    if (n == 1) {
+        let Wide = 8
+        let inner: Wide = 9
+        println \"${p.scale} ${made.value} ${inner}\"
+        println \"${shapes.corner ()} ${other}\"
+    }
+    println \"${p.scale} ${shapes.side ()}\"
+}
+";
+    assert_eq!(warned(source), ["scale", "value", "corner", "Wide", "Wide"]);
+}
+
+#[test]
+fn names_in_code_that_is_not_resolved_are_used() {
+    let source = "\
+use std.syntax.(parse_quote, Expr, Ident, Item)
+def square = (x: U8) => x * x
+pub const AREA: U8 = square 7
+def in_macro = (x: I32) => x
+def in_helper = (x: I32) => x
+def in_item = (x: I32) => x
+def helper: Expr -> Expr = e => parse_quote { in_helper $e }
+macro user: Expr -> Expr = e => {
+    parse_quote { in_macro $e }
+}
+macro @remove: Item -> Item = _ => parse_quote { def _replacement = () => 1 }
+@remove
+def removed = () => in_item 1
+";
+    assert_eq!(warned(source), Vec::<&str>::new());
+}
+
+#[test]
 fn a_recursive_definition_counts_as_used() {
     let source = "pub mod\ndef f: I32 -> I32 = n => f n\n";
     assert_eq!(warned(source), Vec::<&str>::new());

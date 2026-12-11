@@ -347,20 +347,26 @@ impl Syntax {
         ));
     }
 
-    /// Where the source spells the first identifier `name` in this node: the
-    /// source's name and the identifier's byte range.
-    pub fn name_position(&self, name: &str) -> Option<(Arc<str>, Range<usize>)> {
-        let token = self
+    /// Where the source spells the identifier `name` in this node: the
+    /// source's name and the identifier's byte range. Finds the first one, or
+    /// with `last` the last.
+    pub fn name_position(&self, name: &str, last: bool) -> Option<(Arc<str>, Range<usize>)> {
+        let mut tokens = self
             .tokens()
             .iter()
-            .find(|token| token.kind == TokenKind::Identifier && token.text == name);
+            .filter(|token| token.kind == TokenKind::Identifier && token.text == name);
+        let token = if last {
+            tokens.next_back()
+        } else {
+            tokens.next()
+        };
         if let Some(Span::User {
             source: Some(source),
             range,
             ..
         }) = token
             .and_then(SyntaxToken::origin)
-            .or_else(|| self.identifier_origin(name, false))
+            .or_else(|| self.identifier_origin(name, last))
         {
             return Some((source.clone(), range.clone()));
         }

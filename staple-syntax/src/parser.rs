@@ -52,6 +52,135 @@ fn has_unescaped_dollar(content: &str) -> bool {
     false
 }
 
+/// An interpolation in the text between a string's quotes, by byte offset.
+struct Interpolation {
+    /// Where its `$` is.
+    start: usize,
+    /// The first byte after it.
+    end: usize,
+    expression: Range<usize>,
+    format: StringInterpolationFormat,
+}
+
+/// The first interpolation in a string's `content` at or after `cursor`.
+fn next_interpolation(
+    content: &str,
+    mut cursor: usize,
+) -> Result<Option<Interpolation>, &'static str> {
+    while cursor < content.len() {
+        let character = content[cursor..].chars().next().expect("cursor boundary");
+        if character == '\\' {
+            cursor += character.len_utf8();
+            if cursor < content.len() {
+                cursor += content[cursor..].chars().next().expect("escape").len_utf8();
+            }
+            continue;
+        }
+        if character != '$' {
+            cursor += character.len_utf8();
+            continue;
+        }
+        let start = cursor;
+        cursor += 1;
+        if content[cursor..].starts_with('{') {
+            let close = matching_template_brace(content, cursor)
+                .ok_or("unterminated string interpolation")?;
+            let mut expression = cursor + 1..close;
+            let format = if content[expression.clone()].ends_with(":?") {
+                expression.end -= ":?".len();
+                StringInterpolationFormat::Debug
+            } else {
+                StringInterpolationFormat::Display
+            };
+            if content[expression.clone()].trim().is_empty() {
+                return Err("string interpolation requires an expression");
+            }
+            return Ok(Some(Interpolation {
+                start,
+                end: close + 1,
+                expression,
+                format,
+            }));
+        }
+        let name = &content[cursor..];
+        if !name.starts_with(|first: char| first == '_' || first.is_alphabetic()) {
+            return Err("expected an identifier or `{` after `$`");
+        }
+        let length = name
+            .find(|next: char| next != '_' && !next.is_alphanumeric())
+            .unwrap_or(name.len());
+        return Ok(Some(Interpolation {
+            start,
+            end: cursor + length,
+            expression: cursor..cursor + length,
+            format: StringInterpolationFormat::Display,
+        }));
+    }
+    Ok(None)
+}
+
+/// The byte ranges of the expressions interpolated in a string `literal`,
+/// which includes its quotes. Stops at the first malformed one.
+pub fn interpolated_expressions(literal: &str) -> Vec<Range<usize>> {
+    let Some(content) = literal
+        .strip_prefix('"')
+        .and_then(|literal| literal.strip_suffix('"'))
+    else {
+        return Vec::new();
+    };
+    let mut expressions = Vec::new();
+    let mut cursor = 0;
+    while let Ok(Some(interpolation)) = next_interpolation(content, cursor) {
+        let range = interpolation.expression;
+        expressions.push(range.start + 1..range.end + 1);
+        cursor = interpolation.end;
+    }
+    expressions
+}
+
+/// The string token some interpolated code is in.
+struct EmbeddingString<'a> {
+    literal: &'a str,
+    span: Range<usize>,
+    origin: Option<Span>,
+    hygiene: Option<(usize, u64)>,
+}
+
+impl EmbeddingString<'_> {
+    /// Where the code at `range` in the literal was written, if the string
+    /// says where it was.
+    fn origin_at(&self, range: Range<usize>) -> Option<Span> {
+        let Some(Span::User {
+            source,
+            range: string,
+            location,
+        }) = &self.origin
+        else {
+            return None;
+        };
+        // The literal isn't as it was written if a name in it was changed.
+        if string.len() != self.literal.len() {
+            return self.origin.clone();
+        }
+        let before = &self.literal[..range.start];
+        let starts = line_starts(before);
+        let line_start = starts[starts.len() - 1];
+        let columns = before[line_start..].chars().count();
+        Some(Span::User {
+            source: source.clone(),
+            range: string.start + range.start..string.start + range.end,
+            location: location.map(|location| SourceLocation {
+                line: location.line + starts.len() - 1,
+                column: if starts.len() == 1 {
+                    location.column + columns
+                } else {
+                    columns + 1
+                },
+            }),
+        })
+    }
+}
+
 fn push_template_literal(
     parts: &mut Vec<StringTemplatePart>,
     raw: &str,
@@ -4350,7 +4479,6 @@ impl Grammar {
         token: SyntaxToken,
         syntax: Syntax,
     ) -> Result<Expression, ParseError> {
-        let hygiene = token.hygiene;
         let literal = token.text;
         let content = literal
             .strip_prefix('"')
@@ -4359,77 +4487,30 @@ impl Grammar {
         if !has_unescaped_dollar(content) {
             return Ok(Expression::String(StringExpression { syntax, literal }));
         }
-        let content_offset = token.span.start + 1;
+        let string = EmbeddingString {
+            literal: &literal,
+            span: token.span,
+            origin: token.origin,
+            hygiene: token.hygiene,
+        };
         let mut parts = Vec::new();
         let mut segment_start = 0;
-        let mut cursor = 0;
-        while cursor < content.len() {
-            let character = content[cursor..].chars().next().expect("cursor boundary");
-            if character == '\\' {
-                cursor += character.len_utf8();
-                if cursor < content.len() {
-                    cursor += content[cursor..].chars().next().expect("escape").len_utf8();
-                }
-                continue;
-            }
-            if character != '$' {
-                cursor += character.len_utf8();
-                continue;
-            }
-            push_template_literal(&mut parts, &content[segment_start..cursor], &syntax)?;
-            cursor += 1;
-            if content[cursor..].starts_with('{') {
-                let expression_start = cursor + 1;
-                let expression_end = matching_template_brace(content, cursor)
-                    .ok_or_else(|| self.error("unterminated string interpolation"))?;
-                let mut expression_source = &content[expression_start..expression_end];
-                let format = if let Some(source) = expression_source.strip_suffix(":?") {
-                    expression_source = source;
-                    StringInterpolationFormat::Debug
-                } else {
-                    StringInterpolationFormat::Display
-                };
-                if expression_source.trim().is_empty() {
-                    return Err(self.error("string interpolation requires an expression"));
-                }
-                let expression = self.parse_embedded_template_expression(
-                    expression_source,
-                    content_offset + expression_start,
-                    hygiene,
-                )?;
-                parts.push(StringTemplatePart::Interpolation(StringInterpolation {
-                    expression: Box::new(expression),
-                    format,
-                }));
-                cursor = expression_end + 1;
-            } else {
-                let identifier_start = cursor;
-                let first = content[cursor..]
-                    .chars()
-                    .next()
-                    .ok_or_else(|| self.error("expected an identifier or `{` after `$`"))?;
-                if first != '_' && !first.is_alphabetic() {
-                    return Err(self.error("expected an identifier or `{` after `$`"));
-                }
-                cursor += first.len_utf8();
-                while cursor < content.len() {
-                    let next = content[cursor..].chars().next().expect("cursor boundary");
-                    if next != '_' && !next.is_alphanumeric() {
-                        break;
-                    }
-                    cursor += next.len_utf8();
-                }
-                let expression = self.parse_embedded_template_expression(
-                    &content[identifier_start..cursor],
-                    content_offset + identifier_start,
-                    hygiene,
-                )?;
-                parts.push(StringTemplatePart::Interpolation(StringInterpolation {
-                    expression: Box::new(expression),
-                    format: StringInterpolationFormat::Display,
-                }));
-            }
-            segment_start = cursor;
+        while let Some(interpolation) =
+            next_interpolation(content, segment_start).map_err(|message| self.error(message))?
+        {
+            push_template_literal(
+                &mut parts,
+                &content[segment_start..interpolation.start],
+                &syntax,
+            )?;
+            let range = interpolation.expression;
+            let expression =
+                self.parse_embedded_template_expression(&string, range.start + 1..range.end + 1)?;
+            parts.push(StringTemplatePart::Interpolation(StringInterpolation {
+                expression: Box::new(expression),
+                format: interpolation.format,
+            }));
+            segment_start = interpolation.end;
         }
         push_template_literal(&mut parts, &content[segment_start..], &syntax)?;
         Ok(Expression::StringTemplate(StringTemplateExpression {
@@ -4438,18 +4519,20 @@ impl Grammar {
         }))
     }
 
+    /// Parses the expression at `range` in `string`'s literal.
     fn parse_embedded_template_expression(
         &mut self,
-        source: &str,
-        offset: usize,
-        hygiene: Option<(usize, u64)>,
+        string: &EmbeddingString,
+        range: Range<usize>,
     ) -> Result<Expression, ParseError> {
-        let mut tokens = lex(source);
+        let mut tokens = lex(&string.literal[range.clone()]);
         for token in &mut tokens {
             // The code was written where its string was.
-            token.hygiene = hygiene;
-            token.span.start += offset;
-            token.span.end += offset;
+            token.hygiene = string.hygiene;
+            token.origin =
+                string.origin_at(range.start + token.span.start..range.start + token.span.end);
+            token.span.start += string.span.start + range.start;
+            token.span.end += string.span.start + range.start;
         }
         let mut grammar = Grammar::with_line_starts(
             Arc::from(tokens),

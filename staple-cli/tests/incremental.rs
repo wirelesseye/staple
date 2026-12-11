@@ -467,6 +467,18 @@ fn warnings_go_to_standard_error_and_can_be_denied() {
         );
     }
 
+    // A name that only an item of a disabled feature uses is used.
+    scratch.write(
+        "app/staple.kdl",
+        "package \"app\" {\n  features {\n    extra\n  }\n}\n",
+    );
+    scratch.write(
+        "app/src/main.sta",
+        "use std.io.println\n\ndef helper = () => 1\n@feature(\"extra\")\npub def more = () => helper ()\nprintln \"x\"\n",
+    );
+    let output = staple(&scratch, &stdlib, &app, &["check", "--deny-warnings"]);
+    succeeded(&output);
+
     // A program with an error reports only that.
     scratch.write(
         "app/src/main.sta",

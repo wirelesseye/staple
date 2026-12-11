@@ -2316,6 +2316,7 @@ impl NameResolver {
                 .filter(|(module, _)| *module == source_module.id)
             {
                 self.resolve_compile_time_helper_annotations(helper);
+                self.warning_facts.add_unresolved(&helper.syntax.span);
             }
             for _ in 0..if inherits_parent { 2 } else { 1 } {
                 self.imported_traits.pop();
@@ -2607,9 +2608,7 @@ impl NameResolver {
             function_parents: self.function_parents,
             expression_function_owners: self.expression_function_owners,
             caller_location_spans: macro_analysis.caller_location_spans,
-            warning_facts: self
-                .warning_facts
-                .with_allowances(macro_analysis.allowances),
+            warning_facts: self.warning_facts.with_notes(macro_analysis.notes),
             ordinary_syntax_types: self.ordinary_syntax_types,
             symbol_modules: self.symbol_modules,
             symbol_declarations: self.symbol_declarations,
@@ -5343,6 +5342,7 @@ impl NameResolver {
                 self.resolve_type_declaration_body(declaration);
             }
             Item::MacroDeclaration(declaration) => {
+                self.warning_facts.add_unresolved(&declaration.syntax.span);
                 self.resolve_macro_declaration(declaration);
             }
             Item::TraitDeclaration(declaration) => {
@@ -5747,6 +5747,7 @@ impl NameResolver {
                 self.resolve_type_declaration_body(declaration);
             }
             Item::MacroDeclaration(declaration) => {
+                self.warning_facts.add_unresolved(&declaration.syntax.span);
                 self.resolve_macro_declaration(declaration);
             }
             Item::UseDeclaration(_) => {}
@@ -5841,11 +5842,15 @@ impl NameResolver {
     /// Records a binding that is worth a warning if nothing refers to it.
     fn note_unused_binding(&mut self, binding: &Binding) {
         self.warning_facts
-            .account_for(self.current_module, &binding.syntax, &binding.name);
+            .account_for(self.current_module, &binding.syntax, &binding.name, false);
         let kind = match binding.kind {
             BindingKind::Let => crate::warnings::UnusedKind::Variable,
             BindingKind::Def => crate::warnings::UnusedKind::Definition,
-            BindingKind::Const => crate::warnings::UnusedKind::Constant,
+            BindingKind::Const => {
+                // Its value may have replaced its initializer.
+                self.warning_facts.add_unresolved(&binding.syntax.span);
+                crate::warnings::UnusedKind::Constant
+            }
             BindingKind::Extern => return,
         };
         if binding.value.is_some()
@@ -5864,14 +5869,53 @@ impl NameResolver {
             crate::warnings::UnusedKind::Variable
         };
         for binding in pattern_bindings(pattern) {
-            self.warning_facts
-                .account_for(self.current_module, &binding.syntax, &binding.name);
+            self.warning_facts.account_for(
+                self.current_module,
+                &binding.syntax,
+                &binding.name,
+                false,
+            );
             if !self.nominal_patterns.contains_key(&binding.syntax.id)
                 && let Some(symbol) = self.symbols.get(&binding.syntax.id).copied()
             {
                 self.note_unused(symbol, &binding.syntax, &binding.name, kind);
             }
         }
+    }
+
+    /// Tells the warnings what the names in a path that resolved are.
+    fn account_for_path(&mut self, path: &Expression) {
+        match path {
+            Expression::Name(name) => {
+                self.warning_facts.account_for(
+                    self.current_module,
+                    &name.syntax,
+                    &name.name,
+                    false,
+                );
+            }
+            Expression::Access(access) => {
+                self.account_for_path(&access.value);
+                if let Accessor::Name(name) = &access.accessor {
+                    self.warning_facts
+                        .account_for(self.current_module, &access.syntax, name, true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn account_for_named_type(&mut self, named: &staple_syntax::NamedType) {
+        for segment in named.namespace.iter().flat_map(|path| path.split('.')) {
+            self.warning_facts
+                .account_for(self.current_module, &named.syntax, segment, false);
+        }
+        self.warning_facts.account_for(
+            self.current_module,
+            &named.syntax,
+            &named.name,
+            named.namespace.is_some(),
+        );
     }
 
     fn note_unused(
@@ -6859,6 +6903,14 @@ impl NameResolver {
             Expression::Block(block) => self.resolve_block(block),
             Expression::Product(product) => {
                 for element in &product.elements {
+                    if let Some(name) = &element.name {
+                        self.warning_facts.account_for(
+                            self.current_module,
+                            &element.syntax,
+                            name,
+                            false,
+                        );
+                    }
                     let singleton_expected = (product.elements.len() == 1 && !element.spread)
                         .then_some(expected_type)
                         .flatten();
@@ -6886,6 +6938,10 @@ impl NameResolver {
                 self.resolve_expression(&call.argument, None, None);
             }
             Expression::Access(access) => {
+                if let Accessor::Name(name) | Accessor::Method(name) = &access.accessor {
+                    self.warning_facts
+                        .account_for(self.current_module, &access.syntax, name, true);
+                }
                 if let Accessor::Method(name) = &access.accessor {
                     if let Some(symbol) = access
                         .syntax
@@ -6921,6 +6977,7 @@ impl NameResolver {
                         })
                         .collect::<Vec<_>>();
                     if !methods.is_empty() {
+                        self.account_for_path(&access.value);
                         self.trait_method_references
                             .insert(access.syntax.id, methods);
                         if let Expression::Name(trait_name) = access.value.as_ref() {
@@ -6943,6 +7000,7 @@ impl NameResolver {
                         })
                         .or_else(|| self.lookup_namespace(&namespace))
                 {
+                    self.account_for_path(&access.value);
                     // `module` is the namespace the full chain resolved to
                     // (e.g. the `io` module for `std.io`). Walk each shorter
                     // prefix's node (`std`) back up the module tree via its
@@ -7035,6 +7093,12 @@ impl NameResolver {
                         && (self.symbol_owners.get(&symbol).is_some_and(Option::is_some)
                             || self.symbol_modules.get(&symbol) == Some(&self.current_module)) =>
                 {
+                    self.warning_facts.account_for(
+                        self.current_module,
+                        &name.syntax,
+                        &name.name,
+                        false,
+                    );
                     self.symbols.insert(name.syntax.id, symbol);
                     self.record_capture(symbol);
                     self.check_intrinsic_reference(symbol, &name.syntax.span);
@@ -7055,13 +7119,23 @@ impl NameResolver {
                     ))
                 }
                 (Some(symbol), _) => {
-                    self.warning_facts
-                        .account_for(self.current_module, &name.syntax, &name.name);
+                    self.warning_facts.account_for(
+                        self.current_module,
+                        &name.syntax,
+                        &name.name,
+                        false,
+                    );
                     self.symbols.insert(name.syntax.id, symbol);
                     self.record_capture(symbol);
                     self.check_intrinsic_reference(symbol, &name.syntax.span);
                 }
                 (None, methods) if !methods.is_empty() => {
+                    self.warning_facts.account_for(
+                        self.current_module,
+                        &name.syntax,
+                        &name.name,
+                        false,
+                    );
                     self.trait_method_references.insert(name.syntax.id, methods);
                 }
                 (None, _) if self.lookup_namespace(&name.name).is_some() => {
@@ -7212,6 +7286,10 @@ impl NameResolver {
         match ty {
             Type::Forall(ty) => self.resolve_forall_type(ty, strict, ""),
             Type::Named(named) => {
+                // An unknown name is an error, unless this is lenient.
+                if strict {
+                    self.account_for_named_type(named);
+                }
                 if named.namespace.is_none()
                     && let Some(id) = self.lookup_type_parameter(&named.name)
                 {
@@ -7268,6 +7346,14 @@ impl NameResolver {
             Type::Product(product) => {
                 let defaults_allowed = self.field_default_products.contains(&product.syntax.id);
                 for element in &product.elements {
+                    if let Some(name) = &element.name {
+                        self.warning_facts.account_for(
+                            self.current_module,
+                            &element.syntax,
+                            name,
+                            false,
+                        );
+                    }
                     if element.label
                         && let Some(name) = &element.name
                     {
@@ -7391,6 +7477,7 @@ impl NameResolver {
         };
         if let Some(id) = resolved {
             self.trait_references.insert(name.syntax.id, id);
+            self.account_for_named_type(name);
         } else {
             let message = unknown_item_message("trait", &name.name, &self.private_glob_traits);
             self.diagnostics

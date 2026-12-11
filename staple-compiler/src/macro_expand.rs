@@ -528,7 +528,7 @@ impl MacroAnalysis {
             checked_binding_types: HashMap::new(),
             compile_time_items: HashSet::new(),
             caller_location_spans: HashMap::new(),
-            allowances: Allowances::default(),
+            notes: ExpansionNotes::default(),
             check: None,
             next_syntax_id,
         }
@@ -589,22 +589,26 @@ pub(crate) struct MacroAnalysis {
     /// Macro-generated references mapped to the span of the outermost macro
     /// invocation that produced them.
     pub caller_location_spans: HashMap<SyntaxId, Span>,
-    pub allowances: Allowances,
+    pub notes: ExpansionNotes,
     /// What the compile-time code check needs, when it was asked for.
     pub check: Option<check_program::CheckSnapshot>,
     pub next_syntax_id: usize,
 }
 
-/// What the program's `@allow` modifiers say.
+/// What expansion tells the warnings.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Allowances {
+pub(crate) struct ExpansionNotes {
     /// A warning, and the source and byte range it isn't reported in.
     allowed: Vec<(DiagnosticCode, std::sync::Arc<str>, std::ops::Range<usize>)>,
     /// Names that aren't warnings' names, where they are written.
     pub unknown: Vec<(ModuleId, String, Span)>,
+    /// Code given to macros, which may drop it.
+    pub macro_code: Vec<Span>,
+    /// Where macros are named.
+    pub macro_names: Vec<(std::sync::Arc<str>, usize)>,
 }
 
-impl Allowances {
+impl ExpansionNotes {
     fn allow(&mut self, code: DiagnosticCode, span: &Span, whole_file: bool) {
         if let Span::User {
             source: Some(source),
@@ -618,6 +622,15 @@ impl Allowances {
                 range.clone()
             };
             self.allowed.push((code, source.clone(), range));
+        }
+    }
+
+    /// Records a call of a macro: the node that names it, its name, and the
+    /// code it was given.
+    fn call(&mut self, head: &Syntax, name: &str, code: &Span) {
+        self.macro_code.push(code.clone());
+        if let Some((source, range)) = head.name_position(name, true) {
+            self.macro_names.push((source, range.start));
         }
     }
 
@@ -1757,7 +1770,7 @@ struct MacroExpander {
     root_invocation_span: Option<Span>,
     /// See `MacroAnalysis::caller_location_spans`.
     caller_location_spans: HashMap<SyntaxId, Span>,
-    allowances: Allowances,
+    notes: ExpansionNotes,
     /// File-backed module sources, keyed by the source name their spans carry.
     source_files: HashMap<Arc<str>, SourceFile>,
     /// Set when a compile-time `panic` call has just produced a
@@ -2846,7 +2859,7 @@ impl MacroExpander {
             active_calls: Vec::new(),
             root_invocation_span: None,
             caller_location_spans: HashMap::new(),
-            allowances: Allowances::default(),
+            notes: ExpansionNotes::default(),
             source_files: source_files(program),
             syntax_module: syntax,
             float_companion_modules,
@@ -2920,7 +2933,7 @@ impl MacroExpander {
                 })
                 .unwrap_or_default(),
             caller_location_spans: self.caller_location_spans.clone(),
-            allowances: self.allowances.clone(),
+            notes: self.notes.clone(),
             check: None,
             next_syntax_id: self.next_syntax_id,
         }
@@ -2930,6 +2943,18 @@ impl MacroExpander {
         if !self.invoked_macros.contains(&definition.key) {
             self.invoked_macros.insert(definition.key.clone());
         }
+    }
+
+    fn note_macro_call(&mut self, head: &Expression, call: &Expression) {
+        let name = match head {
+            Expression::Name(name) => name.name.as_str(),
+            Expression::Access(access) => match &access.accessor {
+                Accessor::Name(name) => name.as_str(),
+                _ => "",
+            },
+            _ => "",
+        };
+        self.notes.call(head.syntax(), name, &call.syntax().span);
     }
 
     fn record_invocation(&mut self, syntax: SyntaxId, definition: &MacroDefinition) {
@@ -3536,6 +3561,7 @@ impl MacroExpander {
         invocation: staple_syntax::VisibilityMacroInvocation,
         depth: usize,
     ) -> Option<Item> {
+        self.notes.macro_code.push(invocation.syntax.span.clone());
         if depth == 0 {
             self.root_invocation_span = Some(invocation.syntax.span.clone());
         }
@@ -3884,6 +3910,10 @@ impl MacroExpander {
         }
         let (definition, argument) = self.select_modifier(module, &invocation)?;
         self.record_invocation(invocation.syntax.id, &definition);
+        if matches!(definition.kind, MacroKind::User(_)) {
+            self.notes
+                .call(&invocation.syntax, &invocation.name, &modified_span);
+        }
         if matches!(definition.kind, MacroKind::RecursiveConstructor) {
             let Some(declaration) = modified_type_declaration_mut(&mut current) else {
                 self.diagnostics.push(Diagnostic::new(
@@ -3922,8 +3952,8 @@ impl MacroExpander {
             let whole_file = matches!(&current, Item::Submodule(module) if module.name.is_empty());
             for (name, span) in codes {
                 match DiagnosticCode::from_name(&name) {
-                    Some(code) => self.allowances.allow(code, &modified_span, whole_file),
-                    None => self.allowances.unknown.push((module, name, span)),
+                    Some(code) => self.notes.allow(code, &modified_span, whole_file),
+                    None => self.notes.unknown.push((module, name, span)),
                 }
             }
             return Some(ModifierChainResult::Item(current));
@@ -4388,6 +4418,7 @@ impl MacroExpander {
             return true;
         }
         let key = definition.key.clone();
+        self.note_macro_call(head, &expression);
         if depth == 0 {
             self.root_invocation_span = Some(expression.syntax().span.clone());
         }
@@ -4826,6 +4857,7 @@ impl MacroExpander {
                 ));
                 return expression;
             }
+            self.note_macro_call(head, &expression);
             if depth == 0 {
                 self.root_invocation_span = Some(expression.syntax().span.clone());
             }

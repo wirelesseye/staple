@@ -175,6 +175,8 @@ pub struct Program {
     /// The macro call each expanded expression replaced, by the expression's
     /// identity.
     expanded_calls: HashMap<SyntaxId, Syntax>,
+    /// Where the items that `@feature` removed were.
+    removed_items: Vec<Span>,
 }
 
 impl Program {
@@ -182,6 +184,10 @@ impl Program {
     /// to. The code around `expression` still has the call in its tokens.
     pub(crate) fn expanded_call(&self, expression: SyntaxId) -> Option<&Syntax> {
         self.expanded_calls.get(&expression)
+    }
+
+    pub(crate) fn removed_items(&self) -> &[Span] {
+        &self.removed_items
     }
 
     pub(crate) fn set_expanded_calls(&mut self, calls: HashMap<SyntaxId, Syntax>) {
@@ -250,6 +256,7 @@ impl Program {
             import_errors: Vec::new(),
             edited_sources: Vec::new(),
             expanded_calls: HashMap::new(),
+            removed_items: Vec::new(),
         };
         program.collect_single_submodules(ModuleId(0));
         program.resolve_single_inline_imports();
@@ -1142,6 +1149,7 @@ pub struct ProgramLoader {
     /// Collects unresolvable imports instead of failing on the first one.
     import_errors: Option<Vec<LoadDiagnostic>>,
     edited_sources: Vec<(PathBuf, String)>,
+    removed_items: Vec<Span>,
 }
 
 impl ProgramLoader {
@@ -1800,6 +1808,7 @@ impl ProgramLoader {
                 package,
                 self.package_graph.as_ref().unwrap(),
                 &self.active_features,
+                &mut self.removed_items,
             )?;
         } else if contains_feature_modifier(&syntax.items) {
             return Err(LoadDiagnostic::source(
@@ -2516,6 +2525,7 @@ impl ProgramLoader {
             import_errors: self.import_errors.unwrap_or_default(),
             edited_sources: self.edited_sources,
             expanded_calls: HashMap::new(),
+            removed_items: self.removed_items,
         };
         let mut next_syntax_id = program.next_syntax_id;
         program.group_companions(&mut next_syntax_id);
@@ -2588,16 +2598,20 @@ fn filter_feature_items(
     package: staple_project::PackageId,
     graph: &staple_project::PackageGraph,
     active: &staple_project::ActiveFeatures,
+    removed: &mut Vec<Span>,
 ) -> Result<(), LoadDiagnostic> {
     let mut filtered = Vec::new();
     for item in std::mem::take(items) {
+        let span = item.syntax().span.clone();
         if let Some(mut item) =
             filter_feature_item(item, &graph.package(package).features, active.get(&package))?
         {
             if let Item::Submodule(module) = &mut item {
-                filter_feature_items(&mut module.module.items, package, graph, active)?;
+                filter_feature_items(&mut module.module.items, package, graph, active, removed)?;
             }
             filtered.push(item);
+        } else {
+            removed.push(span);
         }
     }
     *items = filtered;
