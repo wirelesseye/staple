@@ -81,7 +81,7 @@ companion Rng {
         let (state, s0) = splitmix_next seed
         let (state, s1) = splitmix_next state
         let (state, s2) = splitmix_next state
-        let (state, s3) = splitmix_next state
+        let (_, s3) = splitmix_next state
         Rng (s0: s0, s1: s1, s2: s2, s3: s3)
     }
 

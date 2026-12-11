@@ -815,6 +815,7 @@ pub struct ResolvedModule {
     blanket_companion_references: HashMap<SyntaxId, (TypeId, Vec<SymbolId>)>,
     detached_companion_members: HashMap<String, Vec<ResolvedDetachedMember>>,
     binding_companion_targets: HashMap<SyntaxId, Type>,
+    warning_facts: crate::warnings::WarningFacts,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -940,6 +941,25 @@ impl ResolvedModule {
             .collect::<Vec<_>>();
         methods.sort_by_key(|(id, _)| id.0);
         methods
+    }
+
+    pub(crate) fn warning_facts(&self) -> &crate::warnings::WarningFacts {
+        &self.warning_facts
+    }
+
+    /// The symbols that something refers to.
+    pub(crate) fn referenced_symbols(&self) -> HashSet<SymbolId> {
+        self.symbols
+            .iter()
+            .filter(|(syntax, symbol)| self.symbol_declarations.get(symbol) != Some(syntax))
+            .map(|(_, symbol)| *symbol)
+            .chain(self.pipe_local_references.values().copied())
+            .chain(
+                self.blanket_companion_references
+                    .values()
+                    .flat_map(|(_, symbols)| symbols.iter().copied()),
+            )
+            .collect()
     }
 
     pub fn symbol_for(&self, syntax_id: SyntaxId) -> Option<SymbolId> {
@@ -1781,6 +1801,7 @@ pub struct NameResolver {
     function_parents: HashMap<FunctionId, Option<FunctionId>>,
     expression_function_owners: HashMap<SyntaxId, Option<FunctionId>>,
     function_captures: HashMap<FunctionId, Vec<SymbolId>>,
+    warning_facts: crate::warnings::WarningFacts,
     /// Module-level bindings marked `@track_caller`.
     track_caller_bindings: HashSet<SyntaxId>,
     /// `let` bindings. A function bound by one takes omitted parameter
@@ -2119,6 +2140,7 @@ impl NameResolver {
             .iter()
             .map(|module| program.mangled_module_prefix(module.id))
             .collect();
+        self.warning_facts.set_reported(&program);
         for module in program.modules() {
             for item in &module.syntax.items {
                 if item_uses_package_visibility(item) && program.package_of(module.id).is_none() {
@@ -2585,6 +2607,9 @@ impl NameResolver {
             function_parents: self.function_parents,
             expression_function_owners: self.expression_function_owners,
             caller_location_spans: macro_analysis.caller_location_spans,
+            warning_facts: self
+                .warning_facts
+                .with_allowances(macro_analysis.allowances),
             ordinary_syntax_types: self.ordinary_syntax_types,
             symbol_modules: self.symbol_modules,
             symbol_declarations: self.symbol_declarations,
@@ -5680,6 +5705,7 @@ impl NameResolver {
                 self.resolve_pattern_types(&binding.pattern);
                 self.resolve_expression(&binding.value, None, None);
                 self.declare_pattern(&binding.pattern, Some(false), &mut HashSet::new());
+                self.note_unused_pattern(&binding.pattern, false);
             }
             Item::Assignment(assignment) => {
                 self.syntax_modules
@@ -5809,6 +5835,58 @@ impl NameResolver {
             self.declare_allocated(binding, Some(binding.visibility == Visibility::Public));
         }
         self.pop_type_parameter_scope();
+        self.note_unused_binding(binding);
+    }
+
+    /// Records a binding that is worth a warning if nothing refers to it.
+    fn note_unused_binding(&mut self, binding: &Binding) {
+        self.warning_facts
+            .account_for(self.current_module, &binding.syntax, &binding.name);
+        let kind = match binding.kind {
+            BindingKind::Let => crate::warnings::UnusedKind::Variable,
+            BindingKind::Def => crate::warnings::UnusedKind::Definition,
+            BindingKind::Const => crate::warnings::UnusedKind::Constant,
+            BindingKind::Extern => return,
+        };
+        if binding.value.is_some()
+            && binding.visibility == Visibility::Private
+            && let Some(symbol) = self.symbols.get(&binding.syntax.id).copied()
+        {
+            self.note_unused(symbol, &binding.syntax, &binding.name, kind);
+        }
+    }
+
+    /// [`Self::note_unused_binding`] for each name in a pattern.
+    fn note_unused_pattern(&mut self, pattern: &Pattern, arm: bool) {
+        let kind = if arm {
+            crate::warnings::UnusedKind::ArmVariable
+        } else {
+            crate::warnings::UnusedKind::Variable
+        };
+        for binding in pattern_bindings(pattern) {
+            self.warning_facts
+                .account_for(self.current_module, &binding.syntax, &binding.name);
+            if !self.nominal_patterns.contains_key(&binding.syntax.id)
+                && let Some(symbol) = self.symbols.get(&binding.syntax.id).copied()
+            {
+                self.note_unused(symbol, &binding.syntax, &binding.name, kind);
+            }
+        }
+    }
+
+    fn note_unused(
+        &mut self,
+        symbol: SymbolId,
+        syntax: &staple_syntax::Syntax,
+        name: &str,
+        kind: crate::warnings::UnusedKind,
+    ) {
+        let local = !self.block_types.is_empty() || !self.function_stack.is_empty();
+        if !local && self.companion_parents.contains_key(&self.current_module) {
+            return;
+        }
+        self.warning_facts
+            .add_candidate(self.current_module, symbol, syntax, name, kind, local);
     }
 
     fn resolve_macro_declaration(&mut self, declaration: &MacroDeclaration) {
@@ -6602,6 +6680,13 @@ impl NameResolver {
                 self.loop_depth = 0;
                 self.push_scope();
                 self.declare_pattern(&function.pattern, None, &mut HashSet::new());
+                for binding in pattern_bindings(&function.pattern) {
+                    self.warning_facts.add_parameter(
+                        self.current_module,
+                        &binding.syntax,
+                        &binding.name,
+                    );
+                }
                 if let Some(effects) = &function.effect_lower_bound {
                     for resource in &effects.resources {
                         if let Some(binding) = &resource.binding {
@@ -6729,6 +6814,7 @@ impl NameResolver {
                     self.resolve_pattern_types(&arm.pattern);
                     self.push_scope();
                     self.declare_pattern(&arm.pattern, None, &mut HashSet::new());
+                    self.note_unused_pattern(&arm.pattern, true);
                     self.resolve_expression(&arm.body, expected_type, None);
                     self.pop_scope();
                 }
@@ -6969,6 +7055,8 @@ impl NameResolver {
                     ))
                 }
                 (Some(symbol), _) => {
+                    self.warning_facts
+                        .account_for(self.current_module, &name.syntax, &name.name);
                     self.symbols.insert(name.syntax.id, symbol);
                     self.record_capture(symbol);
                     self.check_intrinsic_reference(symbol, &name.syntax.span);
@@ -8237,6 +8325,22 @@ impl NameResolver {
     }
     fn current_shadowable_mut(&mut self) -> &mut HashMap<String, bool> {
         self.shadowable.last_mut().expect("resolver scope")
+    }
+}
+
+/// The names a pattern may bind.
+fn pattern_bindings(pattern: &Pattern) -> Vec<&staple_syntax::BindingPattern> {
+    match pattern {
+        Pattern::Binding(binding) => vec![binding],
+        Pattern::At(at) => std::iter::once(&*at.binding)
+            .chain(pattern_bindings(&at.pattern))
+            .collect(),
+        Pattern::Product(product) => product.elements.iter().flat_map(pattern_bindings).collect(),
+        Pattern::Nominal(nominal) => pattern_bindings(&nominal.argument),
+        Pattern::Wildcard(_)
+        | Pattern::StringLiteral(_)
+        | Pattern::CharLiteral(_)
+        | Pattern::Splice(_) => Vec::new(),
     }
 }
 

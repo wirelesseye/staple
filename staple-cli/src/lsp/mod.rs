@@ -22,9 +22,9 @@ use lsp_types::request::{
     ResolveCompletionItem, SemanticTokensFullRequest, SignatureHelpRequest,
 };
 use lsp_types::*;
-use staple_compiler::macro_build::{MacroBuildConfig, is_pending_library};
+use staple_compiler::macro_build::MacroBuildConfig;
 use staple_compiler::{NameResolver, ProgramLoader, TypeChecker};
-use staple_syntax::{Diagnostic as StapleDiagnostic, Span};
+use staple_syntax::{Diagnostic as StapleDiagnostic, DiagnosticCode, Severity, Span};
 
 use crate::lsp::completion::CompletionIndex;
 use crate::lsp::definition::DefinitionEntry;
@@ -843,6 +843,12 @@ impl Server {
                                 None
                             }
                         };
+                        if let Some(typed) = &typed
+                            && !analysis_has_errors
+                        {
+                            let warnings = staple_compiler::check_warnings(typed);
+                            add_compiler_diagnostics(&mut grouped, warnings, uri, &text);
+                        }
                         if let Some(typed) = typed {
                             let surface = rebased_module.as_ref().unwrap_or(module);
                             let index = definition::index_at_path(
@@ -1518,7 +1524,6 @@ fn add_compiler_diagnostics(
     entry_text: &str,
 ) {
     for diagnostic in diagnostics {
-        let pending = is_pending_library(&diagnostic);
         let (uri, range) = match diagnostic.span {
             Span::User { source, range, .. } => (
                 source
@@ -1531,8 +1536,16 @@ fn add_compiler_diagnostics(
         };
         let source = source_for(&uri, entry_uri, entry_text);
         let mut converted = lsp_diagnostic(&source, range, diagnostic.message);
-        if pending {
-            converted.severity = Some(DiagnosticSeverity::INFORMATION);
+        converted.severity = Some(match diagnostic.severity {
+            Severity::Error => DiagnosticSeverity::ERROR,
+            Severity::Warning => DiagnosticSeverity::WARNING,
+            Severity::Information => DiagnosticSeverity::INFORMATION,
+        });
+        converted.code = diagnostic
+            .code
+            .map(|code| lsp_types::NumberOrString::String(code.name().to_owned()));
+        if diagnostic.code == Some(DiagnosticCode::UnusedVariables) {
+            converted.tags = Some(vec![lsp_types::DiagnosticTag::UNNECESSARY]);
         }
         grouped.entry(uri).or_default().push(converted);
     }
@@ -3146,7 +3159,7 @@ mod tests {
                 .unwrap(),
             })
         };
-        let valid = "def answer = () => 1\n";
+        let valid = "pub def answer = () => 1\n";
         let broken = "def broken = \"unterminated";
         send(Message::Notification(Notification::new(
             DidOpenTextDocument::METHOD.to_owned(),
@@ -3738,7 +3751,7 @@ mod tests {
              macro {name}: Expr -> Expr = value => {{\n    \
              let unused: I32 = 0\n    \
              parse_quote {{ {result} }}\n}}\n\n\
-             let number: I32 = {name} 1\n"
+             pub let number: I32 = {name} 1\n"
         )
     }
 
@@ -3780,7 +3793,7 @@ mod tests {
         format!(
             "def square = (x: U8) => x * x\n\n\
              const Area: U8 = square {argument}\n\n\
-             let area: U8 = Area\n"
+             pub let area: U8 = Area\n"
         )
     }
 
@@ -3880,6 +3893,38 @@ mod tests {
     }
 
     #[test]
+    fn unused_names_are_shown_as_warnings_until_there_is_an_error() {
+        let (mut server, client, uri, root, _) = compiled_macro_server("unused_names", 64);
+        let source = "def f = () => {\n    let unused = 1\n    2\n}\nf ()\n";
+        let diagnostics = analyze_text(&mut server, &client, &uri, source);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        let warning = &diagnostics[0];
+        assert_eq!(warning.severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(
+            warning.code,
+            Some(lsp_types::NumberOrString::String(
+                "unused_variables".to_owned()
+            ))
+        );
+        assert_eq!(
+            warning.tags,
+            Some(vec![lsp_types::DiagnosticTag::UNNECESSARY])
+        );
+        assert_eq!(warning.range.start, lsp_types::Position::new(1, 8));
+        assert_eq!(warning.range.end, lsp_types::Position::new(1, 14));
+
+        let broken = format!("{source}let wrong: I32 = \"text\"\n");
+        let diagnostics = analyze_text(&mut server, &client, &uri, &broken);
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity == Some(DiagnosticSeverity::ERROR)),
+            "{diagnostics:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn an_edit_outside_a_macro_uses_its_library_without_a_build() {
         let (mut server, client, uri, root, name) = compiled_macro_server("unchanged_macro", 64);
         let source = macro_source(&name, "$value");
@@ -3890,7 +3935,7 @@ mod tests {
 
         // The edit moves the macro and adds code it doesn't reach, so its
         // library is used as it is and nothing is built.
-        let edited = format!("def double = (x: I32) => x * 2\n\n{source}");
+        let edited = format!("pub def double = (x: I32) => x * 2\n\n{source}");
         let diagnostics = analyze_text(&mut server, &client, &uri, &edited);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert!(server.macros.builds_mut().unwrap().take_queued().is_none());
@@ -3906,7 +3951,7 @@ mod tests {
              let wrong: I32 = \"text\"\n    \
              parse_quote {{ $value }}\n}}\n\n\
              def double = (x: I32) => x * 2\n\n\
-             let number: I32 = {name} 1\n"
+             pub let number: I32 = {name} 1\n"
         );
         let diagnostics = analyze_text(&mut server, &client, &uri, &source);
         assert!(

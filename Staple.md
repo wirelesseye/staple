@@ -2091,6 +2091,40 @@ def get_number: _ -> I32 = () => {
 function's parameter type from `()` while requiring its result to be `I32`.
 Inferred placeholders may appear wherever a type is expected.
 
+### Unused names
+
+The compiler warns about a name that nothing uses. A warning marks a likely
+mistake and doesn't stop the program from compiling:
+
+```text
+staple: warning: src/main.sta: unused variable `total`; if this is intended, name it `_total` at line 4, column 9 (unused_variables)
+```
+
+This covers every local `let`, `def` and `const`, private top-level ones, names
+bound by a destructuring `let` or a `match` arm, and the pattern of a `for`.
+Parameters, `pub` names, companion members and names written by a macro are not
+reported. Assigning to a variable counts as using it, and so does mentioning a
+name in a macro argument or a quoted template.
+
+A name that starts with `_` is never reported. `_name` is otherwise an ordinary
+name, so a value bound to it lives to the end of its scope, while one matched by
+`_` is dropped at once.
+
+`@allow(unused_variables)` silences the warning in the item it modifies, or in
+the whole file when it modifies the file's `mod` or `pub mod` declaration:
+
+```staple
+@allow(unused_variables)
+def experiment = () => {
+    let result = measure ()
+    ()
+}
+```
+
+Only the package being built is checked, not its dependencies, and a program
+with errors reports no warnings. `--deny-warnings` makes any warning fail
+`staple build`, `staple check` and `staple run`.
+
 ## Values and expressions
 
 staple is expression-oriented. Function values, function applications, products,

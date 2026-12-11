@@ -60,6 +60,8 @@ struct Options {
     format_check: bool,
     /// Link cached per-package objects instead of one whole-program module.
     incremental: bool,
+    /// Whether a warning fails the command.
+    deny_warnings: bool,
     /// What a `--emit dylib` library exposes and binds.
     library: LibrarySpec,
 }
@@ -153,6 +155,7 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>) -> Result<Outcome, Str
         options.emit == EmitKind::Packages && options.mode == Mode::Compile;
     let macro_program = prebuild_macro_library.then(|| program.clone());
     let module = with_macro_backend(|| compile_program(program))?;
+    report_warnings(&module, options.deny_warnings)?;
     if options.mode == Mode::Check {
         return Ok(Outcome::Completed(None));
     }
@@ -618,6 +621,7 @@ fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> Result<Option
         no_default_features: false,
         format_check: false,
         incremental: std::env::var_os("STAPLE_INCREMENTAL").is_none_or(|value| value != "0"),
+        deny_warnings: false,
         library: LibrarySpec::default(),
     };
     let mut positional_only = false;
@@ -692,6 +696,10 @@ fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> Result<Option
         }
         if !positional_only && argument == "--no-incremental" {
             options.incremental = false;
+            continue;
+        }
+        if !positional_only && argument == "--deny-warnings" {
+            options.deny_warnings = true;
             continue;
         }
         if !positional_only && argument == "--no-default-features" {
@@ -1017,6 +1025,24 @@ fn compile_program(program: Program) -> Result<TypedModule, String> {
     TypeChecker::new().check(module).map_err(format_diagnostics)
 }
 
+/// Prints `module`'s warnings to standard error. With `deny`, having any is an
+/// error.
+fn report_warnings(module: &TypedModule, deny: bool) -> Result<(), String> {
+    let warnings = staple_compiler::check_warnings(module);
+    for warning in &warnings {
+        match warning.code {
+            Some(code) => eprintln!("staple: warning: {warning} ({})", code.name()),
+            None => eprintln!("staple: warning: {warning}"),
+        }
+    }
+    match warnings.len() {
+        0 => Ok(()),
+        _ if !deny => Ok(()),
+        1 => Err("1 warning, denied by `--deny-warnings`".to_owned()),
+        count => Err(format!("{count} warnings, denied by `--deny-warnings`")),
+    }
+}
+
 fn artifact_output(options: &Options, extension: &str) -> Result<PathBuf, String> {
     if let Some(output) = &options.output {
         return Ok(output.clone());
@@ -1172,6 +1198,7 @@ pub(crate) fn usage() -> String {
         "  --features <names>        enable package features\n",
         "  --all-features            enable every package feature\n",
         "  --no-default-features     disable default package features\n",
+        "  --deny-warnings           fail if there are warnings\n",
         "  --no-incremental          compile one whole-program module (or set STAPLE_INCREMENTAL=0)\n",
         "  -L <path>                 add a library search path when linking\n",
         "  -l <name>                 link a library\n",
@@ -1196,6 +1223,7 @@ fn run_usage() -> String {
         "  --features <names>        enable package features\n",
         "  --all-features            enable every package feature\n",
         "  --no-default-features     disable default package features\n",
+        "  --deny-warnings           fail if there are warnings\n",
         "  --no-incremental          compile one whole-program module (or set STAPLE_INCREMENTAL=0)\n",
         "  -L <path>                 add a library search path when linking\n",
         "  -l <name>                 link a library\n",
@@ -1219,6 +1247,7 @@ fn check_usage() -> String {
         "  --features <names>        enable package features\n",
         "  --all-features            enable every package feature\n",
         "  --no-default-features     disable default package features\n",
+        "  --deny-warnings           fail if there are warnings\n",
         "  --                         stop parsing options",
     )
     .to_owned()

@@ -423,3 +423,57 @@ println "math ok"
         assert_eq!(String::from_utf8_lossy(&output.stdout), "math ok\n");
     }
 }
+
+#[test]
+fn warnings_go_to_standard_error_and_can_be_denied() {
+    let scratch = Scratch::new("warnings");
+    let stdlib = repo_root().join("stdlib");
+    scratch.write("util/staple.kdl", "package \"util\" { kind \"library\" }\n");
+    scratch.write(
+        "util/src/math.sta",
+        "pub mod\n\nlet unused_in_dependency = 1\npub def more = () => 42\n",
+    );
+    scratch.write(
+        "app/staple.kdl",
+        "package \"app\" { dependencies { util path=\"../util\" } }\n",
+    );
+    scratch.write(
+        "app/src/main.sta",
+        "use std.io.println\nuse util.math.more\n\npub(package) let kept = 1\nlet unused = 2\nprintln \"${more ()}\"\n",
+    );
+    let app = scratch.0.join("app");
+    let warning = "unused variable `unused`; if this is intended, name it `_unused` at line 5, column 5 (unused_variables)\n";
+
+    for arguments in [["check"], ["run"]] {
+        let output = staple(&scratch, &stdlib, &app, &arguments);
+        succeeded(&output);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("staple: warning: "), "{stderr}");
+        assert!(stderr.ends_with(warning), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout, if arguments == ["run"] { "42\n" } else { "" });
+    }
+
+    for command in ["check", "run"] {
+        let output = staple(&scratch, &stdlib, &app, &[command, "--deny-warnings"]);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(warning), "{stderr}");
+        assert!(
+            stderr.ends_with("staple: 1 warning, denied by `--deny-warnings`\n"),
+            "{stderr}"
+        );
+    }
+
+    // A program with an error reports only that.
+    scratch.write(
+        "app/src/main.sta",
+        "let unused = 2\nlet wrong: I32 = \"text\"\n",
+    );
+    let output = staple(&scratch, &stdlib, &app, &["check"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("unused variable"), "{stderr}");
+}

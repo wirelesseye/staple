@@ -153,6 +153,8 @@ macro hygienic_identity = value: Expr => quote {
 }
 
 let hygienic_answer: I32 = {
+    // Unused, since the macro doesn't see it.
+    @allow(unused_variables)
     let definition_site_identity: I32 -> I32 = _ => 0
     hygienic_identity 42
 }

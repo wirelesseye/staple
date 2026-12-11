@@ -31,4 +31,4 @@ let returned = explicit_return 41
 
 describe (doubled True)
 describe (doubled False)
-println "Explicit return evaluated successfully."
+println "Explicit return: ${returned}."

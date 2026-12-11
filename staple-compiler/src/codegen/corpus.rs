@@ -853,7 +853,7 @@ debug_pair 5
             "staple-compiler/examples/language_tour.sta",
             "core",
         )),
-        "Staple language tour\nProducts, closures, nested patterns, and operators evaluated successfully.\nRadix and separator literals: 16711680, 5, 1000000.\n",
+        "Staple language tour\nProducts, closures, nested patterns, and operators evaluated successfully.\nResults: 2026, 42, 42, 7.\nRadix and separator literals: 16711680, 5, 1000000.\n",
     ),
     expect_stdout(
         must_run(file(
@@ -869,7 +869,7 @@ debug_pair 5
             "staple-compiler/examples/modules_and_imports.sta",
             "core",
         )),
-        "module imports\nNamespace, selected, renamed, and glob imports evaluated successfully.\n",
+        "module imports\nStart: 0, 0.\nFinish: 20, 22.\nNamespace, selected, renamed, and glob imports evaluated successfully.\n",
     ),
     expect_stdout(
         must_run(file(
@@ -885,7 +885,7 @@ debug_pair 5
             "staple-compiler/examples/sums_and_propagation.sta",
             "core",
         )),
-        "found\nnot found\nExplicit return evaluated successfully.\n",
+        "found\nnot found\nExplicit return: 42.\n",
     ),
     expect_stdout(
         must_run(file(
@@ -901,7 +901,7 @@ debug_pair 5
             "staple-compiler/examples/types_and_matching.sta",
             "core",
         )),
-        "Nominal patterns, generic constructors, and singleton matches evaluated successfully.\ndifferent\n",
+        "Results: 42, 1.\nNominal patterns, generic constructors, and singleton matches evaluated successfully.\ndifferent\n",
     ),
     // A two-module program: `main.sta` resolves `use game.*` against its own
     // directory.

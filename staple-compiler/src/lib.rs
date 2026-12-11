@@ -27,6 +27,7 @@ mod program;
 mod resolve;
 mod specialization;
 mod typecheck;
+mod warnings;
 
 #[cfg(test)]
 #[global_allocator]
@@ -46,3 +47,4 @@ pub use macro_expand::lower_quote::TemplateTable;
 pub use program::*;
 pub use resolve::*;
 pub use typecheck::*;
+pub use warnings::check_warnings;

@@ -160,7 +160,7 @@ companion String {
     /// Counts Unicode scalar values in O(n) time.
     pub def char_count = value: String => USize :: {
         let mut count: USize = 0
-        for c in (String.chars value) { count = count + 1 }
+        for _ in (String.chars value) { count = count + 1 }
         count
     }
 

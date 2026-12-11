@@ -29,6 +29,7 @@ struct Options {
     all_features: bool,
     no_default_features: bool,
     incremental: bool,
+    deny_warnings: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -138,6 +139,7 @@ fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> Result<Option
         all_features: false,
         no_default_features: false,
         incremental: true,
+        deny_warnings: false,
     };
 
     if mode == Mode::New {
@@ -218,6 +220,10 @@ fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> Result<Option
         }
         if argument == "--no-default-features" {
             options.no_default_features = true;
+            continue;
+        }
+        if argument == "--deny-warnings" {
+            options.deny_warnings = true;
             continue;
         }
         if argument == "--no-incremental" {
@@ -459,6 +465,9 @@ fn compiler_argv(package: &Package, options: &Options, output: Option<&Path>) ->
         // A library has no executable; building it fills the object cache.
         arguments.extend([OsString::from("--emit"), OsString::from("packages")]);
     }
+    if options.deny_warnings {
+        arguments.push("--deny-warnings".into());
+    }
     if !options.incremental {
         arguments.push("--no-incremental".into());
     }
@@ -551,6 +560,7 @@ fn command_usage(command: &str) -> String {
             "  --features <names>       enable package features\n",
             "  --all-features           enable every package feature\n",
             "  --no-default-features    disable default package features\n",
+            "  --deny-warnings          fail if there are warnings\n",
             "  --no-incremental         compile one whole-program module (or set STAPLE_INCREMENTAL=0)\n",
             "  -L <path>                add a linker search path\n",
             "  -l <name>                link a library",
@@ -561,7 +571,8 @@ fn command_usage(command: &str) -> String {
             "  --stdlib <path>          Staple standard-library root\n",
             "  --features <names>       enable package features\n",
             "  --all-features           enable every package feature\n",
-            "  --no-default-features    disable default package features",
+            "  --no-default-features    disable default package features\n",
+            "  --deny-warnings          fail if there are warnings",
         ),
         "new" => concat!(
             "usage: staple new <name>\n\n",
@@ -575,6 +586,7 @@ fn command_usage(command: &str) -> String {
             "  --features <names>       enable package features\n",
             "  --all-features           enable every package feature\n",
             "  --no-default-features    disable default package features\n",
+            "  --deny-warnings          fail if there are warnings\n",
             "  --no-incremental         compile one whole-program module (or set STAPLE_INCREMENTAL=0)\n",
             "  -L <path>                add a linker search path\n",
             "  -l <name>                link a library\n",

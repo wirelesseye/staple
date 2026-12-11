@@ -470,7 +470,7 @@ impl MacroExpander {
             Some(reason) => format!("constant `{}` is not computed: {reason}", binding.name),
             None => format!("constant `{}` is being compiled", binding.name),
         };
-        self.diagnostics.push(Diagnostic::new(at, message));
+        self.diagnostics.push(Diagnostic::information(at, message));
     }
 
     /// Whether every diagnostic since `reported` says a library is still

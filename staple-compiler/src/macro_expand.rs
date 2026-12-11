@@ -35,9 +35,9 @@ pub(crate) use matching::{DelimitedMetaContents, DelimiterKind, MetaType, format
 use parse::SyntaxIntrinsic;
 pub(crate) use parse::is_macro_runtime_intrinsic;
 use staple_syntax::{
-    Accessor, BinaryOperator, Binding, BindingKind, BlockExpression, Diagnostic, Expression, Item,
-    LogicalOperator, MacroDeclaration, ModifierArgument, ModifierInvocation, Pattern,
-    SelectedImport, Span, Syntax, SyntaxId, Type, UseDeclaration, UseKind, Visibility,
+    Accessor, BinaryOperator, Binding, BindingKind, BlockExpression, Diagnostic, DiagnosticCode,
+    Expression, Item, LogicalOperator, MacroDeclaration, ModifierArgument, ModifierInvocation,
+    Pattern, SelectedImport, Span, Syntax, SyntaxId, Type, UseDeclaration, UseKind, Visibility,
     VisibilityKind, VisibilitySyntax,
 };
 
@@ -61,6 +61,7 @@ enum MacroKind {
     Feature,
     NoPrelude,
     TrackCaller,
+    Allow,
     SizedOpaque,
     RecursiveConstructor,
     SyntaxNode,
@@ -527,6 +528,7 @@ impl MacroAnalysis {
             checked_binding_types: HashMap::new(),
             compile_time_items: HashSet::new(),
             caller_location_spans: HashMap::new(),
+            allowances: Allowances::default(),
             check: None,
             next_syntax_id,
         }
@@ -587,9 +589,44 @@ pub(crate) struct MacroAnalysis {
     /// Macro-generated references mapped to the span of the outermost macro
     /// invocation that produced them.
     pub caller_location_spans: HashMap<SyntaxId, Span>,
+    pub allowances: Allowances,
     /// What the compile-time code check needs, when it was asked for.
     pub check: Option<check_program::CheckSnapshot>,
     pub next_syntax_id: usize,
+}
+
+/// What the program's `@allow` modifiers say.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Allowances {
+    /// A warning, and the source and byte range it isn't reported in.
+    allowed: Vec<(DiagnosticCode, std::sync::Arc<str>, std::ops::Range<usize>)>,
+    /// Names that aren't warnings' names, where they are written.
+    pub unknown: Vec<(ModuleId, String, Span)>,
+}
+
+impl Allowances {
+    fn allow(&mut self, code: DiagnosticCode, span: &Span, whole_file: bool) {
+        if let Span::User {
+            source: Some(source),
+            range,
+            ..
+        } = span
+        {
+            let range = if whole_file {
+                0..usize::MAX
+            } else {
+                range.clone()
+            };
+            self.allowed.push((code, source.clone(), range));
+        }
+    }
+
+    /// Whether `code` is allowed at `offset` in `source`.
+    pub fn allows(&self, code: DiagnosticCode, source: &str, offset: usize) -> bool {
+        self.allowed.iter().any(|(allowed, allowed_source, range)| {
+            *allowed == code && allowed_source.as_ref() == source && range.contains(&offset)
+        })
+    }
 }
 
 /// The standard-library modules operator syntax resolves against, independent
@@ -1720,6 +1757,7 @@ struct MacroExpander {
     root_invocation_span: Option<Span>,
     /// See `MacroAnalysis::caller_location_spans`.
     caller_location_spans: HashMap<SyntaxId, Span>,
+    allowances: Allowances,
     /// File-backed module sources, keyed by the source name their spans carry.
     source_files: HashMap<Arc<str>, SourceFile>,
     /// Set when a compile-time `panic` call has just produced a
@@ -1968,6 +2006,13 @@ impl MacroExpander {
                                 .path
                                 .ends_with(std::path::Path::new("std/annotation.sta"))
                                 && declaration.modifier
+                                && declaration.name == "allow"
+                            {
+                                MacroKind::Allow
+                            } else if source_module
+                                .path
+                                .ends_with(std::path::Path::new("std/annotation.sta"))
+                                && declaration.modifier
                                 && declaration.name == "no_prelude"
                             {
                                 MacroKind::NoPrelude
@@ -2125,12 +2170,15 @@ impl MacroExpander {
                             );
                         }
                     }
-                    // `@doc` and `@track_caller` leave a binding's value
+                    // `@doc`, `@track_caller` and `@allow` leave a binding's value
                     // unchanged, so it stays usable at compile time.
                     Item::Modified(modified)
                         if modified.modifiers.iter().all(|modifier| {
                             modifier.namespace.is_none()
-                                && matches!(modifier.name.as_str(), "doc" | "track_caller")
+                                && matches!(
+                                    modifier.name.as_str(),
+                                    "doc" | "track_caller" | "allow"
+                                )
                         }) =>
                     {
                         if let Item::Binding(binding) = modified.item.as_ref()
@@ -2798,6 +2846,7 @@ impl MacroExpander {
             active_calls: Vec::new(),
             root_invocation_span: None,
             caller_location_spans: HashMap::new(),
+            allowances: Allowances::default(),
             source_files: source_files(program),
             syntax_module: syntax,
             float_companion_modules,
@@ -2871,6 +2920,7 @@ impl MacroExpander {
                 })
                 .unwrap_or_default(),
             caller_location_spans: self.caller_location_spans.clone(),
+            allowances: self.allowances.clone(),
             check: None,
             next_syntax_id: self.next_syntax_id,
         }
@@ -3221,6 +3271,7 @@ impl MacroExpander {
                 | MacroKind::Feature
                 | MacroKind::NoPrelude
                 | MacroKind::TrackCaller
+                | MacroKind::Allow
                 | MacroKind::SizedOpaque
                 | MacroKind::RecursiveConstructor
                 | MacroKind::SyntaxNode => {}
@@ -3697,6 +3748,7 @@ impl MacroExpander {
             return None;
         };
         modified.modifiers.remove(0);
+        let modified_span = modified.syntax.span.clone();
         let mut current = if modified.modifiers.is_empty() {
             *modified.item
         } else {
@@ -3853,6 +3905,27 @@ impl MacroExpander {
             };
             declaration.syntax_node = true;
             declaration.recursive_constructor = true;
+            return Some(ModifierChainResult::Item(current));
+        }
+        if matches!(definition.kind, MacroKind::Allow) {
+            let Some(codes) = invocation
+                .argument
+                .as_ref()
+                .and_then(|argument| allowed_codes(argument.expression.as_ref()?))
+            else {
+                self.diagnostics.push(Diagnostic::new(
+                    invocation.syntax.span,
+                    "`@allow` requires the names of warnings, such as `@allow(unused_variables)`",
+                ));
+                return None;
+            };
+            let whole_file = matches!(&current, Item::Submodule(module) if module.name.is_empty());
+            for (name, span) in codes {
+                match DiagnosticCode::from_name(&name) {
+                    Some(code) => self.allowances.allow(code, &modified_span, whole_file),
+                    None => self.allowances.unknown.push((module, name, span)),
+                }
+            }
             return Some(ModifierChainResult::Item(current));
         }
         if matches!(definition.kind, MacroKind::TrackCaller) {
@@ -5399,6 +5472,7 @@ impl MacroExpander {
             | MacroKind::Feature
             | MacroKind::NoPrelude
             | MacroKind::TrackCaller
+            | MacroKind::Allow
             | MacroKind::SizedOpaque
             | MacroKind::RecursiveConstructor
             | MacroKind::SyntaxNode => {
@@ -6688,6 +6762,20 @@ fn parse_parameter_syntax(
         MatchedValue::Syntax(SyntaxValue::Parameters { syntax }),
         consumed,
     ))
+}
+
+/// The warnings an `@allow` names, each with where it names it.
+fn allowed_codes(expression: &Expression) -> Option<Vec<(String, Span)>> {
+    match expression {
+        Expression::Name(name) => Some(vec![(name.name.clone(), name.syntax.span.clone())]),
+        Expression::Product(product) if !product.elements.is_empty() => product
+            .elements
+            .iter()
+            .map(|element| allowed_codes(&element.value))
+            .collect::<Option<Vec<_>>>()
+            .map(|codes| codes.into_iter().flatten().collect()),
+        _ => None,
+    }
 }
 
 fn modifier_target_supported(item: &Item) -> bool {

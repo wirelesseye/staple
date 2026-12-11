@@ -24,4 +24,5 @@ let operator_results = (1 + 2 * 3, 1 < 2, 0 .. 3)
 
 println details.0
 println "Products, closures, nested patterns, and operators evaluated successfully."
+println "Results: ${product_year}, ${closure_result}, ${nested_result}, ${operator_results.0}."
 println "Radix and separator literals: ${color}, ${flags}, ${budget}."

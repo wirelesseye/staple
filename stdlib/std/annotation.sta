@@ -22,6 +22,17 @@ pub macro @doc: (Parenthesized<Expr>; Item) -> Item
 /// ```
 pub macro @feature: (Parenthesized<Expr>; Item) -> Item
 
+/// Silences the named warnings in an item, or in a whole file when written on
+/// its module declaration.
+///
+/// # Example
+///
+/// ```staple
+/// @allow(unused_variables)
+/// def experiment = () => { ... }
+/// ```
+pub macro @allow: (Parenthesized<Expr>; Item) -> Item
+
 /// Disables the implicit standard prelude for the current module.
 ///
 /// # Example

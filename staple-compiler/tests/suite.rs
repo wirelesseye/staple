@@ -49,3 +49,4 @@ mod sum_equality;
 mod track_caller;
 mod type_alias;
 mod unique_gc;
+mod warnings;

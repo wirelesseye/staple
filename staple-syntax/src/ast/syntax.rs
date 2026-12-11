@@ -347,6 +347,37 @@ impl Syntax {
         ));
     }
 
+    /// Where the source spells the first identifier `name` in this node: the
+    /// source's name and the identifier's byte range.
+    pub fn name_position(&self, name: &str) -> Option<(Arc<str>, Range<usize>)> {
+        let token = self
+            .tokens()
+            .iter()
+            .find(|token| token.kind == TokenKind::Identifier && token.text == name);
+        if let Some(Span::User {
+            source: Some(source),
+            range,
+            ..
+        }) = token
+            .and_then(SyntaxToken::origin)
+            .or_else(|| self.identifier_origin(name, false))
+        {
+            return Some((source.clone(), range.clone()));
+        }
+        let Span::User {
+            source: Some(source),
+            range: node,
+            ..
+        } = &self.span
+        else {
+            return None;
+        };
+        token
+            .map(|token| token.span.clone())
+            .filter(|range| range.start >= node.start && range.end <= node.end)
+            .map(|range| (source.clone(), range))
+    }
+
     pub fn identifier_origin(&self, name: &str, last: bool) -> Option<&Span> {
         let mut origins = self
             .identifier_origins

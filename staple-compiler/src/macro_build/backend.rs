@@ -101,7 +101,7 @@ struct RecordedFailure {
 /// constant when `constant` holds.
 fn pending_diagnostic(name: &str, constant: bool) -> Diagnostic {
     let kind = if constant { "constant" } else { "macro" };
-    Diagnostic::new(Span::Compiler, format!("{kind} `{name}` is being compiled"))
+    Diagnostic::information(Span::Compiler, format!("{kind} `{name}` is being compiled"))
 }
 
 /// The diagnostic at a call of a macro, or at a `const`, when no library can
@@ -111,7 +111,7 @@ fn unavailable_diagnostic(name: &str, constant: bool, reason: &str) -> Diagnosti
         true => format!("constant `{name}` is not computed: {reason}"),
         false => format!("macro `{name}` is not expanded: {reason}"),
     };
-    Diagnostic::new(Span::Compiler, message)
+    Diagnostic::information(Span::Compiler, message)
 }
 
 /// Whether `diagnostic` says a macro's or a constant's library is still being

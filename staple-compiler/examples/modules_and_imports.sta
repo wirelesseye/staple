@@ -12,4 +12,6 @@ let start_coordinates = (geometry.x start, geometry.y start)
 let finish_coordinates = (geometry.x finish, geometry.y finish)
 
 println title
+println "Start: ${start_coordinates.0}, ${start_coordinates.1}."
+println "Finish: ${finish_coordinates.0}, ${finish_coordinates.1}."
 println "Namespace, selected, renamed, and glob imports evaluated successfully."
