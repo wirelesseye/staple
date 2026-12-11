@@ -172,9 +172,22 @@ pub struct Program {
     import_errors: Vec<LoadDiagnostic>,
     /// Files loaded from in-memory text instead of from disk, with that text.
     edited_sources: Vec<(PathBuf, String)>,
+    /// The macro call each expanded expression replaced, by the expression's
+    /// identity.
+    expanded_calls: HashMap<SyntaxId, Syntax>,
 }
 
 impl Program {
+    /// The macro call that `expression` replaced, if it is what one expanded
+    /// to. The code around `expression` still has the call in its tokens.
+    pub(crate) fn expanded_call(&self, expression: SyntaxId) -> Option<&Syntax> {
+        self.expanded_calls.get(&expression)
+    }
+
+    pub(crate) fn set_expanded_calls(&mut self, calls: HashMap<SyntaxId, Syntax>) {
+        self.expanded_calls = calls;
+    }
+
     /// Files loaded from in-memory text instead of from disk, with that text.
     /// A cache keyed by files on disk has to hash these in their place.
     pub fn edited_sources(&self) -> &[(PathBuf, String)] {
@@ -236,6 +249,7 @@ impl Program {
             next_syntax_id,
             import_errors: Vec::new(),
             edited_sources: Vec::new(),
+            expanded_calls: HashMap::new(),
         };
         program.collect_single_submodules(ModuleId(0));
         program.resolve_single_inline_imports();
@@ -2501,6 +2515,7 @@ impl ProgramLoader {
             next_syntax_id: self.next_syntax_id,
             import_errors: self.import_errors.unwrap_or_default(),
             edited_sources: self.edited_sources,
+            expanded_calls: HashMap::new(),
         };
         let mut next_syntax_id = program.next_syntax_id;
         program.group_companions(&mut next_syntax_id);

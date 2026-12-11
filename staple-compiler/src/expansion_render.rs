@@ -17,6 +17,10 @@
 //!     token span of every changed child replaced by that child's rendered
 //!     text, recursively.
 //!
+//! An expansion made only of the caller's own code is not marked as generated,
+//! so the expander also records the call each expansion replaced
+//! ([`Program::expanded_call`]).
+//!
 //! Generated ([`Syntax::is_generated`]) nodes are emitted from their expanded
 //! fields, including declaration types and patterns. Inline modules are read
 //! from the expanded flattened module table rather than their parsed snapshot.
@@ -24,8 +28,9 @@
 
 use crate::Program;
 use staple_syntax::{
-    Accessor, BlockExpression, Expression, Item, LogicalOperator, ParseError, Pattern, Submodule,
-    Syntax, SyntaxToken, TokenKind, Visibility, format_token_stream, lex, parse,
+    Accessor, BlockExpression, Expression, Item, LogicalOperator, ParseError, Pattern,
+    StringInterpolationFormat, StringTemplatePart, Submodule, Syntax, SyntaxToken, TokenKind,
+    Visibility, format_token_stream, lex, parse,
 };
 
 /// Renders the entry module of `program` (already macro-expanded) as source.
@@ -103,7 +108,7 @@ fn submodule_header(submodule: &Submodule) -> String {
 // --- items --------------------------------------------------------------------
 
 fn render_item(program: &Program, item: &Item) -> String {
-    if !item_has_generated(item) {
+    if !item_has_generated(program, item) {
         return item.syntax().text().trim().to_owned();
     }
     match item {
@@ -182,7 +187,7 @@ fn render_binding(program: &Program, binding: &staple_syntax::Binding) -> String
             out.push_str("signal ");
         }
     }
-    out.push_str(&binding.name);
+    out.push_str(shown_name(&binding.name));
     if let Some(annotation) = &binding.annotation {
         out.push_str(": ");
         out.push_str(&annotation.to_string());
@@ -338,7 +343,7 @@ fn render_pattern(pattern: &Pattern) -> String {
             if binding.moved {
                 out.push_str("move ");
             }
-            out.push_str(&binding.name);
+            out.push_str(shown_name(&binding.name));
             if !matches!(binding.ty, staple_syntax::Type::Inferred(_)) {
                 out.push_str(": ");
                 out.push_str(&binding.ty.to_string());
@@ -427,10 +432,15 @@ fn render_expr(program: &Program, expression: &Expression) -> String {
     if let Expression::Byte(value) = expression {
         return value.literal.clone();
     }
-    if !expr_has_generated(expression) {
+    if let Expression::CString(value) = expression {
+        return format!("c_string {}", value.literal);
+    }
+    if !expr_is_rewritten(program, expression) {
         return expression.syntax().text().trim().to_owned();
     }
     match expression {
+        Expression::Name(name) => shown_name(&name.name).to_owned(),
+        Expression::StringTemplate(template) => render_string_template(program, template),
         Expression::Block(block) => render_block(program, block),
         Expression::Match(match_) => {
             let mut out = format!("match {} {{\n", render_expr(program, &match_.subject));
@@ -515,6 +525,12 @@ fn render_expr(program: &Program, expression: &Expression) -> String {
                     text.push_str(&format!(" ({})", render_expr(program, argument)));
                 }
                 text
+            } else if has_excess_argument(program, call) {
+                format!(
+                    "{} {}",
+                    render_operand(program, &call.callee),
+                    render_expr(program, &call.argument)
+                )
             } else {
                 splice(program, &call.syntax, &[&call.callee, &call.argument])
             }
@@ -525,32 +541,25 @@ fn render_expr(program: &Program, expression: &Expression) -> String {
             // source doesn't show.
             let looser = matches!(
                 unary.operand.as_ref(),
-                Expression::Call(_)
-                    | Expression::Await(_)
-                    | Expression::Binary(_)
-                    | Expression::Logical(_)
-                    | Expression::Conversion(_)
-                    | Expression::Pipe(_)
-                    | Expression::Function(_)
-                    | Expression::TypeAscription(_)
-            );
+                Expression::Call(_) | Expression::Await(_)
+            ) || is_operator_expression(&unary.operand);
             if looser {
                 format!("{}({operand})", unary.operator.text())
             } else {
                 format!("{}{operand}", unary.operator.text())
             }
         }
-        Expression::Try(try_) => format!("{} ?", render_expr(program, &try_.operand)),
+        Expression::Try(try_) => format!("{} ?", render_operand(program, &try_.operand)),
         Expression::Conversion(conversion) => format!(
             "{} as {}",
-            render_expr(program, &conversion.value),
+            render_operand(program, &conversion.value),
             conversion.ty
         ),
         Expression::Binary(binary) => format!(
             "{} {} {}",
-            render_expr(program, &binary.left),
+            render_operand(program, &binary.left),
             binary.operator.text(),
-            render_expr(program, &binary.right),
+            render_operand(program, &binary.right),
         ),
         Expression::Pipe(pipe) => format!(
             "({}) |> {}",
@@ -563,25 +572,25 @@ fn render_expr(program: &Program, expression: &Expression) -> String {
             }
             format!(
                 "{}{}",
-                render_expr(program, &access.value),
+                render_operand(program, &access.value),
                 accessor_suffix(&access.accessor),
             )
         }
         Expression::Index(index) => {
             format!(
                 "{}[{}]",
-                render_expr(program, &index.value),
+                render_operand(program, &index.value),
                 render_expr(program, &index.index)
             )
         }
         Expression::Logical(logical) => format!(
             "{} {} {}",
-            render_expr(program, &logical.left),
+            render_operand(program, &logical.left),
             match logical.operator {
                 LogicalOperator::And => "&&",
                 LogicalOperator::Or => "||",
             },
-            render_expr(program, &logical.right),
+            render_operand(program, &logical.right),
         ),
         Expression::TypeApplication(application) => format!(
             "{}.<{}>",
@@ -604,8 +613,72 @@ fn render_expr(program: &Program, expression: &Expression) -> String {
     }
 }
 
+/// The name to print for `name`, which hygiene may have renamed.
+///
+/// A renamed capitalized name prints as it was written. Hygiene renames
+/// `True` in a pattern as if it were a variable, and name resolution then
+/// finds the type it means by the original name.
+fn shown_name(name: &str) -> &str {
+    match name.split_once("__macro_") {
+        Some((original, _)) if original.starts_with(char::is_uppercase) => original,
+        _ => name,
+    }
+}
+
+/// Renders a string's interpolations. One whose code holds a string, which an
+/// interpolation can't, leaves the whole string as written.
+fn render_string_template(
+    program: &Program,
+    template: &staple_syntax::StringTemplateExpression,
+) -> String {
+    let mut out = String::from("\"");
+    for part in &template.parts {
+        match part {
+            StringTemplatePart::Literal(text) => out.push_str(text),
+            StringTemplatePart::Interpolation(interpolation) => {
+                let text = render_expr(program, &interpolation.expression);
+                if text.contains(['"', '\n']) {
+                    return template.syntax.text().trim().to_owned();
+                }
+                let format = match interpolation.format {
+                    StringInterpolationFormat::Display => "",
+                    StringInterpolationFormat::Debug => ":?",
+                };
+                out.push_str(&format!("${{{text}{format}}}"));
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Renders an operand, in parentheses if it is an expansion whose operators
+/// would otherwise mix with those around it.
+fn render_operand(program: &Program, operand: &Expression) -> String {
+    let text = render_expr(program, operand);
+    if program.expanded_call(operand.syntax().id).is_some() && is_operator_expression(operand) {
+        format!("({text})")
+    } else {
+        text
+    }
+}
+
+/// Whether `expression` is an operator or a function, which the code around it
+/// could take apart.
+fn is_operator_expression(expression: &Expression) -> bool {
+    matches!(
+        expression,
+        Expression::Binary(_)
+            | Expression::Logical(_)
+            | Expression::Conversion(_)
+            | Expression::Pipe(_)
+            | Expression::Function(_)
+            | Expression::TypeAscription(_)
+    )
+}
+
 fn render_block(program: &Program, block: &BlockExpression) -> String {
-    if !block_has_generated(block) {
+    if !block_has_generated(program, block) {
         return block.syntax.text().trim().to_owned();
     }
     let mut inner = String::new();
@@ -689,8 +762,12 @@ fn splice(program: &Program, base: &Syntax, children: &[&Expression]) -> String 
     let anchors = children
         .iter()
         .map(|&child| {
-            if base.shares_token_stream(child.syntax()) {
-                let child_range = child.syntax().token_range();
+            // An expansion stands where the call it replaced was written.
+            let syntax = program
+                .expanded_call(child.syntax().id)
+                .unwrap_or_else(|| child.syntax());
+            if base.shares_token_stream(syntax) {
+                let child_range = syntax.token_range();
                 (child_range.start, child_range.end, child, true)
             } else {
                 (usize::MAX, usize::MAX, child, false)
@@ -703,7 +780,7 @@ fn splice(program: &Program, base: &Syntax, children: &[&Expression]) -> String 
     for (index, &(start, end, child, anchored)) in anchors.iter().enumerate() {
         if anchored {
             out.push_str(&token_text(stream, cursor, start.max(cursor)));
-            if expr_has_generated(child) {
+            if expr_has_generated(program, child) {
                 append_child(&mut out, &render_expr(program, child));
             } else {
                 append_child(&mut out, &token_text(stream, start, end));
@@ -751,86 +828,136 @@ fn token_text(stream: &[SyntaxToken], start: usize, end: usize) -> String {
 
 // --- "contains a macro-generated node" queries ----------------------------
 
-fn item_has_generated(item: &Item) -> bool {
+fn item_has_generated(program: &Program, item: &Item) -> bool {
     if item.syntax().is_generated() {
         return true;
     }
     match item {
-        Item::Binding(binding) => binding.value.as_ref().is_some_and(expr_has_generated),
-        Item::PatternBinding(binding) => expr_has_generated(&binding.value),
+        Item::Binding(binding) => binding
+            .value
+            .as_ref()
+            .is_some_and(|value| expr_has_generated(program, value)),
+        Item::PatternBinding(binding) => expr_has_generated(program, &binding.value),
         Item::Assignment(assignment) => {
-            expr_has_generated(&assignment.target) || expr_has_generated(&assignment.value)
+            expr_has_generated(program, &assignment.target)
+                || expr_has_generated(program, &assignment.value)
         }
-        Item::Return(item) => expr_has_generated(&item.value),
-        Item::Break(item) => item.value.as_ref().is_some_and(expr_has_generated),
-        Item::Expression(expression) => expr_has_generated(expression),
+        Item::Return(item) => expr_has_generated(program, &item.value),
+        Item::Break(item) => item
+            .value
+            .as_ref()
+            .is_some_and(|value| expr_has_generated(program, value)),
+        Item::Expression(expression) => expr_has_generated(program, expression),
         Item::TraitImplementation(implementation) => implementation
             .members
             .iter()
-            .any(|member| expr_has_generated(&member.value)),
-        Item::TraitDeclaration(declaration) => declaration
-            .members
+            .any(|member| expr_has_generated(program, &member.value)),
+        Item::TraitDeclaration(declaration) => declaration.members.iter().any(|member| {
+            member
+                .default
+                .as_ref()
+                .is_some_and(|value| expr_has_generated(program, value))
+        }),
+        Item::Submodule(submodule) => submodule
+            .module
+            .items
             .iter()
-            .any(|member| member.default.as_ref().is_some_and(expr_has_generated)),
-        Item::Submodule(submodule) => submodule.module.items.iter().any(item_has_generated),
-        Item::Modified(modified) => item_has_generated(&modified.item),
-        Item::VisibilitySplice(splice) => item_has_generated(&splice.item),
+            .any(|item| item_has_generated(program, item)),
+        Item::Modified(modified) => item_has_generated(program, &modified.item),
+        Item::VisibilitySplice(splice) => item_has_generated(program, &splice.item),
         _ => false,
     }
 }
 
-fn block_has_generated(block: &BlockExpression) -> bool {
-    block.syntax.is_generated() || block.items.iter().any(item_has_generated)
+fn block_has_generated(program: &Program, block: &BlockExpression) -> bool {
+    block.syntax.is_generated()
+        || block
+            .items
+            .iter()
+            .any(|item| item_has_generated(program, item))
 }
 
-fn expr_has_generated(expression: &Expression) -> bool {
+/// Whether the code around `expression` has tokens that no longer show it,
+/// because it is what a macro call expanded to or contains something that is.
+fn expr_has_generated(program: &Program, expression: &Expression) -> bool {
+    program.expanded_call(expression.syntax().id).is_some()
+        || expr_is_rewritten(program, expression)
+}
+
+/// Whether `expression`'s own tokens are stale, because it is generated or
+/// something inside it was expanded.
+fn expr_is_rewritten(program: &Program, expression: &Expression) -> bool {
     if expression.syntax().is_generated() {
         return true;
     }
     match expression {
-        Expression::Function(function) => expr_has_generated(&function.body),
-        Expression::TypeApplication(application) => expr_has_generated(&application.value),
-        Expression::TypeAscription(ascription) => expr_has_generated(&ascription.value),
+        Expression::Name(name) => {
+            let shown = shown_name(&name.name);
+            shown.contains("__macro_") && name.syntax.text().trim() != shown
+        }
+        Expression::StringTemplate(template) => template.parts.iter().any(|part| match part {
+            StringTemplatePart::Literal(_) => false,
+            StringTemplatePart::Interpolation(interpolation) => {
+                expr_has_generated(program, &interpolation.expression)
+            }
+        }),
+        Expression::Function(function) => expr_has_generated(program, &function.body),
+        Expression::TypeApplication(application) => expr_has_generated(program, &application.value),
+        Expression::TypeAscription(ascription) => expr_has_generated(program, &ascription.value),
         Expression::Match(match_) => {
-            expr_has_generated(&match_.subject)
-                || match_
-                    .arms
-                    .iter()
-                    .any(|arm| expr_has_generated(&arm.body) || pattern_is_generated(&arm.pattern))
+            expr_has_generated(program, &match_.subject)
+                || match_.arms.iter().any(|arm| {
+                    expr_has_generated(program, &arm.body) || pattern_is_generated(&arm.pattern)
+                })
         }
-        Expression::Loop(loop_) => block_has_generated(&loop_.body),
-        Expression::Coro(coro) => block_has_generated(&coro.body),
-        Expression::Await(await_) => expr_has_generated(&await_.operand),
+        Expression::Loop(loop_) => block_has_generated(program, &loop_.body),
+        Expression::Coro(coro) => block_has_generated(program, &coro.body),
+        Expression::Await(await_) => expr_has_generated(program, &await_.operand),
         Expression::With(with) => {
-            expr_has_generated(&with.value) || block_has_generated(&with.body)
+            expr_has_generated(program, &with.value) || block_has_generated(program, &with.body)
         }
-        Expression::Block(block) => block_has_generated(block),
+        Expression::Block(block) => block_has_generated(program, block),
         Expression::Product(product) => product
             .elements
             .iter()
-            .any(|element| expr_has_generated(&element.value)),
-        Expression::RepeatedProduct(repeated) => expr_has_generated(&repeated.value),
+            .any(|element| expr_has_generated(program, &element.value)),
+        Expression::RepeatedProduct(repeated) => expr_has_generated(program, &repeated.value),
         Expression::Call(call) => {
-            expr_has_generated(&call.callee) || expr_has_generated(&call.argument)
+            has_excess_argument(program, call)
+                || expr_has_generated(program, &call.callee)
+                || expr_has_generated(program, &call.argument)
         }
-        Expression::Access(access) => expr_has_generated(&access.value),
+        Expression::Access(access) => expr_has_generated(program, &access.value),
         Expression::Index(index) => {
-            expr_has_generated(&index.value) || expr_has_generated(&index.index)
+            expr_has_generated(program, &index.value) || expr_has_generated(program, &index.index)
         }
         Expression::Binary(binary) => {
-            expr_has_generated(&binary.left) || expr_has_generated(&binary.right)
+            expr_has_generated(program, &binary.left) || expr_has_generated(program, &binary.right)
         }
         Expression::Pipe(pipe) => {
-            expr_has_generated(&pipe.receiver) || expr_has_generated(&pipe.stage)
+            expr_has_generated(program, &pipe.receiver) || expr_has_generated(program, &pipe.stage)
         }
-        Expression::Unary(unary) => expr_has_generated(&unary.operand),
-        Expression::Try(try_) => expr_has_generated(&try_.operand),
-        Expression::Conversion(conversion) => expr_has_generated(&conversion.value),
+        Expression::Unary(unary) => expr_has_generated(program, &unary.operand),
+        Expression::Try(try_) => expr_has_generated(program, &try_.operand),
+        Expression::Conversion(conversion) => expr_has_generated(program, &conversion.value),
         Expression::Logical(logical) => {
-            expr_has_generated(&logical.left) || expr_has_generated(&logical.right)
+            expr_has_generated(program, &logical.left)
+                || expr_has_generated(program, &logical.right)
         }
         _ => false,
     }
+}
+
+/// Whether `call` applies what a macro call expanded to, to an argument left
+/// after the macro's own. Its syntax is the expansion's, without the argument.
+fn has_excess_argument(program: &Program, call: &staple_syntax::CallExpression) -> bool {
+    let argument = program
+        .expanded_call(call.argument.syntax().id)
+        .unwrap_or_else(|| call.argument.syntax());
+    let range = call.syntax.token_range();
+    !call.syntax.is_generated()
+        && !range.is_empty()
+        && (!call.syntax.shares_token_stream(argument) || argument.token_range().start >= range.end)
 }
 
 fn pattern_is_generated(pattern: &Pattern) -> bool {

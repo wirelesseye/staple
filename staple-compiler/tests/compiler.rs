@@ -21419,6 +21419,130 @@ fn template_macros_expand_like_macros_that_evaluate_first() {
     assert_eq!(call(&template), call(&evaluated));
 }
 
+/// What the calls in `calls` expand to, given macros that aren't templates.
+/// `same` returns its argument as it is, and `sum` returns only code from
+/// its arguments, joined by `+`.
+fn expanded_calls(calls: &str) -> String {
+    let text = expanded_text(&format!(
+        "{}{calls}",
+        concat!(
+            "use std.syntax.(Expr, parse_quote)\n",
+            "macro same: Expr -> Expr = body => {\n",
+            "    let _ = Clone.clone body\n",
+            "    parse_quote { $body }\n",
+            "}\n",
+            "macro sum: (Expr; Expr) -> Expr = (left; right) => {\n",
+            "    let _ = Clone.clone left\n",
+            "    parse_quote { $left + $right }\n",
+            "}\n",
+            "def start = ()\n",
+        )
+    ));
+    let (_, calls) = text.split_once("def start = ()").unwrap();
+    calls.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn rendering_shows_expansions_that_only_hold_the_callers_code() {
+    assert_eq!(
+        expanded_calls("let a = same 30\nlet b = same (same 5)\nlet c = sum 1 2\n"),
+        "let a = 30 let b = (5) let c = 1 + 2"
+    );
+}
+
+#[test]
+fn rendering_shows_the_callers_code_inside_other_expressions() {
+    assert_eq!(
+        expanded_calls(concat!(
+            "let a = 2 * same 30\n",
+            "let b = (same 1, 2 + same 3 + 4)\n",
+            "def f = x => {\n",
+            "    let y = same x\n",
+            "    g (same y) (same 6)\n",
+            "}\n",
+        )),
+        "let a = 2 * 30 let b = (1, 2 + 3 + 4) def f = x => { let y = x g (y) (6) }"
+    );
+}
+
+#[test]
+fn rendering_groups_an_operand_that_expands_to_an_operator() {
+    assert_eq!(
+        expanded_calls("let a = 3 * sum 1 2\n"),
+        "let a = 3 * (1 + 2)"
+    );
+}
+
+#[test]
+fn rendering_keeps_the_arguments_left_after_an_expansion() {
+    assert_eq!(
+        expanded_calls("same f 1\nlet a = same f 1 2\n"),
+        "f 1 let a = f 1 2"
+    );
+}
+
+#[test]
+fn rendering_uses_a_renamed_binding_by_its_new_name() {
+    let source = concat!(
+        "use std.syntax.(Expr, quote, parse_quote)\n",
+        "macro add_one: Expr -> Expr = value => parse_quote { { let tmp = 1\n tmp + $value } }\n",
+        "macro show = value: Expr => quote { { let tmp = $value\n \"${tmp:?}\" } }\n",
+        "def start = ()\n",
+        "let tmp = 10\n",
+        "let a = add_one tmp\n",
+        "let b = show 5\n",
+    );
+    let text = expanded_text(source);
+    let (_, calls) = text.split_once("def start = ()").unwrap();
+    let calls = calls.split_whitespace().collect::<Vec<_>>().join(" ");
+    let renamed = |after: &str| {
+        let (_, rest) = calls.split_once(after).unwrap();
+        rest.split_whitespace().next().unwrap().to_owned()
+    };
+    let (a, b) = (renamed("let a = { let "), renamed("let b = { let "));
+    assert!(
+        a.starts_with("tmp__macro_") && b.starts_with("tmp__macro_"),
+        "{calls}"
+    );
+    assert_eq!(
+        calls,
+        format!(
+            "let tmp = 10 let a = {{ let {a} = 1 {a} + tmp }} \
+             let b = {{ let {b} = 5 \"${{{b}:?}}\" }}"
+        )
+    );
+}
+
+#[test]
+fn rendering_keeps_a_pattern_that_names_a_type() {
+    let text = expanded_text(concat!(
+        "use std.syntax.(Expr, quote)\n",
+        "macro choose = condition: Expr => quote { match $condition { True => 1, False => 2 } }\n",
+        "let a = choose ready\n",
+    ));
+    let (_, call) = text.split_once("let a = ").unwrap();
+    assert!(
+        call.contains("True => 1") && call.contains("False => 2"),
+        "{text}"
+    );
+}
+
+#[test]
+fn rendering_keeps_c_strings() {
+    let text = expanded_text("use std.cinterop.c_string\nlet a = c_string \"x\"\n");
+    assert!(text.contains("let a = c_string \"x\""), "{text}");
+}
+
+#[test]
+fn rendering_expands_interpolations() {
+    let text = expanded_text(concat!(
+        "use std.syntax.(Expr, quote)\n",
+        "macro same = value: Expr => quote { $value }\n",
+        "let a = \"x ${same 1} $y\"\n",
+    ));
+    assert!(text.contains("\"x ${1} ${y}\""), "{text}");
+}
+
 #[test]
 fn template_macros_keep_hygiene() {
     // A binding the template introduces must not capture the caller's name.

@@ -1647,6 +1647,7 @@ fn expand_program_with_backend(
             }
         }
     }
+    program.set_expanded_calls(std::mem::take(&mut expander.expanded_calls));
     let mut analysis = expander.analysis();
     analysis.check = check;
     if run_check && expander.diagnostics.is_empty() && analysis.check.is_some() {
@@ -1701,6 +1702,8 @@ struct MacroExpander {
     modifier_frames: Vec<(MacroKey, Vec<PendingModifier>)>,
     emitted_items: Option<Vec<Item>>,
     invocations: HashMap<SyntaxId, ResolvedMacro>,
+    /// See [`Program::expanded_call`].
+    expanded_calls: HashMap<SyntaxId, Syntax>,
     module_packages: Vec<Option<staple_project::PackageId>>,
     active_features: staple_project::ActiveFeatures,
     declared_features: HashMap<staple_project::PackageId, HashSet<String>>,
@@ -2770,6 +2773,7 @@ impl MacroExpander {
             modifier_frames: Vec::new(),
             emitted_items: None,
             invocations: HashMap::new(),
+            expanded_calls: HashMap::new(),
             module_packages: program
                 .modules()
                 .iter()
@@ -4831,6 +4835,10 @@ impl MacroExpander {
                 });
             }
             let result = self.expand_expression(module, result, depth + 1);
+            // When the result is a macro call too, this replaces what that
+            // call recorded: the surrounding code has the outer call.
+            self.expanded_calls
+                .insert(result.syntax().id, expression.syntax().clone());
             self.expansion_stack.pop();
             self.active_calls.pop();
             return result;
