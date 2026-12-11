@@ -32,6 +32,7 @@ mod iterator_operations;
 mod large_arrays;
 mod lift;
 mod lowered_emitter;
+mod macro_hygiene;
 mod match_patterns;
 mod modules;
 mod number_literals;

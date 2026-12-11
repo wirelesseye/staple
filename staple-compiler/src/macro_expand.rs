@@ -30,7 +30,6 @@ use syntax_ops::{
 use crate::program::source_location_at;
 use crate::{FloatType, IntegerType, ModuleId, Program, ResolvedMacro};
 use closure::{ClosureIndex, Lookup, MacroClosure};
-use hygiene::*;
 use matching::*;
 pub(crate) use matching::{DelimitedMetaContents, DelimiterKind, MetaType, format_meta_type};
 use parse::SyntaxIntrinsic;
@@ -1687,10 +1686,8 @@ struct MacroExpander {
     diagnostics: Vec<Diagnostic>,
     next_syntax_id: usize,
     next_annotation_id: usize,
-    /// While set, freshening takes each node's hygiene from its first
-    /// token instead of the module and mark it is given; see
-    /// [`staple_syntax::SyntaxToken::hygiene`].
-    token_hygiene: bool,
+    /// The streams the hygiene pass in progress rewrote.
+    renamed_streams: hygiene::RenamedStreams,
     /// While set, freshening gives a node that came from no source file this
     /// span: a constant's value, written back as text, is reported at the
     /// `const`.
@@ -2766,7 +2763,7 @@ impl MacroExpander {
             diagnostics: Vec::new(),
             next_syntax_id,
             next_annotation_id: 0,
-            token_hygiene: false,
+            renamed_streams: HashMap::new(),
             anchor_span: None,
             next_mark: 1,
             expansion_stack: Vec::new(),
@@ -3928,7 +3925,6 @@ impl MacroExpander {
         self.modifier_frames.push((key.clone(), pending));
         let diagnostic_start = self.diagnostics.len();
         let result = self.invoke_modifier(
-            module,
             &definition,
             argument,
             current,
@@ -4125,7 +4121,6 @@ impl MacroExpander {
 
     fn invoke_modifier(
         &mut self,
-        module: ModuleId,
         definition: &MacroDefinition,
         argument: Option<MatchedModifierArgument>,
         item: Item,
@@ -4148,6 +4143,7 @@ impl MacroExpander {
         self.record_modifier_call(definition, trees.clone(), &call_span);
         self.invocation_spans.push(call_span.clone());
         self.running_macros.push(definition.declaration.syntax.id);
+        let first_mark = self.next_mark;
         let compiled = if definition.is_template {
             None
         } else {
@@ -4157,9 +4153,9 @@ impl MacroExpander {
         };
         let result = match compiled {
             Some(value) => value.and_then(|value| {
-                self.modifier_items(module, definition, MatchedValue::Syntax(value))
+                self.modifier_items(first_mark, definition, MatchedValue::Syntax(value))
             }),
-            None => self.invoke_modifier_inner(module, definition, trees, item, call_span),
+            None => self.invoke_modifier_inner(first_mark, definition, trees, item, call_span),
         };
         self.running_macros.pop();
         self.invocation_spans.pop();
@@ -4180,7 +4176,7 @@ impl MacroExpander {
 
     fn invoke_modifier_inner(
         &mut self,
-        module: ModuleId,
+        first_mark: u64,
         definition: &MacroDefinition,
         trees: Option<Vec<ArgTree>>,
         item: Item,
@@ -4194,7 +4190,9 @@ impl MacroExpander {
             None
         };
         match instantiated {
-            Some(value) => self.modifier_items(module, definition, MatchedValue::Syntax(value?)),
+            Some(value) => {
+                self.modifier_items(first_mark, definition, MatchedValue::Syntax(value?))
+            }
             None => {
                 self.report_uncompiled_call(definition, &call_span);
                 None
@@ -4206,7 +4204,7 @@ impl MacroExpander {
     /// modified.
     pub(super) fn modifier_items(
         &mut self,
-        module: ModuleId,
+        first_mark: u64,
         definition: &MacroDefinition,
         value: MatchedValue,
     ) -> Option<Vec<Item>> {
@@ -4223,7 +4221,7 @@ impl MacroExpander {
                     .collect::<Option<Vec<_>>>()
             }
             MatchedValue::Syntax(SyntaxValue::Raw(raw)) => {
-                let mut items = match staple_syntax::parse_item_list_fragment(
+                let items = match staple_syntax::parse_item_list_fragment(
                     &raw,
                     &mut self.next_syntax_id,
                 ) {
@@ -4236,12 +4234,11 @@ impl MacroExpander {
                         return None;
                     }
                 };
-                let mark = self.next_mark;
-                self.next_mark += 1;
-                for generated in &mut items {
-                    alpha_rename_item(generated, &Marks::All(mark));
-                    freshen_item(self, generated, module, mark);
-                }
+                let mut value = SyntaxValue::Items(items);
+                self.settle_hygiene(&mut value, first_mark);
+                let SyntaxValue::Items(items) = value else {
+                    unreachable!("settling names keeps a value's category")
+                };
                 Some(items)
             }
             MatchedValue::Syntax(syntax) => {
@@ -4325,6 +4322,7 @@ impl MacroExpander {
         self.expansion_stack.push(key.clone());
         self.active_calls.push((key.clone(), call_span.clone()));
         let diagnostic_start = self.diagnostics.len();
+        let first_mark = self.next_mark;
         let result = self.invoke_macro(&definition, selected.arguments, call_span.clone());
         let Some(result) = result else {
             self.expansion_stack.pop();
@@ -4346,7 +4344,7 @@ impl MacroExpander {
             SyntaxValue::Raw(raw) => {
                 let parsed =
                     staple_syntax::parse_item_list_fragment(&raw, &mut self.next_syntax_id);
-                let Ok(mut items) = parsed else {
+                let Ok(items) = parsed else {
                     self.diagnostics.push(Diagnostic::new(
                         call_span.clone(),
                         format!(
@@ -4358,12 +4356,11 @@ impl MacroExpander {
                     self.active_calls.pop();
                     return true;
                 };
-                let mark = self.next_mark;
-                self.next_mark += 1;
-                for generated in &mut items {
-                    alpha_rename_item(generated, &Marks::All(mark));
-                    freshen_item(self, generated, module, mark);
-                }
+                let mut value = SyntaxValue::Items(items);
+                self.settle_hygiene(&mut value, first_mark);
+                let SyntaxValue::Items(mut items) = value else {
+                    unreachable!("settling names keeps a value's category")
+                };
                 if items.len() == 1 {
                     let mut generated = items.remove(0);
                     if !arguments[consumed_count..].is_empty() {
@@ -4763,6 +4760,7 @@ impl MacroExpander {
             self.expansion_stack.push(key.clone());
             self.active_calls.push((key.clone(), call_span.clone()));
             let diagnostic_start = self.diagnostics.len();
+            let first_mark = self.next_mark;
             let expanded = self.invoke_macro(&definition, selected.arguments, call_span.clone());
             let Some(result) = expanded else {
                 self.expansion_stack.pop();
@@ -4781,12 +4779,10 @@ impl MacroExpander {
             };
             let result = if let SyntaxValue::Raw(raw) = result {
                 match staple_syntax::parse_expression_fragment(&raw, &mut self.next_syntax_id) {
-                    Ok(mut parsed) => {
-                        let mark = self.next_mark;
-                        self.next_mark += 1;
-                        alpha_rename_expression(&mut parsed, &Marks::All(mark), &mut Vec::new());
-                        self.freshen_expression(&mut parsed, module, mark);
-                        SyntaxValue::from_expression(parsed)
+                    Ok(parsed) => {
+                        let mut value = SyntaxValue::from_expression(parsed);
+                        self.settle_hygiene(&mut value, first_mark);
+                        value
                     }
                     Err(error) => {
                         self.diagnostics.push(Diagnostic::new(

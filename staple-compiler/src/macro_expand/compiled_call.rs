@@ -513,15 +513,7 @@ impl MacroExpander {
         };
         Some(match result {
             Ok(ExpandedSyntax(mut value)) => {
-                // The names a quotation binds take its mark, and each node
-                // resolves where its
-                // tokens were written: quoted ones in the macro's module,
-                // spliced ones at the caller.
-                let marks =
-                    super::Marks::Quoted(quotation_marks(&value, first_mark..self.next_mark));
-                let mark = self.next_mark;
-                super::alpha_rename_value(&mut value, &marks);
-                self.freshen_by_tokens(&mut value, definition.key.module, mark);
+                self.settle_hygiene(&mut value, first_mark);
                 Some(value)
             }
             Err(message) => {
@@ -559,12 +551,8 @@ impl MacroExpander {
             Ok(ExpandedSyntax(mut value)) => {
                 // Lifted constructors resolve where the `Lift` implementation
                 // that wrote them is, and the rest where the `const` is.
-                let marks =
-                    super::Marks::Quoted(quotation_marks(&value, first_mark..self.next_mark));
-                let mark = self.next_mark;
-                super::alpha_rename_value(&mut value, &marks);
                 let previous = self.anchor_span.replace(call_site.clone());
-                self.freshen_by_tokens(&mut value, module, mark);
+                self.settle_hygiene(&mut value, first_mark);
                 self.anchor_span = previous;
                 value.into_expression().ok_or(())
             }

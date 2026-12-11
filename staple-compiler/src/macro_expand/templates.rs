@@ -135,15 +135,7 @@ impl MacroExpander {
                 return Some(None);
             }
         };
-        // The names the quotation binds take its mark, and each node resolves
-        // where its tokens were written, as a compiled call's result does.
-        let marks = Marks::Quoted(compiled_call::quotation_marks(
-            &value,
-            first_mark..self.next_mark,
-        ));
-        let mark = self.next_mark;
-        alpha_rename_value(&mut value, &marks);
-        self.freshen_by_tokens(&mut value, definition.key.module, mark);
+        self.settle_hygiene(&mut value, first_mark);
         Some(Some(value))
     }
 

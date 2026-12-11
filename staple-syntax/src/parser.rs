@@ -4350,6 +4350,7 @@ impl Grammar {
         token: SyntaxToken,
         syntax: Syntax,
     ) -> Result<Expression, ParseError> {
+        let hygiene = token.hygiene;
         let literal = token.text;
         let content = literal
             .strip_prefix('"')
@@ -4394,6 +4395,7 @@ impl Grammar {
                 let expression = self.parse_embedded_template_expression(
                     expression_source,
                     content_offset + expression_start,
+                    hygiene,
                 )?;
                 parts.push(StringTemplatePart::Interpolation(StringInterpolation {
                     expression: Box::new(expression),
@@ -4420,6 +4422,7 @@ impl Grammar {
                 let expression = self.parse_embedded_template_expression(
                     &content[identifier_start..cursor],
                     content_offset + identifier_start,
+                    hygiene,
                 )?;
                 parts.push(StringTemplatePart::Interpolation(StringInterpolation {
                     expression: Box::new(expression),
@@ -4439,9 +4442,12 @@ impl Grammar {
         &mut self,
         source: &str,
         offset: usize,
+        hygiene: Option<(usize, u64)>,
     ) -> Result<Expression, ParseError> {
         let mut tokens = lex(source);
         for token in &mut tokens {
+            // The code was written where its string was.
+            token.hygiene = hygiene;
             token.span.start += offset;
             token.span.end += offset;
         }
